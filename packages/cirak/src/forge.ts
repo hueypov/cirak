@@ -1,0 +1,166 @@
+/**
+ * The forge: everything çırak reads from or writes to GitHub, behind one service, so the lane code never names a route
+ * and a test swaps in a fake.
+ */
+import { execFileSync } from "node:child_process";
+import { SettingGroup } from "@kalfa/config";
+import * as GitHub from "@kalfa/github";
+import * as GitHubLive from "@kalfa/github/live";
+import * as GitHubSettings from "@kalfa/github/Settings";
+import { Context, Effect, Layer, Redacted, Schema } from "effect";
+import { FetchHttpClient } from "effect/http";
+
+export type Repo = { readonly owner: string; readonly name: string };
+export const repoText = (repo: Repo) => `${repo.owner}/${repo.name}`;
+
+export type IssueInfo = { readonly title: string; readonly body: string; readonly url: string; readonly open: boolean };
+export type PrInfo = {
+  readonly url: string;
+  readonly head: string;
+  readonly branch: string;
+  readonly state: "open" | "closed" | "merged";
+};
+
+export class ForgeError extends Schema.TaggedError<ForgeError>()("ForgeError", {
+  operation: Schema.String,
+  why: Schema.String,
+}) {
+  override get message() {
+    return this.why;
+  }
+}
+
+export class Forge extends Context.Service<
+  Forge,
+  {
+    /** The repo's name as GitHub has it now, so a renamed or moved repo keeps one lane key. */
+    readonly canonical: (repo: Repo) => Effect.Effect<Repo, ForgeError>;
+    readonly issue: (repo: Repo, n: number) => Effect.Effect<IssueInfo, ForgeError>;
+    readonly comment: (repo: Repo, n: number, body: string) => Effect.Effect<void, ForgeError>;
+    /** Puts `label` on the issue and takes every other label with the same prefix off. */
+    readonly setLabel: (repo: Repo, n: number, label: string, prefix: string) => Effect.Effect<void, ForgeError>;
+    readonly pr: (repo: Repo, pr: number) => Effect.Effect<PrInfo, ForgeError>;
+    /** Merges only if the head is still `sha`; answers the merge commit. */
+    readonly merge: (
+      repo: Repo,
+      pr: number,
+      sha: string,
+      method: "merge" | "squash" | "rebase",
+    ) => Effect.Effect<string, ForgeError>;
+  }
+>()("cirak/Forge") {}
+
+const GetRepo = GitHub.route("GET /repos/{owner}/{repo}", { success: Schema.Struct({ full_name: Schema.String }) });
+const GetIssue = GitHub.route("GET /repos/{owner}/{repo}/issues/{issue_number}", {
+  success: Schema.Struct({
+    title: Schema.String,
+    body: Schema.NullOr(Schema.String),
+    html_url: Schema.String,
+    state: Schema.String,
+  }),
+});
+const AddComment = GitHub.route("POST /repos/{owner}/{repo}/issues/{issue_number}/comments", {
+  payload: Schema.Struct({ body: Schema.String }),
+  success: Schema.Struct({ id: Schema.Int }),
+});
+const ListLabels = GitHub.route("GET /repos/{owner}/{repo}/issues/{issue_number}/labels", {
+  success: Schema.Array(Schema.Struct({ name: Schema.String })),
+});
+const AddLabels = GitHub.route("POST /repos/{owner}/{repo}/issues/{issue_number}/labels", {
+  payload: Schema.Struct({ labels: Schema.Array(Schema.String) }),
+  success: Schema.Array(Schema.Struct({ name: Schema.String })),
+});
+const RemoveLabel = GitHub.route("DELETE /repos/{owner}/{repo}/issues/{issue_number}/labels/{name}", {
+  success: Schema.Array(Schema.Struct({ name: Schema.String })),
+});
+const GetPull = GitHub.route("GET /repos/{owner}/{repo}/pulls/{pull_number}", {
+  success: Schema.Struct({
+    html_url: Schema.String,
+    state: Schema.Literals(["open", "closed"]),
+    merged: Schema.Boolean,
+    head: Schema.Struct({ sha: Schema.String, ref: Schema.String }),
+  }),
+});
+const MergePull = GitHub.route("PUT /repos/{owner}/{repo}/pulls/{pull_number}/merge", {
+  payload: Schema.Struct({ sha: Schema.String, merge_method: Schema.Literals(["merge", "squash", "rebase"]) }),
+  success: Schema.Struct({ sha: Schema.String, merged: Schema.Boolean }),
+});
+
+const why = (error: GitHub.GitHubError | GitHub.RateLimited): ForgeError => {
+  if (error._tag === "RateLimited") return new ForgeError({ operation: "github", why: "rate limited" });
+  const reason = error.reason;
+  const detail =
+    reason._tag === "ClientError"
+      ? `GitHub said ${reason.status}${reason.message ? `: ${reason.message}` : ""}`
+      : reason._tag === "ServerError"
+        ? `GitHub failed (${reason.status})`
+        : reason._tag;
+  return new ForgeError({ operation: error.operation, why: detail });
+};
+
+const params = (repo: Repo) => ({ owner: repo.owner, repo: repo.name });
+
+const make = Effect.gen(function* () {
+  const services = yield* Effect.context<GitHub.GitHub>();
+  const run = <A>(call: Effect.Effect<A, GitHub.GitHubError | GitHub.RateLimited, GitHub.GitHub>) =>
+    call.pipe(Effect.mapError(why), Effect.provide(services));
+
+  return Forge.of({
+    canonical: (repo) =>
+      run(GitHub.call(GetRepo, { params: params(repo) })).pipe(
+        Effect.map((r) => {
+          const [owner = repo.owner, name = repo.name] = r.full_name.split("/");
+          return { owner, name };
+        }),
+      ),
+    issue: (repo, n) =>
+      run(GitHub.call(GetIssue, { params: { ...params(repo), issue_number: n } })).pipe(
+        Effect.map((issue) => ({ title: issue.title, body: issue.body ?? "", url: issue.html_url, open: issue.state === "open" })),
+      ),
+    comment: (repo, n, body) =>
+      run(GitHub.call(AddComment, { params: { ...params(repo), issue_number: n }, payload: { body } })).pipe(Effect.asVoid),
+    setLabel: (repo, n, label, prefix) =>
+      Effect.gen(function* () {
+        const at = { ...params(repo), issue_number: n };
+        const now = yield* run(GitHub.call(ListLabels, { params: at }));
+        for (const old of now) {
+          if (old.name.startsWith(prefix) && old.name !== label) {
+            yield* run(GitHub.call(RemoveLabel, { params: { ...at, name: old.name } }));
+          }
+        }
+        if (!now.some((l) => l.name === label)) yield* run(GitHub.call(AddLabels, { params: at, payload: { labels: [label] } }));
+      }),
+    pr: (repo, pr) =>
+      run(GitHub.call(GetPull, { params: { ...params(repo), pull_number: pr } })).pipe(
+        Effect.map((p) => ({
+          url: p.html_url,
+          head: p.head.sha,
+          branch: p.head.ref,
+          state: p.merged ? ("merged" as const) : p.state === "open" ? ("open" as const) : ("closed" as const),
+        })),
+      ),
+    merge: (repo, pr, sha, method) =>
+      run(GitHub.call(MergePull, { params: { ...params(repo), pull_number: pr }, payload: { sha, merge_method: method } })).pipe(
+        Effect.flatMap((m) =>
+          m.merged ? Effect.succeed(m.sha) : Effect.fail(new ForgeError({ operation: "merge", why: "GitHub did not merge it" })),
+        ),
+      ),
+  });
+});
+
+const App = SettingGroup.make("cirak", ...GitHubSettings.all);
+
+/** The token: `GITHUB_TOKEN`, else the one `gh` is logged in with. */
+const token = () => process.env.GITHUB_TOKEN ?? execFileSync("gh", ["auth", "token"], { encoding: "utf8" }).trim();
+
+export const layer = Layer.effect(Forge, make).pipe(
+  Layer.provide(
+    Layer.unwrap(
+      Effect.map(App, (settings) =>
+        GitHubLive.layer({ login: new GitHub.Login.Token({ token: Redacted.make(token()) }), settings }),
+      ),
+    ),
+  ),
+  Layer.provide(FetchHttpClient.layer),
+  Layer.provide(SettingGroup.layer(App, { version: "0.0.0" })),
+);

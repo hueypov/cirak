@@ -1,0 +1,192 @@
+/**
+ * One issue's lane: where it stands, and what may move it.
+ *
+ * A lane is a fold of its events, oldest first, over `start`. `apply` is the only way a lane moves, and it refuses an
+ * event the lane's current step does not take, so no state can be reached by a path the flow does not have.
+ *
+ *   Triage → Plan → AwaitPlanOk → Build → Check ⇄ Fix ⇄ Review → Ship (→ AwaitShipOk) → Done
+ *
+ * Any step can end Parked (a person must look) or Closed (triage found nothing to do).
+ */
+import { Schema } from "effect";
+
+const Sha = Schema.String.pipe(Schema.check(Schema.isPattern(/^[0-9a-f]{40}$/)));
+const Text = Schema.NonEmptyString;
+const Pr = Schema.Int.pipe(Schema.check(Schema.isGreaterThan(0)));
+
+/** Everything that can happen to a lane, as kept on the ledger. */
+export const Event = Schema.Union([
+  Schema.TaggedStruct("Triaged", { doneWhen: Schema.NonEmptyArray(Text) }),
+  Schema.TaggedStruct("NotActionable", { reason: Text }),
+  Schema.TaggedStruct("Planned", { plan: Text }),
+  Schema.TaggedStruct("PlanApproved", {}),
+  Schema.TaggedStruct("PlanChangesAsked", { note: Text }),
+  Schema.TaggedStruct("Built", { pr: Pr }),
+  Schema.TaggedStruct("ChecksPassed", { sha: Sha }),
+  Schema.TaggedStruct("ChecksFailed", { sha: Sha, output: Text }),
+  Schema.TaggedStruct("ReviewPassed", { sha: Sha }),
+  Schema.TaggedStruct("ReviewFailed", { sha: Sha, findings: Schema.NonEmptyArray(Text) }),
+  Schema.TaggedStruct("Fixed", {}),
+  Schema.TaggedStruct("HeadMoved", { sha: Sha }),
+  Schema.TaggedStruct("ShipApproved", {}),
+  Schema.TaggedStruct("Merged", { sha: Sha }),
+  Schema.TaggedStruct("Stuck", { reason: Text }),
+  Schema.TaggedStruct("Resumed", {}),
+]);
+export type Event = typeof Event.Type;
+export type EventTag = Event["_tag"];
+
+/** What a lane carries once triage and the plan are done. */
+export type Brief = { readonly doneWhen: ReadonlyArray<string>; readonly plan: string };
+
+/** Why a fix round was started. */
+export type Problem =
+  | { readonly from: "checks"; readonly output: string }
+  | { readonly from: "review"; readonly findings: ReadonlyArray<string> };
+
+export type Lane =
+  | { readonly _tag: "Triage" }
+  | { readonly _tag: "Plan"; readonly doneWhen: ReadonlyArray<string>; readonly note: string | null }
+  | { readonly _tag: "AwaitPlanOk"; readonly doneWhen: ReadonlyArray<string>; readonly plan: string }
+  | { readonly _tag: "Build"; readonly brief: Brief }
+  | { readonly _tag: "Check"; readonly brief: Brief; readonly pr: number; readonly round: number }
+  | { readonly _tag: "Review"; readonly brief: Brief; readonly pr: number; readonly round: number; readonly sha: string }
+  | { readonly _tag: "Fix"; readonly brief: Brief; readonly pr: number; readonly round: number; readonly problem: Problem }
+  | { readonly _tag: "Ship"; readonly brief: Brief; readonly pr: number; readonly round: number; readonly sha: string }
+  | { readonly _tag: "AwaitShipOk"; readonly brief: Brief; readonly pr: number; readonly round: number; readonly sha: string }
+  | { readonly _tag: "Done"; readonly pr: number; readonly sha: string }
+  | { readonly _tag: "Closed"; readonly reason: string }
+  | { readonly _tag: "Parked"; readonly reason: string; readonly from: Resumable };
+
+/** A lane a person can send back to work: any step that is not finished or already parked. */
+export type Resumable = Exclude<Lane, { _tag: "Done" | "Closed" | "Parked" }>;
+export type Step = Lane["_tag"];
+
+export const start: Lane = { _tag: "Triage" };
+
+export type Rules = {
+  /** Fix rounds allowed before the lane parks. */
+  readonly rounds: number;
+  /** Ask a person before merging, even when checks and review pass. */
+  readonly askBeforeShip: boolean;
+};
+
+export class Refused extends Error {
+  readonly _tag = "Refused";
+  readonly step: Step;
+  readonly event: EventTag;
+  constructor(step: Step, event: EventTag) {
+    super(`a lane at ${step} does not take ${event}`);
+    this.step = step;
+    this.event = event;
+  }
+}
+
+const fix = (lane: { brief: Brief; pr: number; round: number }, problem: Problem, rules: Rules): Lane => {
+  const fixing: Resumable = { _tag: "Fix", brief: lane.brief, pr: lane.pr, round: lane.round + 1, problem };
+  return fixing.round > rules.rounds
+    ? { _tag: "Parked", reason: `${rules.rounds} fix rounds used and it still fails`, from: fixing }
+    : fixing;
+};
+
+const isResumable = (lane: Lane): lane is Resumable =>
+  lane._tag !== "Done" && lane._tag !== "Closed" && lane._tag !== "Parked";
+
+/** Moves a lane by one event, or refuses it. */
+export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
+  const refuse = (): never => {
+    throw new Refused(lane._tag, event._tag);
+  };
+
+  if (event._tag === "Stuck") {
+    return isResumable(lane) ? { _tag: "Parked", reason: event.reason, from: lane } : refuse();
+  }
+
+  switch (lane._tag) {
+    case "Triage":
+      if (event._tag === "Triaged") return { _tag: "Plan", doneWhen: event.doneWhen, note: null };
+      if (event._tag === "NotActionable") return { _tag: "Closed", reason: event.reason };
+      return refuse();
+    case "Plan":
+      return event._tag === "Planned" ? { _tag: "AwaitPlanOk", doneWhen: lane.doneWhen, plan: event.plan } : refuse();
+    case "AwaitPlanOk":
+      if (event._tag === "PlanApproved") return { _tag: "Build", brief: { doneWhen: lane.doneWhen, plan: lane.plan } };
+      if (event._tag === "PlanChangesAsked") return { _tag: "Plan", doneWhen: lane.doneWhen, note: event.note };
+      return refuse();
+    case "Build":
+      return event._tag === "Built" ? { _tag: "Check", brief: lane.brief, pr: event.pr, round: 0 } : refuse();
+    case "Check":
+      if (event._tag === "ChecksPassed") return { ...lane, _tag: "Review", sha: event.sha };
+      if (event._tag === "ChecksFailed") return fix(lane, { from: "checks", output: event.output }, rules);
+      return refuse();
+    case "Review":
+      if (event._tag === "ReviewPassed") {
+        if (event.sha !== lane.sha) return { _tag: "Check", brief: lane.brief, pr: lane.pr, round: lane.round };
+        return { ...lane, _tag: rules.askBeforeShip ? "AwaitShipOk" : "Ship" };
+      }
+      if (event._tag === "ReviewFailed") return fix(lane, { from: "review", findings: event.findings }, rules);
+      if (event._tag === "HeadMoved") return { _tag: "Check", brief: lane.brief, pr: lane.pr, round: lane.round };
+      return refuse();
+    case "Fix":
+      return event._tag === "Fixed" ? { _tag: "Check", brief: lane.brief, pr: lane.pr, round: lane.round } : refuse();
+    case "AwaitShipOk":
+      if (event._tag === "ShipApproved") return { ...lane, _tag: "Ship" };
+      if (event._tag === "HeadMoved") return { _tag: "Check", brief: lane.brief, pr: lane.pr, round: lane.round };
+      return refuse();
+    case "Ship":
+      if (event._tag === "Merged") return { _tag: "Done", pr: lane.pr, sha: event.sha };
+      if (event._tag === "HeadMoved") return { _tag: "Check", brief: lane.brief, pr: lane.pr, round: lane.round };
+      return refuse();
+    case "Parked":
+      return event._tag === "Resumed" ? lane.from : refuse();
+    case "Done":
+    case "Closed":
+      return refuse();
+  }
+};
+
+export const fold = (events: Iterable<Event>, rules: Rules): Lane => {
+  let lane: Lane = start;
+  for (const event of events) lane = apply(lane, event, rules);
+  return lane;
+};
+
+/** Who moves the lane next. */
+export type Mover = "agent" | "code" | "person" | "nobody";
+
+export const moverOf = (lane: Lane): Mover => {
+  switch (lane._tag) {
+    case "Triage":
+    case "Plan":
+    case "Build":
+    case "Review":
+    case "Fix":
+      return "agent";
+    case "Check":
+    case "Ship":
+      return "code";
+    case "AwaitPlanOk":
+    case "AwaitShipOk":
+    case "Parked":
+      return "person";
+    case "Done":
+    case "Closed":
+      return "nobody";
+  }
+};
+
+/** The events an agent may record at each agent step. Anything else is refused before it reaches the ledger. */
+export const agentEvents = {
+  Triage: ["Triaged", "NotActionable", "Stuck"],
+  Plan: ["Planned", "Stuck"],
+  Build: ["Built", "Stuck"],
+  Review: ["ReviewPassed", "ReviewFailed", "Stuck"],
+  Fix: ["Fixed", "Stuck"],
+} as const satisfies Partial<Record<Step, ReadonlyArray<EventTag>>>;
+
+/** The events a person may give at each person step. */
+export const personEvents = {
+  AwaitPlanOk: ["PlanApproved", "PlanChangesAsked"],
+  AwaitShipOk: ["ShipApproved"],
+  Parked: ["Resumed"],
+} as const satisfies Partial<Record<Step, ReadonlyArray<EventTag>>>;

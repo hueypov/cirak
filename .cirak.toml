@@ -1,0 +1,12 @@
+# çırak's settings for this repo.
+
+[checks]
+install = ["pnpm", "install", "--frozen-lockfile"]
+
+[[checks.run]]
+name = "typecheck"
+run = ["pnpm", "--filter", "@hueypov/cirak", "typecheck"]
+
+[[checks.run]]
+name = "test"
+run = ["pnpm", "--filter", "@hueypov/cirak", "test"]
