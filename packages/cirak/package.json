@@ -10,6 +10,7 @@
     "cli": "./cli"
   },
   "dependencies": {
+    "@effect/platform-node": "4.2.1",
     "@kalfa/cli": "0.1.0",
     "@kalfa/codehost": "0.1.2",
     "@kalfa/config": "0.2.1",
@@ -17,16 +18,21 @@
     "@kalfa/git": "0.1.1",
     "@kalfa/github": "0.1.2",
     "@kalfa/ledger": "0.2.0",
-    "@kalfa/program": "0.2.0"
-  },
-  "peerDependencies": {
-    "@effect/platform-node": "4.2.1",
+    "@kalfa/program": "0.2.0",
     "effect": "4.2.1"
   },
   "devDependencies": {
     "@effect/platform-node": "4.2.1",
     "@types/node": "^26",
     "effect": "4.2.1",
-    "typescript": "^6.0.0"
+    "typescript": "^6.0.0",
+    "vitest": "4"
+  },
+  "bin": {
+    "cirak": "./src/bin.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p .",
+    "test": "vitest run"
   }
 }
