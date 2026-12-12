@@ -127,7 +127,13 @@ export type Next =
       readonly backup: T3Target;
       readonly brief: string;
     }
-  | { readonly mover: "person"; readonly step: Step; readonly at: number; readonly ask: string; readonly say: ReadonlyArray<string> }
+  | {
+      readonly mover: "person";
+      readonly step: Step;
+      readonly at: number;
+      readonly ask: string;
+      readonly say: ReadonlyArray<string>;
+    }
   | { readonly mover: "nobody"; readonly step: Step; readonly at: number; readonly result: string };
 
 const stepModel: Record<AgentLane["_tag"], AgentStep> = {
@@ -161,13 +167,30 @@ const answer = (t: Target, kept: Kept) =>
         } satisfies Next;
       }
       case "AwaitPlanOk":
-        return { mover: "person", step: lane._tag, at, ask: `Approve this plan?\n\n${lane.plan}`, say: ["approve", "changes --note <what to change>"] } satisfies Next;
+        return {
+          mover: "person",
+          step: lane._tag,
+          at,
+          ask: `Approve this plan?\n\n${lane.plan}`,
+          say: ["approve", "changes --note <what to change>"],
+        } satisfies Next;
       case "AwaitShipOk":
-        return { mover: "person", step: lane._tag, at, ask: `Checks and review passed on #${lane.pr}. Merge it?`, say: ["approve"] } satisfies Next;
+        return {
+          mover: "person",
+          step: lane._tag,
+          at,
+          ask: `Checks and review passed on #${lane.pr}. Merge it?`,
+          say: ["approve"],
+        } satisfies Next;
       case "Parked":
         return { mover: "person", step: lane._tag, at, ask: `Stopped: ${lane.reason}`, say: ["resume"] } satisfies Next;
       case "Done":
-        return { mover: "nobody", step: lane._tag, at, result: `merged #${lane.pr} as ${short(lane.sha)}` } satisfies Next;
+        return {
+          mover: "nobody",
+          step: lane._tag,
+          at,
+          result: `merged #${lane.pr} as ${short(lane.sha)}`,
+        } satisfies Next;
       case "Closed":
         return { mover: "nobody", step: lane._tag, at, result: `closed: ${lane.reason}` } satisfies Next;
       case "Check":
@@ -183,9 +206,9 @@ export const next = (t: Target) =>
     const forge = yield* Forge;
     let kept = yield* store.read(t.repo, t.issue, rulesOf(t.config));
     if (kept.events.length === 0) {
-      yield* forge.setLabel(t.repo, t.issue, labelOf(kept.lane), LABEL_PREFIX).pipe(
-        Effect.catch((e) => Effect.logWarning(`could not label the issue: ${e.why}`)),
-      );
+      yield* forge
+        .setLabel(t.repo, t.issue, labelOf(kept.lane), LABEL_PREFIX)
+        .pipe(Effect.catch((e) => Effect.logWarning(`could not label the issue: ${e.why}`)));
     }
     while (moverOf(kept.lane) === "code") kept = yield* runCode(t, kept);
     if (moverOf(kept.lane) === "nobody") sweep(t.repo, t.issue);
@@ -201,25 +224,31 @@ export const record = (t: Target, step: string, event: Event) =>
     const kept = yield* store.read(t.repo, t.issue, rulesOf(t.config));
     if (kept.lane._tag !== step) return yield* refuse(`the lane is at ${kept.lane._tag}, not ${step}`);
     const allowed: ReadonlyArray<string> | undefined = (agentEvents as Record<string, ReadonlyArray<string>>)[step];
-    if (!allowed?.includes(event._tag)) return yield* refuse(`${step} records one of ${allowed?.join(", ") ?? "nothing"}`);
+    if (!allowed?.includes(event._tag))
+      return yield* refuse(`${step} records one of ${allowed?.join(", ") ?? "nothing"}`);
     return (yield* move(t, kept, event)).lane;
   });
 
 /** What a person says. `approve` is the plan's or the merge's, whichever the lane waits on. */
-export const say = (t: Target, words: "approve" | "resume" | { readonly changes: string }) =>
+export const say = (t: Target, words: "approve" | "resume" | "recheck" | { readonly changes: string }) =>
   Effect.gen(function* () {
     const store = yield* Store;
     const kept = yield* store.read(t.repo, t.issue, rulesOf(t.config));
     const event: Event | null =
       words === "resume"
         ? { _tag: "Resumed" }
-        : words === "approve"
-          ? kept.lane._tag === "AwaitShipOk"
-            ? { _tag: "ShipApproved" }
-            : { _tag: "PlanApproved" }
-          : { _tag: "PlanChangesAsked", note: words.changes };
-    const allowed: ReadonlyArray<string> | undefined = (personEvents as Record<string, ReadonlyArray<string>>)[kept.lane._tag];
-    if (!allowed?.includes(event._tag)) return yield* refuse(`the lane is at ${kept.lane._tag}; nothing waits on a person there`);
+        : words === "recheck"
+          ? { _tag: "Resumed", recheck: true }
+          : words === "approve"
+            ? kept.lane._tag === "AwaitShipOk"
+              ? { _tag: "ShipApproved" }
+              : { _tag: "PlanApproved" }
+            : { _tag: "PlanChangesAsked", note: words.changes };
+    const allowed: ReadonlyArray<string> | undefined = (personEvents as Record<string, ReadonlyArray<string>>)[
+      kept.lane._tag
+    ];
+    if (!allowed?.includes(event._tag))
+      return yield* refuse(`the lane is at ${kept.lane._tag}; nothing waits on a person there`);
     return (yield* move(t, kept, event)).lane;
   });
 

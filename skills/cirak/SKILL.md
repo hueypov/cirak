@@ -36,7 +36,9 @@ Its answer is one line of JSON from `cirak next` (or `cirak failed: …`). Act o
   again.
 - **person, step AwaitShipOk** — ask "Merge #<pr>?" On yes, `cirak approve --issue <N>`, then start the operator again.
 - **person, step Parked** — say why it stopped (`ask`) in one line and what would unblock it. When the owner says
-  resume (after fixing what they needed to), run `cirak resume --issue <N>` and start the operator again.
+  resume (after fixing what they needed to), run `cirak resume --issue <N>` and start the operator again. If what
+  they fixed was outside the PR — main was red, or a check in `.cirak.toml` was wrong — use
+  `cirak resume --recheck --issue <N>`, so the checks run again before any fix round.
 - **nobody** — report the result in one line (merged, or closed and why) with the issue link.
 - **cirak failed** — show the error line and stop.
 

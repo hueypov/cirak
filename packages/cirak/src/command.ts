@@ -63,7 +63,8 @@ const target = (repo: Option.Option<string>, issue: number) =>
       return (origin && githubPath(origin)) ?? "";
     });
     const [owner, name] = text.split("/");
-    if (!owner || !name) return yield* Effect.fail(new UsageError({ why: "no GitHub repo here: pass --repo owner/name" }));
+    if (!owner || !name)
+      return yield* Effect.fail(new UsageError({ why: "no GitHub repo here: pass --repo owner/name" }));
     const forge = yield* Forge;
     const canonical: Repo = yield* forge.canonical({ owner, name });
     const clone = yield* Effect.try({
@@ -71,7 +72,8 @@ const target = (repo: Option.Option<string>, issue: number) =>
       catch: (e) => new UsageError({ why: e instanceof Error ? e.message : String(e) }),
     });
     const config = yield* Effect.try({
-      try: () => loadCommitted(committed(clone, ".cirak.toml"), `${canonical.owner}/${canonical.name}@main:.cirak.toml`),
+      try: () =>
+        loadCommitted(committed(clone, ".cirak.toml"), `${canonical.owner}/${canonical.name}@main:.cirak.toml`),
       catch: (e) => new UsageError({ why: e instanceof Error ? e.message : String(e) }),
     });
     return { repo: canonical, issue, root: clone, config } satisfies Work.Target;
@@ -85,7 +87,9 @@ const init = Command.make(
   ({ facts }) =>
     facts
       ? json(readFacts(here()))
-      : Console.log('Setting up a repo is the agent\'s job: say "setup cirak" in a chat. It runs `cirak init --facts`.'),
+      : Console.log(
+          'Setting up a repo is the agent\'s job: say "setup cirak" in a chat. It runs `cirak init --facts`.',
+        ),
 );
 
 const next = Command.make("next", { repo: repoFlag, issue: issueFlag }, ({ repo, issue }) =>
@@ -107,7 +111,8 @@ const record = Command.make(
       const t = yield* target(repo, issue);
       const parsed = yield* Effect.try({
         try: () => decodeEvent(event),
-        catch: () => new UsageError({ why: `--event is not a çırak event; use one of the lines the brief gives for ${step}` }),
+        catch: () =>
+          new UsageError({ why: `--event is not a çırak event; use one of the lines the brief gives for ${step}` }),
       });
       const lane = yield* Work.record(t, step, parsed);
       yield* Console.log(`recorded ${parsed._tag}; the lane is at ${lane._tag}`);
@@ -115,17 +120,30 @@ const record = Command.make(
 );
 
 const person = (name: "approve" | "resume") =>
-  Command.make(name, { repo: repoFlag, issue: issueFlag }, ({ repo, issue }) =>
-    target(repo, issue).pipe(
-      Effect.flatMap((t) => Work.say(t, name)),
-      Effect.flatMap((lane) => Console.log(`the lane is at ${lane._tag}`)),
-      Effect.provide(live),
-    ),
+  Command.make(
+    name,
+    {
+      repo: repoFlag,
+      issue: issueFlag,
+      recheck: Flag.Boolean("recheck").pipe(
+        Flag.withDescription("resume only: run the checks again first, after fixing main or a check"),
+      ),
+    },
+    ({ repo, issue, recheck }) =>
+      target(repo, issue).pipe(
+        Effect.flatMap((t) => Work.say(t, name === "resume" && recheck ? "recheck" : name)),
+        Effect.flatMap((lane) => Console.log(`the lane is at ${lane._tag}`)),
+        Effect.provide(live),
+      ),
   );
 
 const changes = Command.make(
   "changes",
-  { repo: repoFlag, issue: issueFlag, note: Flag.String("note").pipe(Flag.withDescription("what to change in the plan")) },
+  {
+    repo: repoFlag,
+    issue: issueFlag,
+    note: Flag.String("note").pipe(Flag.withDescription("what to change in the plan")),
+  },
   ({ repo, issue, note }) =>
     target(repo, issue).pipe(
       Effect.flatMap((t) => Work.say(t, { changes: note })),
@@ -158,14 +176,20 @@ const config = Command.make("config", {}, () => json(load(here())));
 
 const work = Command.make(
   "workspace",
-  { repo: repoFlag, issue: issueFlag, step: Flag.String("step").pipe(Flag.withDescription("the step, as `next` named it")) },
+  {
+    repo: repoFlag,
+    issue: issueFlag,
+    step: Flag.String("step").pipe(Flag.withDescription("the step, as `next` named it")),
+  },
   ({ repo, issue, step }) =>
     Effect.gen(function* () {
       const t = yield* target(repo, issue);
       const kept = yield* Work.status(t);
       const lane = kept.lane;
-      if (lane._tag !== step) return yield* Effect.fail(new UsageError({ why: `the lane is at ${lane._tag}, not ${step}` }));
-      const place: Place = lane._tag === "Fix" || lane._tag === "Review" ? { _tag: "Pr", pr: lane.pr } : { _tag: "Default" };
+      if (lane._tag !== step)
+        return yield* Effect.fail(new UsageError({ why: `the lane is at ${lane._tag}, not ${step}` }));
+      const place: Place =
+        lane._tag === "Fix" || lane._tag === "Review" ? { _tag: "Pr", pr: lane.pr } : { _tag: "Default" };
       const path = yield* Effect.try({
         try: () => workspace(t.repo, issue, step, place),
         catch: (e) => new UsageError({ why: e instanceof Error ? e.message : String(e) }),
@@ -176,11 +200,25 @@ const work = Command.make(
 
 const operator = Command.make("operator", { repo: repoFlag, issue: issueFlag }, ({ repo, issue }) =>
   target(repo, issue).pipe(
-    Effect.flatMap((t) => json({ target: targetOf(t.config.agents.operator.model), task: operatorBrief(t.repo, t.issue) })),
+    Effect.flatMap((t) =>
+      json({ target: targetOf(t.config.agents.operator.model), task: operatorBrief(t.repo, t.issue) }),
+    ),
     Effect.provide(ForgeLive.layer),
   ),
 );
 
 export const command = Command.make("cirak").pipe(
-  Command.withSubcommands([init, next, record, person("approve"), changes, person("resume"), status, check, config, operator, work]),
+  Command.withSubcommands([
+    init,
+    next,
+    record,
+    person("approve"),
+    changes,
+    person("resume"),
+    status,
+    check,
+    config,
+    operator,
+    work,
+  ]),
 );
