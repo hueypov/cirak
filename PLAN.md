@@ -1,0 +1,139 @@
+# çırak (`cirak`) — plan
+
+Code: private repo [hueypov/cirak](https://github.com/hueypov/cirak).
+
+Fabrika's workflow and repo records, tea's cheap code-driven loop, run inside T3 with any model per step.
+
+## Goal
+
+- You chat in any project. You say "file this and work on it".
+- An operator takes the issue through triage → build → review → fix → ship.
+- Each step can use a different model (e.g. Codex builds, Opus reviews).
+- No terminal. Works in every repo.
+- Far fewer tokens than fabrika on the build side.
+
+## What we keep, what we change
+
+| From | Keep | Change |
+|---|---|---|
+| fabrika | records in the repo: `.decisions/`, `.glossary/`, `.patterns/`, `AGENTS.md` | — |
+| fabrika | chat workflow: grill an idea, file it, record decisions | skills come from tea instead (see Skills) |
+| fabrika | the flow: issue → operator → stages → ship | — |
+| fabrika | — | no big skill preloads for each build step; no agent running the loop |
+| tea | code decides the next step, runs checks, merges | — |
+| tea | builder ≠ reviewer, a cap on rounds, a budget | — |
+
+## Pieces
+
+1. **`cirak`: a kalfa plugin (code, Node, Effect v4).** It makes all the decisions. It ships as `@hueypov/cirak` and exports a `subcommand` for `@kalfa/cli`, so it runs as `kalfa cirak …`.
+   - `kalfa cirak next <issue>` prints the next step, its model, and the exact brief.
+   - `kalfa cirak record <issue> <step> <result>` saves what happened.
+   - `kalfa cirak check <pr>` runs the repo's checks itself (typecheck, tests). No agent.
+   - `kalfa cirak ship <pr>` merges under the repo's own rules. No agent.
+   - Built on kalfa, not from scratch:
+
+     | Need | kalfa package |
+     |---|---|
+     | the command and its subcommands | `@kalfa/cli` |
+     | one issue's steps as a state machine, saved after each step, picks up after a crash | `@kalfa/program` |
+     | where those steps are kept (SQLite file, per machine) | `@kalfa/ledger` |
+     | GitHub: issues, PRs, checks, reviews, merge | `@kalfa/codehost` (+ `@kalfa/github`) |
+     | repo records: decisions, glossary, patterns | `@kalfa/records` |
+   - **kalfa versions are pinned exactly** (`0.2.0`, not `^0.2.0`). We bump them by hand, on purpose, when tea ships something we want.
+   - On GitHub, two things, written by code:
+     - **a label** for the current step (`cirak:build`, `cirak:review`, …), so you can filter issues by step;
+     - **one short comment per step** (plan approved, PR #12 opened, review FAIL with 2 findings, merged, cost), so the history stays on the issue for you, other sessions and agents, even if the local SQLite file is lost.
+2. **Operator (cheap model, tiny prompt).** A T3 subagent on Haiku. Its only loop:
+   `cirak next` → start a T3 subagent with that model + brief, in its own worktree → `cirak record` → repeat.
+   It never reads the issue or the code. It stops when `cirak` says done or "needs you".
+3. **Step briefs (short templates).** Issue URL, done-when list, which repo files to read (`AGENTS.md`, related decisions), and what to report back. A few hundred tokens, not whole skill files.
+4. **Per-repo config `.cirak.toml`.** Model per step, check commands, max fix rounds, merge rule. A user-level file holds the defaults.
+5. **User-level skill `cirak`** in `~/.claude/skills/`. It teaches the main chat to file the issue and start the operator. Same in every project.
+
+## Flow
+
+```text
+you: "let's file this and work on it"
+  main chat → report skill → GitHub issue
+  main chat → starts operator (Haiku)
+operator loop (cirak decides each step):
+  triage  → small model, labels + done-when list
+  plan    → short plan posted on the issue; you say "ok" in chat (the one gate)
+  build   → e.g. Codex, opens PR
+  check   → cirak runs checks (code)
+  review  → e.g. Opus, PASS / FAIL with findings
+  fix     → builder again, up to N rounds
+  ship    → cirak merges (code) once checks + review pass
+operator → one-line result back to your chat
+```
+
+## Skills
+
+Copied from tea's `.agents/skills/` into `cirak/skills/`, shipped with çırak. Short, and no `fabrika` command needed.
+
+- **Chat:** `grilling`, `adr`, `domain-modeling` (glossary), `write-pattern`, `handoff`, `to-spec`, `to-tickets` (file the issue).
+- **Steps:** tea's `plan` and `review` become the plan and review briefs.
+- Each skill is edited to find records through `kalfa records`, so it works with either layout.
+- Codex reads `.agents/skills/`; Claude reads `.claude/skills/`, linked to the same folder. One copy.
+- Before copying: ask tea's owners, since tea has no license file yet.
+
+## Records
+
+Read through `@kalfa/records`, which reads `.kalfa/kalfa.toml` to find each folder.
+
+- **Repos with fabrika folders** (`.decisions/`, `.glossary/`, `.patterns/`, e.g. lexema) keep them. `cirak init` writes a `kalfa.toml` that points at them. Nothing moves.
+- **New repos** get tea's layout: `.kalfa/decisions/`, `.kalfa/glossary/`, `.kalfa/patterns/`, `.kalfa/runbooks/`.
+
+## Models
+
+Each step has a main model and a backup. If the main one fails (limit hit, provider down, errors), the step retries once on the backup, so the issue never stops for a model.
+
+| Step | Main | Backup |
+|---|---|---|
+| operator | Haiku | Opus |
+| triage | Haiku | Opus |
+| plan | Opus | Opus |
+| build / fix | Codex (GPT‑6) | Opus |
+| review | Opus | Opus |
+
+Change any step at any time:
+
+- **all repos:** the user-level file (`~/.config/cirak/config.toml`);
+- **one repo:** `.cirak.toml` in that repo, which wins over the user file;
+- **one issue:** say it in chat ("build this one with Sonnet"); `cirak` saves it on that issue only.
+
+A change applies from the next step on; a step already running finishes on its model.
+
+```toml
+[agents.build]
+model = "codex:gpt-6-luna"
+backup = "claude:opus"
+```
+
+## Merge rule
+
+Copied from tea's `deliver`:
+
+- **You approve the plan, once, up front.** Nothing is built before your "ok".
+- **Then it merges on its own** when checks and review pass, under the repo's own rules (merge queue or auto-merge).
+- **CODEOWNERS still binds.** If it names an owner, that approval is still needed.
+- **No agent approves a PR**, and no agent answers a question meant for you.
+- **Per repo, `[ship] ask = true`** in `.cirak.toml` makes it ask you before merging too.
+
+## Milestones
+
+0. Spike: one tiny kalfa plugin with one subcommand, a `@kalfa/program` machine on a SQLite ledger, and one `@kalfa/codehost` read. Proves the 0.x packages fit together.
+1. `cirak` plugin: `next`, `record`, `check`, `ship`, config, briefs. Tests with kalfa's in-memory ledger and host.
+2. Operator + skill wired to T3 subagents. Run on `sub-test` issue #1.
+3. Measure: tokens and dollars per issue vs fabrika, on one real lexema issue.
+4. Clean up: docs, install steps, defaults.
+
+## Not in scope (for now)
+
+- Epics and multi-PR plans.
+- UI review with screenshots.
+- Replacing tea; we can swap `cirak`'s engine for tea's later if it proves out.
+
+## Unresolved questions
+
+1. Max fix rounds: 3?
