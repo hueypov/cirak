@@ -95,6 +95,11 @@ const runCode = (t: Target, kept: Kept) =>
           return yield* move(t, kept, { _tag: "ChecksPassed", sha: pr.head });
         case "Red":
           return yield* move(t, kept, { _tag: "ChecksFailed", sha: pr.head, output: result.output });
+        case "MainRed":
+          return yield* move(t, kept, {
+            _tag: "Stuck",
+            reason: `main is already red: ${result.name} fails on the default branch too, so the PR cannot fix it. Make it pass on main (or fix the check in .cirak.toml), then resume.\n\n${result.output}`,
+          });
         case "Broken":
           return yield* move(t, kept, { _tag: "Stuck", reason: result.why });
       }
