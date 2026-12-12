@@ -25,7 +25,7 @@ Fabrika's workflow and repo records, tea's cheap code-driven loop, run inside T3
 
 ## Pieces
 
-1. **`cirak`: a kalfa plugin (code, Node, Effect v4).** It makes all the decisions. It ships as `@hueypov/cirak` and exports a `subcommand` for `@kalfa/cli`, so it runs as `kalfa cirak …`.
+1. **`cirak`: a kalfa plugin (code, Node, Effect v4).** It makes all the decisions. It ships as `@hueypov/cirak` and exports a `subcommand` for `@kalfa/cli`, so it runs as `kalfa cirak …`. It also ships a standalone `cirak` command (same commands), for repos that don't install kalfa, in any language.
    - `kalfa cirak next <issue>` prints the next step, its model, and the exact brief.
    - `kalfa cirak record <issue> <step> <result>` saves what happened.
    - `kalfa cirak check <pr>` runs the repo's checks itself (typecheck, tests). No agent.

@@ -1,0 +1,111 @@
+---
+name: setup-cirak
+description: Set up çırak in the repo you are in — read the code, ask the owner what the code can't answer, fill the repo's records and settings, and open one PR. Use on "setup cirak", "set up çırak", "cirak init", and on your own the first time çırak meets a repo with no `.cirak.toml`.
+---
+
+# setup-cirak
+
+You set up one repo so çırak can work in it. Code finds the facts; you read the code for meaning; the owner answers
+what neither can. Everything lands in one PR, never straight on the default branch.
+
+## 1. Read the facts
+
+```sh
+cirak init --facts
+```
+
+It prints JSON: git state, toolchains, package manager, install command, check commands, CI, CODEOWNERS, which records
+layout exists (`fabrika`, `kalfa` or none), doc sizes, and whether `.cirak.toml` exists. Trust it: do not re-derive
+these by hand. If `cirak.configured` is true, say so and ask whether to redo the setup before going on.
+
+## 2. Read the code (skip when `empty` is true)
+
+Read only what you need to explain the project, at most about 30 files: the README, the manifest(s), the entry points,
+the top folders, a few core modules, and existing `AGENTS.md` / `CLAUDE.md` / records. Note:
+
+- what the project does, for whom, in two sentences;
+- its main parts (folders or packages) and what each owns;
+- domain words: nouns the code and docs use for the business, not for programming;
+- choices that look settled and would surprise a newcomer (stack, data store, deploy target, a deliberate odd path).
+
+## 3. Ask the owner
+
+One question at a time, each with your best guess, shaped yes/no when you can. Ask only what the code can't answer.
+Stop at about eight. Cover, in this order, skipping what is already clear:
+
+1. "This is <two-sentence summary>. Right?"
+2. Checks: "Before a PR merges, run <checks from facts>?" (and the install command).
+3. Merge: "Merge on its own once checks and review pass, or ask you first?" Default: on its own.
+4. Each settled choice you found: "Is <choice> settled on purpose?" A yes becomes an ADR.
+5. Each unclear or doubled domain word: "Is **Member** the same as **User** here?"
+
+For an empty repo, ask instead: what it is, the stack, the test command, and where it deploys.
+
+## 4. Write the files
+
+Use the layout the facts name. With `records.layout` `fabrika`, keep its folders and point `kalfa.toml` at them.
+With none, use tea's layout (`.kalfa/…`). Create a folder only when a file goes in it.
+
+- **`.cirak.toml`** — the repo's settings. Leave models out unless the owner asked: the user file holds the defaults.
+
+  ```toml
+  [checks]
+  install = ["npm", "ci"]
+
+  [[checks.run]]
+  name = "typecheck"
+  run = ["npm", "run", "typecheck"]
+
+  [ship]
+  ask = false          # true: ask the owner before merging
+
+  [fix]
+  rounds = 3
+  ```
+
+- **`.kalfa/kalfa.toml`** — where records live. In a fabrika-layout repo the paths are `.decisions/`, `.glossary/`,
+  `.patterns/`.
+
+  ```toml
+  [records]
+
+  [[records.kinds]]
+  name = "decisions"
+  path = ".kalfa/decisions/"
+  prompt = "One hard-to-reverse, surprising choice with a real trade-off per file. Write one with the adr skill."
+
+  [[records.kinds]]
+  name = "glossary"
+  path = ".kalfa/glossary/"
+  prompt = "The project's domain words, in the domain-modeling skill's glossary format."
+
+  [[records.kinds]]
+  name = "patterns"
+  path = ".kalfa/patterns/"
+  prompt = "How the code is shaped now, one doc per pattern, each pointing at the code that holds it."
+  ```
+
+- **`AGENTS.md`** — a short map for agents, under 200 lines. If one exists, keep its rules and add only what is
+  missing. Sections: what this is (two sentences), the parts (one line each), how to run checks, where records live,
+  rules the owner confirmed. Link, don't copy. If there is a `CLAUDE.md` with no content of its own, make it one line:
+  `@AGENTS.md`.
+- **Glossary** — the domain words the owner confirmed, in `domain-modeling/GLOSSARY-FORMAT.md`'s format, in the
+  glossary folder (`GLOSSARY.md`). Only confirmed words.
+- **Decisions** — one ADR per choice the owner confirmed as settled, with the `adr` skill. None the owner didn't confirm.
+
+## 5. Open the PR
+
+- If the repo has no commits (`git.hasCommits` false), ask before making the first commit on the default branch.
+- Otherwise branch `<prefix>cirak-init` (the owner's branch prefix if they have one, e.g. `huey/`), commit, push, and
+  open one PR titled "Set up çırak". The body lists each file and one line on why.
+- If there is no GitHub remote (`git.github` null), commit on the branch and tell the owner it is local only.
+
+## 6. Report
+
+Two or three lines: the PR link, what you filled, and anything you could not decide. Nothing else.
+
+## Rules
+
+- Never write to the default branch without the owner's yes.
+- Never record a word or a decision the owner did not confirm.
+- Never change code; this skill writes settings and records only.

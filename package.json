@@ -1,0 +1,11 @@
+{
+  "name": "cirak-workspace",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "@hueypov/cirak": "workspace:*",
+    "@kalfa/cli": "0.1.0",
+    "effect": "4.2.1",
+    "@effect/platform-node": "4.2.1"
+  }
+}
