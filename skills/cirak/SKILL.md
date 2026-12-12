@@ -10,6 +10,9 @@ build, review or merge yourself: `cirak` decides every step, and a child on each
 
 ## Before anything
 
+Run in a T3 chat whose project is the repo's own folder: çırak works there and makes no clone. If this chat is
+in another folder, tell the owner to start the lane from a chat in that project, and stop.
+
 The repo must be set up: `.cirak.toml` at the root. If it is missing, run the `setup-cirak` skill first and come back.
 
 ## File it (when there is no issue yet)

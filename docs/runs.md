@@ -10,8 +10,10 @@ Models: operator Haiku; plan, build, review Opus (no Codex plan right now, so bu
 
 What it found, and what changed in çırak:
 
-1. **T3 can't start a child in another project.** çırak now keeps its own clone per repo (`~/.cirak/repos`) and a
-   fresh worktree per step (`cirak workspace`), and reads `.cirak.toml` as committed on main.
+1. **T3 can't start a child in another project.** We first gave çırak its own clone per repo. The owner chose
+   otherwise: lanes start from a chat in the project's own folder, with no clone. Each step gets a fresh worktree
+   from that folder (`cirak workspace`), at a ref çırak keeps per PR (`refs/cirak/pr/N`), so lanes running side by
+   side never read each other's PR. `.cirak.toml` is read as committed on main (`refs/cirak/base`).
 2. **Main was red, not the PR.** sub-test's typecheck needs `packages/db` built first. The first check failed and
    the fixer correctly stopped. çırak now re-runs a failed check on main and parks as "main is already red";
    `cirak resume --recheck` re-runs checks after an outside fix.

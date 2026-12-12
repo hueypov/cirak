@@ -11,17 +11,18 @@
  *   cirak workspace --issue N --step S       a fresh worktree for one agent step; prints its path
  *   cirak operator --issue N                 the operator's T3 target and its fixed prompt (JSON)
  *
- * Every lane command reads the repo from `--repo owner/name`, else from this checkout's `origin`.
+ * Every lane command runs inside the project's folder (or a worktree of it) and reads the repo from its `origin`.
+ * `--repo owner/name` only guards: it must name that same repo.
  */
 import { execFileSync } from "node:child_process";
 import { Console, Effect, Layer, Option, Schema } from "effect";
 import { Command, Flag } from "effect/cli";
 import { checkPr } from "./check.ts";
-import { committed, ensureClone, type Place, workspace } from "./clone.ts";
+import { committed, type Place, workspace } from "./local.ts";
 import { load, loadCommitted, targetOf } from "./config.ts";
 import { githubPath, readFacts } from "./facts.ts";
 import * as ForgeLive from "./forge.ts";
-import { Forge, type Repo } from "./forge.ts";
+import { Forge, type Repo, repoText } from "./forge.ts";
 import { Event } from "./lane.ts";
 import * as StoreLive from "./store.ts";
 import { operatorBrief } from "./operator.ts";
@@ -50,7 +51,7 @@ const gitTop = (cwd: string): string | null => {
 const here = () => gitTop(process.cwd()) ?? process.cwd();
 
 const repoFlag = Flag.String("repo").pipe(
-  Flag.withDescription("owner/name; defaults to this checkout's origin"),
+  Flag.withDescription("owner/name; must be this folder's repo"),
   Flag.optional,
 );
 const issueFlag = Flag.Int("issue").pipe(Flag.withDescription("the issue number"));
@@ -58,25 +59,26 @@ const issueFlag = Flag.Int("issue").pipe(Flag.withDescription("the issue number"
 const target = (repo: Option.Option<string>, issue: number) =>
   Effect.gen(function* () {
     const root = here();
-    const text = Option.getOrElse(repo, () => {
-      const origin = readFacts(root).git.origin;
-      return (origin && githubPath(origin)) ?? "";
-    });
-    const [owner, name] = text.split("/");
+    const origin = readFacts(root).git.origin;
+    const [owner, name] = ((origin && githubPath(origin)) ?? "").split("/");
     if (!owner || !name)
-      return yield* Effect.fail(new UsageError({ why: "no GitHub repo here: pass --repo owner/name" }));
+      return yield* Effect.fail(new UsageError({ why: "no GitHub repo here: run cirak inside the project's folder" }));
     const forge = yield* Forge;
     const canonical: Repo = yield* forge.canonical({ owner, name });
-    const clone = yield* Effect.try({
-      try: () => ensureClone(canonical),
-      catch: (e) => new UsageError({ why: e instanceof Error ? e.message : String(e) }),
-    });
+    if (Option.isSome(repo)) {
+      const [o, n] = repo.value.split("/");
+      const asked: Repo = o && n ? yield* forge.canonical({ owner: o, name: n }) : { owner: "", name: "" };
+      if (asked.owner !== canonical.owner || asked.name !== canonical.name)
+        return yield* Effect.fail(
+          new UsageError({ why: `this folder is ${repoText(canonical)}, not ${repo.value}: run cirak in that project's folder` }),
+        );
+    }
     const config = yield* Effect.try({
       try: () =>
-        loadCommitted(committed(clone, ".cirak.toml"), `${canonical.owner}/${canonical.name}@main:.cirak.toml`),
+        loadCommitted(committed(root, ".cirak.toml"), `${canonical.owner}/${canonical.name}@main:.cirak.toml`),
       catch: (e) => new UsageError({ why: e instanceof Error ? e.message : String(e) }),
     });
-    return { repo: canonical, issue, root: clone, config } satisfies Work.Target;
+    return { repo: canonical, issue, root, config } satisfies Work.Target;
   });
 
 const live = Layer.mergeAll(ForgeLive.layer, StoreLive.layer);
@@ -191,7 +193,7 @@ const work = Command.make(
       const place: Place =
         lane._tag === "Fix" || lane._tag === "Review" ? { _tag: "Pr", pr: lane.pr } : { _tag: "Default" };
       const path = yield* Effect.try({
-        try: () => workspace(t.repo, issue, step, place),
+        try: () => workspace(t.root, t.repo, issue, step, place),
         catch: (e) => new UsageError({ why: e instanceof Error ? e.message : String(e) }),
       });
       yield* Console.log(path);

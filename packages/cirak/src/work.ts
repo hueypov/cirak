@@ -5,13 +5,19 @@
 import { Effect } from "effect";
 import { type AgentLane, briefOf } from "./briefs.ts";
 import { checkPr } from "./check.ts";
-import { sweep } from "./clone.ts";
+import { sweep } from "./local.ts";
 import { type AgentStep, type Config, rulesOf, type Target as T3Target, targetOf } from "./config.ts";
 import { Forge, type Repo } from "./forge.ts";
 import { agentEvents, type Event, type Lane, moverOf, personEvents, type Step } from "./lane.ts";
 import { type Kept, Store, StoreError } from "./store.ts";
 
-export type Target = { readonly repo: Repo; readonly issue: number; readonly root: string; readonly config: Config };
+export type Target = {
+  readonly repo: Repo;
+  readonly issue: number;
+  /** The project's own folder, where the chat runs. */
+  readonly root: string;
+  readonly config: Config;
+};
 
 const LABEL_PREFIX = "cirak:";
 const labelOf = (lane: Lane): string => {
@@ -215,7 +221,7 @@ export const next = (t: Target) =>
         .pipe(Effect.catch((e) => Effect.logWarning(`could not label the issue: ${e.why}`)));
     }
     while (moverOf(kept.lane) === "code") kept = yield* runCode(t, kept);
-    if (moverOf(kept.lane) === "nobody") sweep(t.repo, t.issue);
+    if (moverOf(kept.lane) === "nobody") sweep(t.root, t.repo, t.issue, kept.lane._tag === "Done" ? kept.lane.pr : null);
     return yield* answer(t, kept);
   });
 

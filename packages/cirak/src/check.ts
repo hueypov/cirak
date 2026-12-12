@@ -10,6 +10,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Config } from "./config.ts";
+import { fetchBase, fetchPr } from "./local.ts";
 
 type Check = Config["checks"][number];
 
@@ -76,9 +77,12 @@ const runAt = (root: string, commit: string, checks: ReadonlyArray<Check>, confi
 export const checkPr = (root: string, pr: number, sha: string, config: Config): CheckResult => {
   if (config.checks.length === 0) return { _tag: "Broken", why: "no checks are set in .cirak.toml ([[checks.run]])" };
 
-  const fetched = git(root, "fetch", "--quiet", "origin", `pull/${pr}/head`);
-  if (fetched.status !== 0) return { _tag: "Broken", why: `could not fetch PR #${pr}: ${tail(fetched.stderr)}` };
-  const head = git(root, "rev-parse", "FETCH_HEAD").stdout.trim();
+  let head: string;
+  try {
+    head = fetchPr(root, pr);
+  } catch (e) {
+    return { _tag: "Broken", why: `could not fetch PR #${pr}: ${e instanceof Error ? e.message : String(e)}` };
+  }
   if (head !== sha) return { _tag: "Broken", why: `PR #${pr} is at ${head}, not ${sha}` };
 
   const atHead = runAt(root, sha, config.checks, config);
@@ -88,7 +92,12 @@ export const checkPr = (root: string, pr: number, sha: string, config: Config): 
     case "Broken":
       return atHead;
     case "Failed": {
-      const main = git(root, "rev-parse", "origin/HEAD").stdout.trim();
+      let main: string;
+      try {
+        main = fetchBase(root);
+      } catch (e) {
+        return { _tag: "Broken", why: `could not fetch the default branch: ${e instanceof Error ? e.message : String(e)}` };
+      }
       const onMain = runAt(root, main, [atHead.check], config);
       return onMain._tag === "Failed"
         ? { _tag: "MainRed", name: atHead.check.name, output: onMain.output }

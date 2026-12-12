@@ -6,7 +6,7 @@ Fabrika's workflow and repo records, tea's cheap code-driven loop, run inside T3
 
 ## Goal
 
-- You chat in any project. You say "file this and work on it".
+- You chat in a project's own T3 thread. You say "file this and work on it". çırak works in that folder: no clone.
 - An operator takes the issue through triage → build → review → fix → ship.
 - Each step can use a different model (e.g. Codex builds, Opus reviews).
 - No terminal. Works in every repo.

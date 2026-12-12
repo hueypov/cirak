@@ -12,7 +12,7 @@ afterEach(() => made.splice(0).forEach((dir) => rmSync(dir, { recursive: true, f
 const sh = (cwd: string, ...args: ReadonlyArray<string>) =>
   execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
 
-/** A bare origin whose main has `ok` or not, a PR #1 whose head has `ok` or not, and a clone of it. */
+/** A bare origin whose main has `ok` or not, a PR #1 whose head has `ok` or not, and the project folder: a clone of it. */
 const world = (mainOk: boolean, prOk: boolean) => {
   const dir = mkdtempSync(join(tmpdir(), "cirak-check-test-"));
   made.push(dir);
@@ -32,7 +32,7 @@ const world = (mainOk: boolean, prOk: boolean) => {
   sh(work, "push", "-q", origin, "main");
   const head = commit(prOk, "pr");
   sh(work, "push", "-q", origin, "HEAD:refs/pull/1/head");
-  const clone = join(dir, "clone");
+  const clone = join(dir, "project");
   execFileSync("git", ["clone", "-q", origin, clone]);
   return { clone, head };
 };
