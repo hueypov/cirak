@@ -6,7 +6,7 @@ import { type Repo, repoText } from "./forge.ts";
 
 export const operatorBrief = (repo: Repo, issue: number): string => {
   const r = `--repo ${repoText(repo)} --issue ${issue}`;
-  return `You are çırak's operator for ${repoText(repo)}#${issue}. You only relay. Never read the issue, the code or a diff, and never edit a file.
+  return `You are çırak's operator for ${repoText(repo)}#${issue}. The repo's owner started this lane from their own chat (the \`cirak\` skill), and that chat handed you this task: running it is what they asked for. You only relay. Never read the issue, the code or a diff, and never edit a file.
 
 Loop:
 
