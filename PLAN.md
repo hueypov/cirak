@@ -50,6 +50,23 @@ Fabrika's workflow and repo records, tea's cheap code-driven loop, run inside T3
 4. **Per-repo config `.cirak.toml`.** Model per step, check commands, max fix rounds (default 3), merge rule. A user-level file holds the defaults.
 5. **User-level skill `cirak`** in `~/.claude/skills/`. It teaches the main chat to file the issue and start the operator. Same in every project.
 
+## Setting up a repo (`cirak init`)
+
+Starts on its own the first time çırak meets a repo with no `.cirak.toml`. You can also start it any time by saying **"setup cirak"** in a T3 chat, in any repo. It works for new and existing repos, with or without tea.
+
+1. **Code reads the facts** (`kalfa cirak init --facts`, no agent): language, package manager, lockfile, scripts (test, typecheck, lint, build), CI files, CODEOWNERS, branch rules, and which record folders already exist (fabrika's or `.kalfa/`).
+2. **An agent reads the codebase** (Sonnet), using those facts: what the project does, its main parts, its domain words, choices that look settled.
+3. **It asks you**, one short question at a time, only what the code can't answer: e.g. "is this the right test command?", "is `Member` the same as `User` here?", "should merges ask you first?". Each question comes with its best guess.
+4. **It fills the files:**
+   - `.cirak.toml`: checks, models (from your user defaults), merge rule;
+   - `.kalfa/kalfa.toml`: where records live (points at fabrika folders if they exist);
+   - `AGENTS.md`: a short map of the repo (kept under 200 lines);
+   - glossary: the first domain words you confirmed;
+   - decisions: only the choices you confirmed as settled, one ADR each.
+5. **It opens one PR** on a `huey/cirak-init` branch, so you can read everything before it lands. Nothing is written to `main` directly.
+
+A brand-new, empty repo skips step 2 and asks a few more questions instead (what it is, stack, test command).
+
 ## Flow
 
 ```text
@@ -123,8 +140,8 @@ Copied from tea's `deliver`:
 ## Milestones
 
 0. Spike: one tiny kalfa plugin with one subcommand, a `@kalfa/program` machine on a SQLite ledger, and one `@kalfa/codehost` read. Proves the 0.x packages fit together.
-1. `cirak` plugin: `next`, `record`, `check`, `ship`, config, briefs. Tests with kalfa's in-memory ledger and host.
-2. Operator + skill wired to T3 subagents. Run on `sub-test` issue #1.
+1. `cirak` plugin: `init --facts`, `next`, `record`, `check`, `ship`, config, briefs. Tests with kalfa's in-memory ledger and host.
+2. Operator + skills (including `init`) wired to T3 subagents. Run `init` on `sub-test`, then run issue #1.
 3. Measure: tokens and dollars per issue vs fabrika, on one real lexema issue.
 4. Clean up: docs, install steps, defaults.
 
@@ -136,4 +153,4 @@ Copied from tea's `deliver`:
 
 ## Unresolved questions
 
-None. Next: milestone 0, the spike.
+None.
