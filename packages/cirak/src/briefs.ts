@@ -12,6 +12,7 @@ export type AgentLane = Extract<Lane, { _tag: "Triage" | "Plan" | "Build" | "Rev
 const list = (lines: ReadonlyArray<string>) => lines.map((line) => `- ${line}`).join("\n");
 
 const COMMON = `Rules:
+- Work only in the folder \`cirak workspace\` printed for you (see the top). Never in any other checkout.
 - Read AGENTS.md (and CLAUDE.md) at the repo root first. Find decisions, glossary and patterns with \`cat .kalfa/kalfa.toml\` (or \`cirak init --facts\`, field \`records\`); read the ones your change touches.
 - Do only this step. If you cannot finish it, record Stuck with one line saying why, and stop.
 - Report in two lines at most. The record line is what counts.`;
@@ -24,7 +25,7 @@ const record = (repo: Repo, issue: number, step: string, events: ReadonlyArray<s
 const STUCK = '{"_tag":"Stuck","reason":"<one line>"}';
 
 export const briefOf = (lane: AgentLane, repo: Repo, issue: number, info: IssueInfo, config: Config): string => {
-  const head = `You are one step of çırak's lane for ${info.url}\nIssue: ${info.title}\n`;
+  const head = `You are one step of çırak's lane for ${info.url}\nIssue: ${info.title}\n\nFirst run \`cirak workspace --repo ${repoText(repo)} --issue ${issue} --step ${lane._tag}\` and \`cd\` into the folder it prints. It is your own fresh copy of the repo.\n`;
   const r = (events: ReadonlyArray<string>) => record(repo, issue, lane._tag, [...events, STUCK]);
   const branch = `${config.prefix}cirak-${issue}`;
 
@@ -51,9 +52,9 @@ ${r(['{"_tag":"Planned","plan":"<the plan, as one JSON string>"}'])}`;
 
     case "Build":
       return `${head}
-Step: BUILD. You are in your own worktree. Create branch \`${branch}\` from the default branch, implement the plan, and make the checks pass:
+Step: BUILD. Your copy is at the default branch's tip. Create branch \`${branch}\` (\`git switch -c ${branch}\`), implement the plan, and make the checks pass:
 ${list(config.checks.map((c) => `\`${c.run.join(" ")}\``))}
-Commit, push, and open one PR with \`gh pr create\`. Its body says what changed and has the line \`Closes #${issue}\`.
+Commit, push, and open one PR with \`gh pr create\`. Its body says what changed and has the line \`Closes #${issue}\` on a line of its own. Pass the body with \`--body-file\` so its line breaks are real, never as a string with \`\\n\` in it.
 Done when:
 ${list(lane.brief.doneWhen)}
 Plan:
@@ -69,7 +70,7 @@ ${r(['{"_tag":"Built","pr":<the PR number>}'])}`;
           ? `The checks failed:\n\`\`\`\n${lane.problem.output}\n\`\`\``
           : `The review asked for these fixes:\n${list(lane.problem.findings)}`;
       return `${head}
-Step: FIX, round ${lane.round} of ${config.rounds}. You are in your own worktree. Check out PR #${lane.pr} (\`gh pr checkout ${lane.pr}\`), fix the problem below at its root, make the checks pass, commit, and push to the same branch.
+Step: FIX, round ${lane.round} of ${config.rounds}. Your copy is at PR #${lane.pr}'s head. Switch to its branch (\`git switch -C \"$(gh pr view ${lane.pr} --repo ${repoText(repo)} --json headRefName -q .headRefName)\"\`), fix the problem below at its root, make the checks pass, commit, and push to that branch (\`git push origin HEAD\`).
 ${problem}
 Done when:
 ${list(lane.brief.doneWhen)}
@@ -81,7 +82,7 @@ ${r(['{"_tag":"Fixed"}'])}`;
 
     case "Review":
       return `${head}
-Step: REVIEW. Read-only: change no file, push nothing, and never approve on GitHub. Judge PR #${lane.pr} at commit ${lane.sha} (\`gh pr diff ${lane.pr}\`, \`git show ${lane.sha}\`) against "done when", the plan, and the repo's own rules. The checks already passed.
+Step: REVIEW. Read-only: change no file, push nothing, and never approve on GitHub. Your copy is at PR #${lane.pr}'s head, ${lane.sha}. Judge the PR (\`gh pr diff ${lane.pr} --repo ${repoText(repo)}\`) against "done when", the plan, and the repo's own rules. The checks already passed.
 Fail it only for something that must change before merge. Each finding is one line: \`path:line — what is wrong — why it matters\`.
 Done when:
 ${list(lane.brief.doneWhen)}

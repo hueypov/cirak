@@ -48,6 +48,22 @@ describe("lane", () => {
     expect(apply(lane, { _tag: "Resumed" }, rules)).toMatchObject({ _tag: "Fix", round: 4 });
   });
 
+  it("resumes into a fresh check when the person fixed what was outside the PR", () => {
+    const parked = fold(
+      [
+        ...toBuild,
+        { _tag: "Built", pr: 7 },
+        { _tag: "ChecksFailed", sha: A, output: "red" },
+        { _tag: "Stuck", reason: "main is red" },
+      ],
+      rules,
+    );
+    expect(apply(parked, { _tag: "Resumed", recheck: true }, rules)).toMatchObject({ _tag: "Check", pr: 7, round: 1 });
+    expect(() =>
+      apply(apply(start, { _tag: "Stuck", reason: "x" }, rules), { _tag: "Resumed", recheck: true }, rules),
+    ).toThrow(Refused);
+  });
+
   it("re-checks when the head moved after review", () => {
     expect(fold([...toReview, { _tag: "ReviewPassed", sha: B }], rules)).toMatchObject({ _tag: "Check" });
     const shipping = fold([...toReview, { _tag: "ReviewPassed", sha: A }], rules);

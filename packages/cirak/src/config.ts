@@ -48,6 +48,18 @@ type File = typeof File.Type;
 
 export type Model = { readonly model: string; readonly backup: string };
 
+/** What T3's `delegate_task` takes as `target`. */
+export type Target = { readonly providerInstanceId: string; readonly model: string };
+
+/** T3 names Claude's provider `claudeAgent`; every other provider goes by the name the id uses. */
+const T3_PROVIDER: Readonly<Record<string, string>> = { claude: "claudeAgent" };
+
+export const targetOf = (id: string): Target => {
+  const at = id.indexOf(":");
+  const provider = id.slice(0, at);
+  return { providerInstanceId: T3_PROVIDER[provider] ?? provider, model: id.slice(at + 1) };
+};
+
 export type Config = {
   readonly prefix: string;
   readonly agents: Readonly<Record<AgentStep, Model>>;
@@ -89,14 +101,16 @@ export const repoFile = (root: string) => join(root, ".cirak.toml");
 
 const decodeFile = Schema.decodeUnknownSync(File);
 
-export const readFile = (path: string): File | null => {
-  if (!existsSync(path)) return null;
+const decodeText = (text: string, label: string): File => {
   try {
-    return decodeFile(parse(readFileSync(path, "utf8")), strict);
+    return decodeFile(parse(text), strict);
   } catch (error) {
-    throw new ConfigError(`${path}: ${error instanceof Error ? error.message : String(error)}`);
+    throw new ConfigError(`${label}: ${error instanceof Error ? error.message : String(error)}`);
   }
 };
+
+export const readFile = (path: string): File | null =>
+  existsSync(path) ? decodeText(readFileSync(path, "utf8"), path) : null;
 
 /** Lays one file over a config: each key it sets wins. */
 export const layer = (config: Config, file: File, path: string): Config => ({
@@ -112,10 +126,19 @@ export const layer = (config: Config, file: File, path: string): Config => ({
   files: [...config.files, path],
 });
 
-export const load = (root: string): Config =>
-  [userFile(), repoFile(root)].reduce((config, path) => {
-    const file = readFile(path);
-    return file === null ? config : layer(config, file, path);
-  }, defaults);
+const withUser = (): Config => {
+  const user = readFile(userFile());
+  return user === null ? defaults : layer(defaults, user, userFile());
+};
+
+/** The settings for a checkout on disk: the user file, then its `.cirak.toml` as it is now. */
+export const load = (root: string): Config => {
+  const repo = readFile(repoFile(root));
+  return repo === null ? withUser() : layer(withUser(), repo, repoFile(root));
+};
+
+/** The settings a lane runs on: the user file, then `.cirak.toml` as committed on the default branch. */
+export const loadCommitted = (text: string | null, label: string): Config =>
+  text === null ? withUser() : layer(withUser(), decodeText(text, label), label);
 
 export const rulesOf = (config: Config): Rules => ({ rounds: config.rounds, askBeforeShip: config.ship.ask });

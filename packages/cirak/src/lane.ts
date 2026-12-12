@@ -31,7 +31,8 @@ export const Event = Schema.Union([
   Schema.TaggedStruct("ShipApproved", {}),
   Schema.TaggedStruct("Merged", { sha: Sha }),
   Schema.TaggedStruct("Stuck", { reason: Text }),
-  Schema.TaggedStruct("Resumed", {}),
+  /** `recheck`: the person fixed what was outside the PR (main, a check); run the checks again before anything else. */
+  Schema.TaggedStruct("Resumed", { recheck: Schema.optionalKey(Schema.Boolean) }),
 ]);
 export type Event = typeof Event.Type;
 export type EventTag = Event["_tag"];
@@ -137,8 +138,12 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
       if (event._tag === "Merged") return { _tag: "Done", pr: lane.pr, sha: event.sha };
       if (event._tag === "HeadMoved") return { _tag: "Check", brief: lane.brief, pr: lane.pr, round: lane.round };
       return refuse();
-    case "Parked":
-      return event._tag === "Resumed" ? lane.from : refuse();
+    case "Parked": {
+      if (event._tag !== "Resumed") return refuse();
+      const from = lane.from;
+      if (event.recheck !== true) return from;
+      return "pr" in from ? { _tag: "Check", brief: from.brief, pr: from.pr, round: from.round } : refuse();
+    }
     case "Done":
     case "Closed":
       return refuse();

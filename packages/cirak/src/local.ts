@@ -1,0 +1,71 @@
+/**
+ * çırak works in the project's own folder: no clone of its own. It reads origin through refs it keeps under
+ * `refs/cirak/` (so it never moves your branches, `origin/*` or your files), and gives each agent step its own
+ * worktree outside the project, at `~/.cirak/work/<owner>-<name>-<issue>-<step>-<n>`.
+ */
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import type { Repo } from "./forge.ts";
+import { home } from "./store.ts";
+
+export class GitError extends Error {
+  readonly _tag = "GitError";
+}
+
+const git = (cwd: string, ...args: ReadonlyArray<string>) => spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8" });
+const lastLine = (text: string) => text.trim().split("\n").at(-1) ?? "";
+
+const must = (cwd: string, ...args: ReadonlyArray<string>): string => {
+  const done = git(cwd, ...args);
+  if (done.status !== 0) throw new GitError(`git ${args[0]} failed: ${lastLine(done.stderr || done.stdout)}`);
+  return done.stdout.trim();
+};
+
+/** Fetches one remote ref into çırak's own ref and answers its sha. Lanes run side by side, so a lost ref lock is retried. */
+const fetchInto = (root: string, from: string, into: string): string => {
+  let done = git(root, "fetch", "--quiet", "--no-tags", "origin", `+${from}:${into}`);
+  for (let tries = 1; done.status !== 0 && tries < 3; tries++)
+    done = git(root, "fetch", "--quiet", "--no-tags", "origin", `+${from}:${into}`);
+  if (done.status !== 0) throw new GitError(`could not fetch ${from}: ${lastLine(done.stderr)}`);
+  return must(root, "rev-parse", into);
+};
+
+/** The default branch's tip on origin, kept at `refs/cirak/base`. */
+export const fetchBase = (root: string): string => fetchInto(root, "HEAD", "refs/cirak/base");
+
+/** PR `pr`'s head on origin, kept at `refs/cirak/pr/<pr>`: one ref per PR, so two lanes never read each other's. */
+export const fetchPr = (root: string, pr: number): string => fetchInto(root, `refs/pull/${pr}/head`, `refs/cirak/pr/${pr}`);
+
+/** The committed text of a file on the default branch, or null when it has none. Fetches first. */
+export const committed = (root: string, path: string): string | null => {
+  fetchBase(root);
+  const done = git(root, "show", `refs/cirak/base:${path}`);
+  return done.status === 0 ? done.stdout : null;
+};
+
+export type Place = { readonly _tag: "Default" } | { readonly _tag: "Pr"; readonly pr: number };
+
+const workRoot = () => join(home(), "work");
+const stemOf = (repo: Repo, issue: number) => `${repo.owner}-${repo.name}-${issue}-`;
+
+/** A fresh worktree for one agent step, detached at the default branch's tip or at a PR's head. Answers its path. */
+export const workspace = (root: string, repo: Repo, issue: number, step: string, place: Place): string => {
+  mkdirSync(workRoot(), { recursive: true });
+  const stem = `${stemOf(repo, issue)}${step.toLowerCase()}-`;
+  const n = readdirSync(workRoot()).filter((name) => name.startsWith(stem)).length + 1;
+  const at = join(workRoot(), `${stem}${n}`);
+  const commit = place._tag === "Pr" ? fetchPr(root, place.pr) : fetchBase(root);
+  must(root, "worktree", "add", "--detach", "--quiet", at, commit);
+  return at;
+};
+
+/** Removes every step worktree of one issue, and its PR's ref. Run when its lane is finished. */
+export const sweep = (root: string, repo: Repo, issue: number, pr: number | null): number => {
+  if (pr !== null) git(root, "update-ref", "-d", `refs/cirak/pr/${pr}`);
+  if (!existsSync(workRoot())) return 0;
+  const gone = readdirSync(workRoot()).filter((name) => name.startsWith(stemOf(repo, issue)));
+  for (const name of gone) git(root, "worktree", "remove", "--force", join(workRoot(), name));
+  git(root, "worktree", "prune");
+  return gone.length;
+};

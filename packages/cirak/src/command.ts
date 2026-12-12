@@ -8,19 +8,24 @@
  *   cirak status --issue N                   the lane and its history (JSON)
  *   cirak check --pr N                       run the repo's checks at a PR's head, no lane
  *   cirak config                             the settings in force here, and the files they came from
+ *   cirak workspace --issue N --step S       a fresh worktree for one agent step; prints its path
+ *   cirak operator --issue N                 the operator's T3 target and its fixed prompt (JSON)
  *
- * Every lane command reads the repo from `--repo owner/name`, else from this checkout's `origin`.
+ * Every lane command runs inside the project's folder (or a worktree of it) and reads the repo from its `origin`.
+ * `--repo owner/name` only guards: it must name that same repo.
  */
 import { execFileSync } from "node:child_process";
 import { Console, Effect, Layer, Option, Schema } from "effect";
 import { Command, Flag } from "effect/cli";
 import { checkPr } from "./check.ts";
-import { load } from "./config.ts";
+import { committed, type Place, workspace } from "./local.ts";
+import { load, loadCommitted, targetOf } from "./config.ts";
 import { githubPath, readFacts } from "./facts.ts";
 import * as ForgeLive from "./forge.ts";
-import { Forge, type Repo } from "./forge.ts";
+import { Forge, type Repo, repoText } from "./forge.ts";
 import { Event } from "./lane.ts";
 import * as StoreLive from "./store.ts";
+import { operatorBrief } from "./operator.ts";
 import * as Work from "./work.ts";
 
 /** A mistake in how cirak was called: printed as one line, never as a stack. */
@@ -46,7 +51,7 @@ const gitTop = (cwd: string): string | null => {
 const here = () => gitTop(process.cwd()) ?? process.cwd();
 
 const repoFlag = Flag.String("repo").pipe(
-  Flag.withDescription("owner/name; defaults to this checkout's origin"),
+  Flag.withDescription("owner/name; must be this folder's repo"),
   Flag.optional,
 );
 const issueFlag = Flag.Int("issue").pipe(Flag.withDescription("the issue number"));
@@ -54,15 +59,26 @@ const issueFlag = Flag.Int("issue").pipe(Flag.withDescription("the issue number"
 const target = (repo: Option.Option<string>, issue: number) =>
   Effect.gen(function* () {
     const root = here();
-    const text = Option.getOrElse(repo, () => {
-      const origin = readFacts(root).git.origin;
-      return (origin && githubPath(origin)) ?? "";
-    });
-    const [owner, name] = text.split("/");
-    if (!owner || !name) return yield* Effect.fail(new UsageError({ why: "no GitHub repo here: pass --repo owner/name" }));
+    const origin = readFacts(root).git.origin;
+    const [owner, name] = ((origin && githubPath(origin)) ?? "").split("/");
+    if (!owner || !name)
+      return yield* Effect.fail(new UsageError({ why: "no GitHub repo here: run cirak inside the project's folder" }));
     const forge = yield* Forge;
     const canonical: Repo = yield* forge.canonical({ owner, name });
-    return { repo: canonical, issue, root, config: load(root) } satisfies Work.Target;
+    if (Option.isSome(repo)) {
+      const [o, n] = repo.value.split("/");
+      const asked: Repo = o && n ? yield* forge.canonical({ owner: o, name: n }) : { owner: "", name: "" };
+      if (asked.owner !== canonical.owner || asked.name !== canonical.name)
+        return yield* Effect.fail(
+          new UsageError({ why: `this folder is ${repoText(canonical)}, not ${repo.value}: run cirak in that project's folder` }),
+        );
+    }
+    const config = yield* Effect.try({
+      try: () =>
+        loadCommitted(committed(root, ".cirak.toml"), `${canonical.owner}/${canonical.name}@main:.cirak.toml`),
+      catch: (e) => new UsageError({ why: e instanceof Error ? e.message : String(e) }),
+    });
+    return { repo: canonical, issue, root, config } satisfies Work.Target;
   });
 
 const live = Layer.mergeAll(ForgeLive.layer, StoreLive.layer);
@@ -73,7 +89,9 @@ const init = Command.make(
   ({ facts }) =>
     facts
       ? json(readFacts(here()))
-      : Console.log('Setting up a repo is the agent\'s job: say "setup cirak" in a chat. It runs `cirak init --facts`.'),
+      : Console.log(
+          'Setting up a repo is the agent\'s job: say "setup cirak" in a chat. It runs `cirak init --facts`.',
+        ),
 );
 
 const next = Command.make("next", { repo: repoFlag, issue: issueFlag }, ({ repo, issue }) =>
@@ -95,7 +113,8 @@ const record = Command.make(
       const t = yield* target(repo, issue);
       const parsed = yield* Effect.try({
         try: () => decodeEvent(event),
-        catch: () => new UsageError({ why: `--event is not a çırak event; use one of the lines the brief gives for ${step}` }),
+        catch: () =>
+          new UsageError({ why: `--event is not a çırak event; use one of the lines the brief gives for ${step}` }),
       });
       const lane = yield* Work.record(t, step, parsed);
       yield* Console.log(`recorded ${parsed._tag}; the lane is at ${lane._tag}`);
@@ -103,17 +122,30 @@ const record = Command.make(
 );
 
 const person = (name: "approve" | "resume") =>
-  Command.make(name, { repo: repoFlag, issue: issueFlag }, ({ repo, issue }) =>
-    target(repo, issue).pipe(
-      Effect.flatMap((t) => Work.say(t, name)),
-      Effect.flatMap((lane) => Console.log(`the lane is at ${lane._tag}`)),
-      Effect.provide(live),
-    ),
+  Command.make(
+    name,
+    {
+      repo: repoFlag,
+      issue: issueFlag,
+      recheck: Flag.Boolean("recheck").pipe(
+        Flag.withDescription("resume only: run the checks again first, after fixing main or a check"),
+      ),
+    },
+    ({ repo, issue, recheck }) =>
+      target(repo, issue).pipe(
+        Effect.flatMap((t) => Work.say(t, name === "resume" && recheck ? "recheck" : name)),
+        Effect.flatMap((lane) => Console.log(`the lane is at ${lane._tag}`)),
+        Effect.provide(live),
+      ),
   );
 
 const changes = Command.make(
   "changes",
-  { repo: repoFlag, issue: issueFlag, note: Flag.String("note").pipe(Flag.withDescription("what to change in the plan")) },
+  {
+    repo: repoFlag,
+    issue: issueFlag,
+    note: Flag.String("note").pipe(Flag.withDescription("what to change in the plan")),
+  },
   ({ repo, issue, note }) =>
     target(repo, issue).pipe(
       Effect.flatMap((t) => Work.say(t, { changes: note })),
@@ -144,6 +176,51 @@ const check = Command.make(
 
 const config = Command.make("config", {}, () => json(load(here())));
 
+const work = Command.make(
+  "workspace",
+  {
+    repo: repoFlag,
+    issue: issueFlag,
+    step: Flag.String("step").pipe(Flag.withDescription("the step, as `next` named it")),
+  },
+  ({ repo, issue, step }) =>
+    Effect.gen(function* () {
+      const t = yield* target(repo, issue);
+      const kept = yield* Work.status(t);
+      const lane = kept.lane;
+      if (lane._tag !== step)
+        return yield* Effect.fail(new UsageError({ why: `the lane is at ${lane._tag}, not ${step}` }));
+      const place: Place =
+        lane._tag === "Fix" || lane._tag === "Review" ? { _tag: "Pr", pr: lane.pr } : { _tag: "Default" };
+      const path = yield* Effect.try({
+        try: () => workspace(t.root, t.repo, issue, step, place),
+        catch: (e) => new UsageError({ why: e instanceof Error ? e.message : String(e) }),
+      });
+      yield* Console.log(path);
+    }).pipe(Effect.provide(live)),
+);
+
+const operator = Command.make("operator", { repo: repoFlag, issue: issueFlag }, ({ repo, issue }) =>
+  target(repo, issue).pipe(
+    Effect.flatMap((t) =>
+      json({ target: targetOf(t.config.agents.operator.model), task: operatorBrief(t.repo, t.issue) }),
+    ),
+    Effect.provide(ForgeLive.layer),
+  ),
+);
+
 export const command = Command.make("cirak").pipe(
-  Command.withSubcommands([init, next, record, person("approve"), changes, person("resume"), status, check, config]),
+  Command.withSubcommands([
+    init,
+    next,
+    record,
+    person("approve"),
+    changes,
+    person("resume"),
+    status,
+    check,
+    config,
+    operator,
+    work,
+  ]),
 );

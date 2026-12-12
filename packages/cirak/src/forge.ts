@@ -37,6 +37,8 @@ export class Forge extends Context.Service<
     readonly canonical: (repo: Repo) => Effect.Effect<Repo, ForgeError>;
     readonly issue: (repo: Repo, n: number) => Effect.Effect<IssueInfo, ForgeError>;
     readonly comment: (repo: Repo, n: number, body: string) => Effect.Effect<void, ForgeError>;
+    /** Closes the issue as done. Closing one that is already closed changes nothing. */
+    readonly closeIssue: (repo: Repo, n: number) => Effect.Effect<void, ForgeError>;
     /** Puts `label` on the issue and takes every other label with the same prefix off. */
     readonly setLabel: (repo: Repo, n: number, label: string, prefix: string) => Effect.Effect<void, ForgeError>;
     readonly pr: (repo: Repo, pr: number) => Effect.Effect<PrInfo, ForgeError>;
@@ -62,6 +64,10 @@ const GetIssue = GitHub.route("GET /repos/{owner}/{repo}/issues/{issue_number}",
 const AddComment = GitHub.route("POST /repos/{owner}/{repo}/issues/{issue_number}/comments", {
   payload: Schema.Struct({ body: Schema.String }),
   success: Schema.Struct({ id: Schema.Int }),
+});
+const CloseIssue = GitHub.route("PATCH /repos/{owner}/{repo}/issues/{issue_number}", {
+  payload: Schema.Struct({ state: Schema.Literal("closed"), state_reason: Schema.Literal("completed") }),
+  success: Schema.Struct({ state: Schema.Literals(["open", "closed"]) }),
 });
 const ListLabels = GitHub.route("GET /repos/{owner}/{repo}/issues/{issue_number}/labels", {
   success: Schema.Array(Schema.Struct({ name: Schema.String })),
@@ -119,6 +125,13 @@ const make = Effect.gen(function* () {
       ),
     comment: (repo, n, body) =>
       run(GitHub.call(AddComment, { params: { ...params(repo), issue_number: n }, payload: { body } })).pipe(Effect.asVoid),
+    closeIssue: (repo, n) =>
+      run(
+        GitHub.call(CloseIssue, {
+          params: { ...params(repo), issue_number: n },
+          payload: { state: "closed", state_reason: "completed" },
+        }),
+      ).pipe(Effect.asVoid),
     setLabel: (repo, n, label, prefix) =>
       Effect.gen(function* () {
         const at = { ...params(repo), issue_number: n };

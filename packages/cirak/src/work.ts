@@ -5,12 +5,19 @@
 import { Effect } from "effect";
 import { type AgentLane, briefOf } from "./briefs.ts";
 import { checkPr } from "./check.ts";
-import { type AgentStep, type Config, rulesOf } from "./config.ts";
+import { sweep } from "./local.ts";
+import { type AgentStep, type Config, rulesOf, type Target as T3Target, targetOf } from "./config.ts";
 import { Forge, type Repo } from "./forge.ts";
 import { agentEvents, type Event, type Lane, moverOf, personEvents, type Step } from "./lane.ts";
 import { type Kept, Store, StoreError } from "./store.ts";
 
-export type Target = { readonly repo: Repo; readonly issue: number; readonly root: string; readonly config: Config };
+export type Target = {
+  readonly repo: Repo;
+  readonly issue: number;
+  /** The project's own folder, where the chat runs. */
+  readonly root: string;
+  readonly config: Config;
+};
 
 const LABEL_PREFIX = "cirak:";
 const labelOf = (lane: Lane): string => {
@@ -94,6 +101,11 @@ const runCode = (t: Target, kept: Kept) =>
           return yield* move(t, kept, { _tag: "ChecksPassed", sha: pr.head });
         case "Red":
           return yield* move(t, kept, { _tag: "ChecksFailed", sha: pr.head, output: result.output });
+        case "MainRed":
+          return yield* move(t, kept, {
+            _tag: "Stuck",
+            reason: `main is already red: ${result.name} fails on the default branch too, so the PR cannot fix it. Make it pass on main (or fix the check in .cirak.toml), then resume.\n\n${result.output}`,
+          });
         case "Broken":
           return yield* move(t, kept, { _tag: "Stuck", reason: result.why });
       }
@@ -104,6 +116,10 @@ const runCode = (t: Target, kept: Kept) =>
       if (pr.head !== lane.sha) return yield* move(t, kept, { _tag: "HeadMoved", sha: pr.head });
       return yield* forge.merge(t.repo, lane.pr, lane.sha, t.config.ship.method).pipe(
         Effect.flatMap((sha) => move(t, kept, { _tag: "Merged", sha })),
+        // The PR's closing line is the builder's to write, and a builder can get it wrong: close the issue here too.
+        Effect.tap(() =>
+          forge.closeIssue(t.repo, t.issue).pipe(Effect.catch((e) => Effect.logWarning(`merged, but could not close the issue: ${e.why}`))),
+        ),
         Effect.catchTag("ForgeError", (e) => move(t, kept, { _tag: "Stuck", reason: `merge refused: ${e.why}` })),
       );
     }
@@ -112,9 +128,23 @@ const runCode = (t: Target, kept: Kept) =>
 
 /** What `next` answers: the step an agent or a person must take, or that the lane is finished. */
 export type Next =
-  | { readonly mover: "agent"; readonly step: Step; readonly model: string; readonly backup: string; readonly brief: string }
-  | { readonly mover: "person"; readonly step: Step; readonly ask: string; readonly say: ReadonlyArray<string> }
-  | { readonly mover: "nobody"; readonly step: Step; readonly result: string };
+  | {
+      readonly mover: "agent";
+      readonly step: Step;
+      /** How many events the lane holds: unchanged after a child ran means the child did not record. */
+      readonly at: number;
+      readonly target: T3Target;
+      readonly backup: T3Target;
+      readonly brief: string;
+    }
+  | {
+      readonly mover: "person";
+      readonly step: Step;
+      readonly at: number;
+      readonly ask: string;
+      readonly say: ReadonlyArray<string>;
+    }
+  | { readonly mover: "nobody"; readonly step: Step; readonly at: number; readonly result: string };
 
 const stepModel: Record<AgentLane["_tag"], AgentStep> = {
   Triage: "triage",
@@ -124,9 +154,11 @@ const stepModel: Record<AgentLane["_tag"], AgentStep> = {
   Review: "review",
 };
 
-const answer = (t: Target, lane: Lane) =>
+const answer = (t: Target, kept: Kept) =>
   Effect.gen(function* () {
     const forge = yield* Forge;
+    const lane = kept.lane;
+    const at = kept.events.length;
     switch (lane._tag) {
       case "Triage":
       case "Plan":
@@ -138,21 +170,39 @@ const answer = (t: Target, lane: Lane) =>
         return {
           mover: "agent",
           step: lane._tag,
-          model: model.model,
-          backup: model.backup,
+          at,
+          target: targetOf(model.model),
+          backup: targetOf(model.backup),
           brief: briefOf(lane, t.repo, t.issue, info, t.config),
         } satisfies Next;
       }
       case "AwaitPlanOk":
-        return { mover: "person", step: lane._tag, ask: `Approve this plan?\n\n${lane.plan}`, say: ["approve", "changes --note <what to change>"] } satisfies Next;
+        return {
+          mover: "person",
+          step: lane._tag,
+          at,
+          ask: `Approve this plan?\n\n${lane.plan}`,
+          say: ["approve", "changes --note <what to change>"],
+        } satisfies Next;
       case "AwaitShipOk":
-        return { mover: "person", step: lane._tag, ask: `Checks and review passed on #${lane.pr}. Merge it?`, say: ["approve"] } satisfies Next;
+        return {
+          mover: "person",
+          step: lane._tag,
+          at,
+          ask: `Checks and review passed on #${lane.pr}. Merge it?`,
+          say: ["approve"],
+        } satisfies Next;
       case "Parked":
-        return { mover: "person", step: lane._tag, ask: `Stopped: ${lane.reason}`, say: ["resume"] } satisfies Next;
+        return { mover: "person", step: lane._tag, at, ask: `Stopped: ${lane.reason}`, say: ["resume"] } satisfies Next;
       case "Done":
-        return { mover: "nobody", step: lane._tag, result: `merged #${lane.pr} as ${short(lane.sha)}` } satisfies Next;
+        return {
+          mover: "nobody",
+          step: lane._tag,
+          at,
+          result: `merged #${lane.pr} as ${short(lane.sha)}`,
+        } satisfies Next;
       case "Closed":
-        return { mover: "nobody", step: lane._tag, result: `closed: ${lane.reason}` } satisfies Next;
+        return { mover: "nobody", step: lane._tag, at, result: `closed: ${lane.reason}` } satisfies Next;
       case "Check":
       case "Ship":
         return yield* Effect.die(`next stopped at the code step ${lane._tag}`);
@@ -166,12 +216,13 @@ export const next = (t: Target) =>
     const forge = yield* Forge;
     let kept = yield* store.read(t.repo, t.issue, rulesOf(t.config));
     if (kept.events.length === 0) {
-      yield* forge.setLabel(t.repo, t.issue, labelOf(kept.lane), LABEL_PREFIX).pipe(
-        Effect.catch((e) => Effect.logWarning(`could not label the issue: ${e.why}`)),
-      );
+      yield* forge
+        .setLabel(t.repo, t.issue, labelOf(kept.lane), LABEL_PREFIX)
+        .pipe(Effect.catch((e) => Effect.logWarning(`could not label the issue: ${e.why}`)));
     }
     while (moverOf(kept.lane) === "code") kept = yield* runCode(t, kept);
-    return yield* answer(t, kept.lane);
+    if (moverOf(kept.lane) === "nobody") sweep(t.root, t.repo, t.issue, kept.lane._tag === "Done" ? kept.lane.pr : null);
+    return yield* answer(t, kept);
   });
 
 const refuse = (why: string) => Effect.fail(new StoreError({ why }));
@@ -183,25 +234,31 @@ export const record = (t: Target, step: string, event: Event) =>
     const kept = yield* store.read(t.repo, t.issue, rulesOf(t.config));
     if (kept.lane._tag !== step) return yield* refuse(`the lane is at ${kept.lane._tag}, not ${step}`);
     const allowed: ReadonlyArray<string> | undefined = (agentEvents as Record<string, ReadonlyArray<string>>)[step];
-    if (!allowed?.includes(event._tag)) return yield* refuse(`${step} records one of ${allowed?.join(", ") ?? "nothing"}`);
+    if (!allowed?.includes(event._tag))
+      return yield* refuse(`${step} records one of ${allowed?.join(", ") ?? "nothing"}`);
     return (yield* move(t, kept, event)).lane;
   });
 
 /** What a person says. `approve` is the plan's or the merge's, whichever the lane waits on. */
-export const say = (t: Target, words: "approve" | "resume" | { readonly changes: string }) =>
+export const say = (t: Target, words: "approve" | "resume" | "recheck" | { readonly changes: string }) =>
   Effect.gen(function* () {
     const store = yield* Store;
     const kept = yield* store.read(t.repo, t.issue, rulesOf(t.config));
     const event: Event | null =
       words === "resume"
         ? { _tag: "Resumed" }
-        : words === "approve"
-          ? kept.lane._tag === "AwaitShipOk"
-            ? { _tag: "ShipApproved" }
-            : { _tag: "PlanApproved" }
-          : { _tag: "PlanChangesAsked", note: words.changes };
-    const allowed: ReadonlyArray<string> | undefined = (personEvents as Record<string, ReadonlyArray<string>>)[kept.lane._tag];
-    if (!allowed?.includes(event._tag)) return yield* refuse(`the lane is at ${kept.lane._tag}; nothing waits on a person there`);
+        : words === "recheck"
+          ? { _tag: "Resumed", recheck: true }
+          : words === "approve"
+            ? kept.lane._tag === "AwaitShipOk"
+              ? { _tag: "ShipApproved" }
+              : { _tag: "PlanApproved" }
+            : { _tag: "PlanChangesAsked", note: words.changes };
+    const allowed: ReadonlyArray<string> | undefined = (personEvents as Record<string, ReadonlyArray<string>>)[
+      kept.lane._tag
+    ];
+    if (!allowed?.includes(event._tag))
+      return yield* refuse(`the lane is at ${kept.lane._tag}; nothing waits on a person there`);
     return (yield* move(t, kept, event)).lane;
   });
 

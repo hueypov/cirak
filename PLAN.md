@@ -6,7 +6,7 @@ Fabrika's workflow and repo records, tea's cheap code-driven loop, run inside T3
 
 ## Goal
 
-- You chat in any project. You say "file this and work on it".
+- You chat in a project's own T3 thread. You say "file this and work on it". çırak works in that folder: no clone.
 - An operator takes the issue through triage → build → review → fix → ship.
 - Each step can use a different model (e.g. Codex builds, Opus reviews).
 - No terminal. Works in every repo.
@@ -138,9 +138,9 @@ Copied from tea's `deliver`:
 
 ## Milestones
 
-0. Spike: one tiny kalfa plugin with one subcommand, a `@kalfa/program` machine on a SQLite ledger, and one `@kalfa/codehost` read. Proves the 0.x packages fit together.
-1. `cirak` plugin: `init --facts`, `next`, `record`, `check`, `ship`, config, briefs. Tests with kalfa's in-memory ledger and host.
-2. Operator + skills (including `init`) wired to T3 subagents. Run `init` on `sub-test`, then run issue #1.
+0. ✅ Spike: one tiny kalfa plugin with one subcommand, a `@kalfa/program` machine on a SQLite ledger, and one `@kalfa/codehost` read. Proves the 0.x packages fit together.
+1. ✅ `cirak` plugin: `init --facts`, `next`, `record`, `check`, `ship`, config, briefs. Tests with kalfa's in-memory ledger and host.
+2. ✅ Operator + skills wired to T3 subagents. `sub-test#1` ran end to end and merged (see [docs/runs.md](docs/runs.md)).
 3. Measure: tokens and dollars per issue vs fabrika, on one real lexema issue.
 4. Clean up: docs, install steps, defaults.
 
