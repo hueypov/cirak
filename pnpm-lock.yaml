@@ -1,0 +1,571 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .:
+    devDependencies:
+      '@effect/platform-node':
+        specifier: 4.2.1
+        version: 4.2.1(effect@4.2.1)(redis@6.4.0)
+      '@hueypov/cirak':
+        specifier: workspace:*
+        version: link:packages/cirak
+      '@kalfa/cli':
+        specifier: 0.1.0
+        version: 0.1.0(@effect/platform-node@4.2.1(effect@4.2.1)(redis@6.4.0))(effect@4.2.1)
+      effect:
+        specifier: 4.2.1
+        version: 4.2.1
+
+  packages/cirak:
+    dependencies:
+      '@kalfa/cli':
+        specifier: 0.1.0
+        version: 0.1.0(@effect/platform-node@4.2.1(effect@4.2.1)(redis@6.4.0))(effect@4.2.1)
+      '@kalfa/codehost':
+        specifier: 0.1.2
+        version: 0.1.2(@kalfa/github@0.1.2(effect@4.2.1))(effect@4.2.1)
+      '@kalfa/config':
+        specifier: 0.2.1
+        version: 0.2.1(effect@4.2.1)
+      '@kalfa/diagnostics':
+        specifier: 0.1.1
+        version: 0.1.1(effect@4.2.1)
+      '@kalfa/git':
+        specifier: 0.1.1
+        version: 0.1.1(effect@4.2.1)
+      '@kalfa/github':
+        specifier: 0.1.2
+        version: 0.1.2(effect@4.2.1)
+      '@kalfa/ledger':
+        specifier: 0.2.0
+        version: 0.2.0(effect@4.2.1)
+      '@kalfa/program':
+        specifier: 0.2.0
+        version: 0.2.0(effect@4.2.1)(ws@8.23.2)
+    devDependencies:
+      '@effect/platform-node':
+        specifier: 4.2.1
+        version: 4.2.1(effect@4.2.1)(redis@6.4.0)
+      '@types/node':
+        specifier: ^26
+        version: 26.6.12
+      effect:
+        specifier: 4.2.1
+        version: 4.2.1
+      typescript:
+        specifier: ^6.0.0
+        version: 6.0.3
+
+packages:
+
+  '@decimalturn/toml-patch@3.3.2':
+    resolution: {integrity: sha512-UUsjKkIJWC4JwhAK7IUMZeN4TjjtCWapAkdIuvllT3/fYcNooDQ0HtwgGDV77ew+arh/15hazN9M9/oSNV+PDg==}
+    engines: {node: '>=16'}
+
+  '@demlik/tea@0.40.1':
+    resolution: {integrity: sha512-dhkU4LLgPiRFLowZCD29dfat+tGJIsjqiYnnmXUZ0O7PBuUeVItKWgWJjA/LUy2GyVohlo6J24T3zMGYZXdijg==}
+    peerDependencies:
+      '@opentelemetry/api': ^1.9.0
+      effect: ^4.2.0
+      fast-check: ^3 || ^4
+      react: ^18 || ^19
+      react-dom: ^18 || ^19
+      vitest: ^2 || ^3 || ^4 || ^5
+      ws: ^8
+    peerDependenciesMeta:
+      '@opentelemetry/api':
+        optional: true
+      effect:
+        optional: true
+      fast-check:
+        optional: true
+      react:
+        optional: true
+      react-dom:
+        optional: true
+      vitest:
+        optional: true
+      ws:
+        optional: true
+
+  '@effect/platform-node-shared@4.2.1':
+    resolution: {integrity: sha512-c2dtjIuXQZ9O5NfizsFnV5ecIDGx/AekcS8dMXT1WVAf+hreBypVyYnpWYjkKqCxaJUqBfFkByJWsm8yruzsMQ==}
+    engines: {node: '>=22.19.0'}
+    peerDependencies:
+      effect: ^4.2.1
+
+  '@effect/platform-node@4.2.1':
+    resolution: {integrity: sha512-CnhbuIoM8oxEzgsRznv7cCyaQtN8XBMoDuUtd7z/V759GlJOBZccu6L84Su5LQb+i1ywoZQ+K2laF8ZX9v7rHQ==}
+    engines: {node: '>=22.19.0'}
+    peerDependencies:
+      effect: ^4.2.1
+      redis: '>=5.1.0 <7.0.0'
+
+  '@kalfa/cli@0.1.0':
+    resolution: {integrity: sha512-13nmppMil+6wbdPE0ODemCFn4lhfWPxt/UTsiglJH7qt8kP0vIoz25rrycd1KTS6lg84rIEfv9m8qBEeEPfUVQ==}
+    hasBin: true
+    peerDependencies:
+      '@effect/platform-node': ^4.2.0
+      effect: ^4.2.0
+
+  '@kalfa/codehost@0.1.2':
+    resolution: {integrity: sha512-CKlRieFEBL47N0cTar9sUXp6MJQw9Nh0KK0cGbLBkhX1doXHgQNoKlqSPaXtzxARj6GCs0Ml3JqdSr7/QbzFEA==}
+    peerDependencies:
+      '@kalfa/github': ^0.1.2
+      effect: ^4.2.0
+    peerDependenciesMeta:
+      '@kalfa/github':
+        optional: true
+
+  '@kalfa/config@0.2.1':
+    resolution: {integrity: sha512-cmZyleYBdv+75IaGpQvchx2AXQJwpCn/3PXzuMM5EIKo8NItNppYjRB4mwZnyMZ0ZgfgUTmWue3AiG3xcqSZCw==}
+    peerDependencies:
+      effect: ^4.2.0
+
+  '@kalfa/diagnostics@0.1.1':
+    resolution: {integrity: sha512-wOfredL7xySCA3n4PMUdCc/6in1y7k91oyaS2KoaVGEw+Xqt2agWYAcRNLgEl+dpmw5T1OlDncQPUNsRHTsPHw==}
+    peerDependencies:
+      effect: ^4.2.0
+
+  '@kalfa/git@0.1.1':
+    resolution: {integrity: sha512-ClSDOD9RvK43G8bVrEK2kAxxKaYkFmPLq6U1kyTG0YdRZV1n7k13ggp+g+Vl8k8L/4Tkd7mhT2z6S8IY2yWnnA==}
+    peerDependencies:
+      effect: ^4.2.0
+
+  '@kalfa/github@0.1.2':
+    resolution: {integrity: sha512-cEOCxMdfuRp1+P0y3ZeOdGj2n5ByniycWU4WsFy38WV29PWGpOawX3IGOhHbyht/nX39LDNsWaSi4YIup80ooA==}
+    peerDependencies:
+      effect: ^4.2.0
+
+  '@kalfa/ledger@0.2.0':
+    resolution: {integrity: sha512-jtjtimbnfUyI9XJj0LZ8wYbgfF9KcG3M10TnDbGzRNTwoSTDqhpX8J7/1HKhkXnUYguQdteG6SVC//fmgNB1Mw==}
+    peerDependencies:
+      '@cloudflare/workers-types': ^5.20260703.1
+      '@kalfa/transport': ^0.1.2
+      effect: ^4.2.0
+    peerDependenciesMeta:
+      '@cloudflare/workers-types':
+        optional: true
+      '@kalfa/transport':
+        optional: true
+
+  '@kalfa/program@0.2.0':
+    resolution: {integrity: sha512-pw0nLi48YHfLSD7Y2jJZzN63GXRBQg8OtAKKLu2K75/c+tNDTEkS5IlPTlS5m1vmscLiDHGnhQI86m9MVdUyng==}
+    peerDependencies:
+      '@cloudflare/workers-types': ^5.20260703.1
+      '@kalfa/transport': ^0.1.2
+      effect: ^4.2.0
+    peerDependenciesMeta:
+      '@cloudflare/workers-types':
+        optional: true
+      '@kalfa/transport':
+        optional: true
+
+  '@octokit/auth-app@8.3.1':
+    resolution: {integrity: sha512-XHWxZsF4mvGTQCv7AOxgby9t9OjVO19FBuKq+QmyBxFrf+B2hR/P5j/MTF8g95bITf8cRtR17KIXThpFNqiKbg==}
+    engines: {node: '>= 20'}
+
+  '@octokit/auth-oauth-app@9.0.5':
+    resolution: {integrity: sha512-Hn2yAlIDjFLGjAz7t+CRu7e9VYoFW1W3LLyOLyahFoJGlCf4PtDkHKtRET8w/2CJpsrC0FxIF5g5Xtx9E4O78w==}
+    engines: {node: '>= 20'}
+
+  '@octokit/auth-oauth-device@8.0.5':
+    resolution: {integrity: sha512-kdJtjRhykMLJrMdcoC56XUBDfoUAuWEFKpkDxwYim+bNwYw1MreLolk+PLnwEYT8djm589YepeMuJ8+ECAIzVQ==}
+    engines: {node: '>= 20'}
+
+  '@octokit/auth-oauth-user@6.0.4':
+    resolution: {integrity: sha512-eya2pMJ9pCBq1jrm1Rf6J3NI+NemEpzDMLo9J/GpRoK0KgdxIVXWX4LESIfwJ+GYeoq6QFIlUJNi1lVp5FBgmw==}
+    engines: {node: '>= 20'}
+
+  '@octokit/endpoint@11.0.6':
+    resolution: {integrity: sha512-H52ocs+dXsxmLtMPqabXz0p+mNWfe5RacpUHq8sB6mJLiMPU6PF/7O0Bl/U8a8WrV1NzWNYpXwZW0zo0BeoT2A==}
+    engines: {node: '>= 20'}
+
+  '@octokit/oauth-authorization-url@8.0.0':
+    resolution: {integrity: sha512-7QoLPRh/ssEA/HuHBHdVdSgF8xNLz/Bc5m9fZkArJE5bb6NmVkDm3anKxXPmN1zh6b5WKZPRr3697xKT/yM3qQ==}
+    engines: {node: '>= 20'}
+
+  '@octokit/oauth-methods@6.0.5':
+    resolution: {integrity: sha512-/mAz7taDZD7DcV4zcG6TDw3Kr6TOldmYBRpvA62C3WIxRMmcgX8XxsTvVQomqKE7VEk/BgYhUao1aR2tYGyIKg==}
+    engines: {node: '>= 20'}
+
+  '@octokit/openapi-types@29.0.1':
+    resolution: {integrity: sha512-9qWOMFNxxLokERcms42rU0PTLqQmVs7g5E41TI4mCOxmpFayD1rfC7XxOL55cG9MBZLFlC31BrR37myMKardwg==}
+
+  '@octokit/request-error@7.1.2':
+    resolution: {integrity: sha512-XZRuT3xZ84D3gYErI1DZvhJ33dCWVV6uzBtWkaBB4TvA/L6eOeTZodxLFVB44bBEEo3vEx7y00UfX1tBLrtLRg==}
+    engines: {node: '>= 20'}
+
+  '@octokit/request@10.0.19':
+    resolution: {integrity: sha512-FgcDrtnG33ZF4STrBzO6DLfoy5RhqZAiWdfpZRojiEd8O8UU+FqCWQ/7ucUDEXYnKsBk/70R3D8hFkqR2x6lRg==}
+    engines: {node: '>= 20'}
+
+  '@octokit/types@18.0.0':
+    resolution: {integrity: sha512-l6bAF43PNxkJp6g+W4PjoUSSkxHomXw2nOum5CTftJz1NlV3vu93NImgOYtLf6CbBUb5j+fiuzW0PPQ5JTSvZA==}
+
+  '@redis/bloom@6.4.0':
+    resolution: {integrity: sha512-haBv1OKeJoKxoAxwKEHPDKdoZaLIuWAKNr4VFRF2C3Rjjn7Ese5fijEW6295rMBIyddZfuIOcvH1aZ/yKzy8vQ==}
+    engines: {node: '>= 20.0.0'}
+    peerDependencies:
+      '@redis/client': ^6.4.0
+
+  '@redis/client@6.4.0':
+    resolution: {integrity: sha512-XEFSX0W1BUVFwtWC41vk5P/U5CqvacBWypFbmYHdF1gJeIYWWmEzsM2R5mPb+65SdODFQk7xuuMPFP6s1t9nhw==}
+    engines: {node: '>= 20.0.0'}
+    peerDependencies:
+      '@node-rs/xxhash': ^1.1.0
+      '@opentelemetry/api': '>=1 <2'
+    peerDependenciesMeta:
+      '@node-rs/xxhash':
+        optional: true
+      '@opentelemetry/api':
+        optional: true
+
+  '@redis/json@6.4.0':
+    resolution: {integrity: sha512-Dtxn3c2u5H5r3MA6kMrFI6iSOo4BIwibwkep94BMBD5ba1Eik1UYIwInX9lZ10RdUT4+BD7ZS9lAoORBvXUEYg==}
+    engines: {node: '>= 20.0.0'}
+    peerDependencies:
+      '@redis/client': ^6.4.0
+
+  '@redis/search@6.4.0':
+    resolution: {integrity: sha512-B4L2OD5BMwbOYewQ9KGJfukLUkRQz1gc91TEOxz76KLeJsLbHB0XXa7sKMNoB3JURPWvhuY0PE04fHQVYZPZKg==}
+    engines: {node: '>= 20.0.0'}
+    peerDependencies:
+      '@redis/client': ^6.4.0
+
+  '@redis/time-series@6.4.0':
+    resolution: {integrity: sha512-5QpeIlX/r0h0//JfJ8h4/Il9i0SGHhnOkdcocOhFDp0pb8VgVCEkxeCkUx8IR3g3rlq+uiPIf4NCueveHS9Vbw==}
+    engines: {node: '>= 20.0.0'}
+    peerDependencies:
+      '@redis/client': ^6.4.0
+
+  '@standard-schema/spec@1.1.0':
+    resolution: {integrity: sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w==}
+
+  '@types/node@26.6.12':
+    resolution: {integrity: sha512-h66s0eBOU3ft10iH445vz5xkINr7pxStqYUwrKDsTPlSFX8cpr95NvPL7//EXRZSWHAS5lhQMp+sRWO5a3teXg==}
+
+  '@types/ws@8.18.2':
+    resolution: {integrity: sha512-67MQl+fpWKVTT1NYdnmo3U4sc/xPo/zQBncVnI74qmQa0z/b+1g6iYqNmGCPbxO+zz2aklb08a0oHfegiVd0/w==}
+
+  ajv@8.20.0:
+    resolution: {integrity: sha512-Thbli+OlOj+iMPYFBVBfJ3OmCAnaSyNn4M1vz9T6Gka5Jt9ba/HIR56joy65tY6kx/FCF5VXNB819Y7/GUrBGA==}
+
+  content-type@3.1.1:
+    resolution: {integrity: sha512-GW4qUsfFo59d0HbUibDlWv5wPz+vAAcaTWbKIuKCf0JkC7wWkSyf8f13IpXn5JkeMlB2P8iTSSIjwXljorg2vA==}
+    engines: {node: '>=22'}
+
+  effect@4.2.1:
+    resolution: {integrity: sha512-8iAVVp7ERkoZ/UnvdLryTMv84qJZTdcBHDJgKuPWsfZNrIvcE+otuWtFeEXvobvCmJqoJ++V18Va7ZjNbF2+xw==}
+
+  eslint-visitor-keys@5.0.1:
+    resolution: {integrity: sha512-tD40eHxA35h0PEIZNeIjkHoDR4YjjJp34biM0mDvplBe//mB+IHCqHDGV7pxF+7MklTvighcCPPZC7ynWyjdTA==}
+    engines: {node: ^20.19.0 || ^22.13.0 || >=24}
+
+  fast-deep-equal@3.1.3:
+    resolution: {integrity: sha512-f3qQ9oQy9j2AhBe/H9VC91wLmKBCCU/gDOnKNAYG5hswO7BLKj09Hc5HYNz9cGI++xlpDCIgDaitVs03ATR84Q==}
+
+  fast-sha256@1.3.0:
+    resolution: {integrity: sha512-n11RGP/lrWEFI/bWdygLxhI+pVeo1ZYIVwvvPkW7azl/rOy+F3HYRZ2K5zeE9mmkhQppyv9sQFx0JM9UabnpPQ==}
+
+  fast-uri@3.1.9:
+    resolution: {integrity: sha512-hS/0Wt3Ya043oKXs0sIxrMpKQITXhMLIrVAKKXi4gozGC9v7YRWVnXIZzjNPTO02M9BdxLCWqK1yRXgNziVyJQ==}
+
+  fossil-delta@2.0.0:
+    resolution: {integrity: sha512-rcvnd0xjV7KNkEbXhTCsjHhONvdami+WWhTYGf4ORkPk9ixkQDmVeII96F6wBD/6qa9zBjH15bOzSARKsQ/rKg==}
+
+  json-schema-traverse@1.0.0:
+    resolution: {integrity: sha512-NM8/P9n3XjXhIZn1lLhkFaACTOURQXjWhV4BA/RnOv8xvgqtqpAX9IO4mRQxSx1Rlo4tqzeqb0sOlruaOy3dug==}
+
+  json-with-bigint@3.5.13:
+    resolution: {integrity: sha512-kNq8c0VHwiWTX8JjrEWtav+XbzVp4Du/Oiv5gYoz43fU9f42FNi8JXpNnqC+FHfu54VSxsfrJ+1ObKcQ2r5DGQ==}
+
+  redis@6.4.0:
+    resolution: {integrity: sha512-8Xk9zRovBNDzIO3xRi036QFgijIZKeIPjQJ5VhgxV8nxkxDP5GlE5se71G1I4TnUTojbCtmfKzXpioxlDhHJvg==}
+    engines: {node: '>= 20.0.0'}
+
+  require-from-string@2.0.2:
+    resolution: {integrity: sha512-Xf0nWe6RseziFMu+Ap9biiUbmplq6S9/p+7w7YXP/JBHhrUDDUhwa+vANyubuqfZWTveU//DYVGsDG7RKL/vEw==}
+    engines: {node: '>=0.10.0'}
+
+  toad-cache@3.7.4:
+    resolution: {integrity: sha512-m1TdR/rvT7kgGJZhspNtXdsdYk0fddFpJJFlG5s+UkPFo6lkLoZ3YLOaovPYjq1R75NP5JfeTlSHaOsE09peCg==}
+    engines: {node: '>=20'}
+
+  toml-eslint-parser@1.0.3:
+    resolution: {integrity: sha512-A5F0cM6+mDleacLIEUkmfpkBbnHJFV1d2rprHU2MXNk7mlxHq2zGojA+SRvQD1RoMo9gqjZPWEaKG4v1BQ48lw==}
+    engines: {node: ^20.19.0 || ^22.13.0 || >=24}
+
+  typescript@6.0.3:
+    resolution: {integrity: sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw==}
+    engines: {node: '>=14.17'}
+    hasBin: true
+
+  undici-types@8.9.0:
+    resolution: {integrity: sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg==}
+
+  undici@8.14.1:
+    resolution: {integrity: sha512-mZ8eZekRw1Cv94xAigmXNwZJqvLz8VSt4w61TYkf61twqjTMog818vNzOIbnnuUeyWE5VrKQHG3607WVwRHEGQ==}
+    engines: {node: '>=22.19.0'}
+
+  universal-github-app-jwt@2.2.2:
+    resolution: {integrity: sha512-dcmbeSrOdTnsjGjUfAlqNDJrhxXizjAz94ija9Qw8YkZ1uu0d+GoZzyH+Jb9tIIqvGsadUfwg+22k5aDqqwzbw==}
+
+  universal-user-agent@7.0.3:
+    resolution: {integrity: sha512-TmnEAEAsBJVZM/AADELsK76llnwcf9vMKuPz8JflO1frO8Lchitr0fNaN9d+Ap0BjKtqWqd/J17qeDnXh8CL2A==}
+
+  ws@8.23.2:
+    resolution: {integrity: sha512-k8Zc7HsqpROHbKpQHKLrwhmxCjtQjinQaM0+9KTmMvwl+kKvLKS3DZWvJYcBVcc1bRX0lo9T0zgVwmmclQ9V7g==}
+    engines: {node: '>=10.0.0'}
+    peerDependencies:
+      bufferutil: ^4.0.1
+      utf-8-validate: '>=5.0.2'
+    peerDependenciesMeta:
+      bufferutil:
+        optional: true
+      utf-8-validate:
+        optional: true
+
+snapshots:
+
+  '@decimalturn/toml-patch@3.3.2': {}
+
+  '@demlik/tea@0.40.1(effect@4.2.1)(ws@8.23.2)':
+    dependencies:
+      '@standard-schema/spec': 1.1.0
+      fossil-delta: 2.0.0
+    optionalDependencies:
+      effect: 4.2.1
+      ws: 8.23.2
+
+  '@effect/platform-node-shared@4.2.1(effect@4.2.1)':
+    dependencies:
+      '@types/ws': 8.18.2
+      effect: 4.2.1
+      ws: 8.23.2
+    transitivePeerDependencies:
+      - bufferutil
+      - utf-8-validate
+
+  '@effect/platform-node@4.2.1(effect@4.2.1)(redis@6.4.0)':
+    dependencies:
+      '@effect/platform-node-shared': 4.2.1(effect@4.2.1)
+      effect: 4.2.1
+      redis: 6.4.0
+      undici: 8.14.1
+    transitivePeerDependencies:
+      - bufferutil
+      - utf-8-validate
+
+  '@kalfa/cli@0.1.0(@effect/platform-node@4.2.1(effect@4.2.1)(redis@6.4.0))(effect@4.2.1)':
+    dependencies:
+      '@effect/platform-node': 4.2.1(effect@4.2.1)(redis@6.4.0)
+      '@kalfa/diagnostics': 0.1.1(effect@4.2.1)
+      effect: 4.2.1
+
+  '@kalfa/codehost@0.1.2(@kalfa/github@0.1.2(effect@4.2.1))(effect@4.2.1)':
+    dependencies:
+      '@kalfa/config': 0.2.1(effect@4.2.1)
+      '@kalfa/diagnostics': 0.1.1(effect@4.2.1)
+      '@kalfa/git': 0.1.1(effect@4.2.1)
+      effect: 4.2.1
+    optionalDependencies:
+      '@kalfa/github': 0.1.2(effect@4.2.1)
+
+  '@kalfa/config@0.2.1(effect@4.2.1)':
+    dependencies:
+      '@decimalturn/toml-patch': 3.3.2
+      '@kalfa/diagnostics': 0.1.1(effect@4.2.1)
+      ajv: 8.20.0
+      effect: 4.2.1
+      toml-eslint-parser: 1.0.3
+
+  '@kalfa/diagnostics@0.1.1(effect@4.2.1)':
+    dependencies:
+      effect: 4.2.1
+
+  '@kalfa/git@0.1.1(effect@4.2.1)':
+    dependencies:
+      effect: 4.2.1
+
+  '@kalfa/github@0.1.2(effect@4.2.1)':
+    dependencies:
+      '@kalfa/config': 0.2.1(effect@4.2.1)
+      '@octokit/auth-app': 8.3.1
+      '@octokit/openapi-types': 29.0.1
+      effect: 4.2.1
+
+  '@kalfa/ledger@0.2.0(effect@4.2.1)':
+    dependencies:
+      '@kalfa/diagnostics': 0.1.1(effect@4.2.1)
+      effect: 4.2.1
+      fast-sha256: 1.3.0
+
+  '@kalfa/program@0.2.0(effect@4.2.1)(ws@8.23.2)':
+    dependencies:
+      '@demlik/tea': 0.40.1(effect@4.2.1)(ws@8.23.2)
+      '@kalfa/ledger': 0.2.0(effect@4.2.1)
+      effect: 4.2.1
+    transitivePeerDependencies:
+      - '@opentelemetry/api'
+      - fast-check
+      - react
+      - react-dom
+      - vitest
+      - ws
+
+  '@octokit/auth-app@8.3.1':
+    dependencies:
+      '@octokit/auth-oauth-app': 9.0.5
+      '@octokit/auth-oauth-user': 6.0.4
+      '@octokit/request': 10.0.19
+      '@octokit/request-error': 7.1.2
+      '@octokit/types': 18.0.0
+      toad-cache: 3.7.4
+      universal-github-app-jwt: 2.2.2
+      universal-user-agent: 7.0.3
+
+  '@octokit/auth-oauth-app@9.0.5':
+    dependencies:
+      '@octokit/auth-oauth-device': 8.0.5
+      '@octokit/auth-oauth-user': 6.0.4
+      '@octokit/request': 10.0.19
+      '@octokit/types': 18.0.0
+      universal-user-agent: 7.0.3
+
+  '@octokit/auth-oauth-device@8.0.5':
+    dependencies:
+      '@octokit/oauth-methods': 6.0.5
+      '@octokit/request': 10.0.19
+      '@octokit/types': 18.0.0
+      universal-user-agent: 7.0.3
+
+  '@octokit/auth-oauth-user@6.0.4':
+    dependencies:
+      '@octokit/auth-oauth-device': 8.0.5
+      '@octokit/oauth-methods': 6.0.5
+      '@octokit/request': 10.0.19
+      '@octokit/types': 18.0.0
+      universal-user-agent: 7.0.3
+
+  '@octokit/endpoint@11.0.6':
+    dependencies:
+      '@octokit/types': 18.0.0
+      universal-user-agent: 7.0.3
+
+  '@octokit/oauth-authorization-url@8.0.0': {}
+
+  '@octokit/oauth-methods@6.0.5':
+    dependencies:
+      '@octokit/oauth-authorization-url': 8.0.0
+      '@octokit/request': 10.0.19
+      '@octokit/request-error': 7.1.2
+      '@octokit/types': 18.0.0
+
+  '@octokit/openapi-types@29.0.1': {}
+
+  '@octokit/request-error@7.1.2':
+    dependencies:
+      '@octokit/types': 18.0.0
+
+  '@octokit/request@10.0.19':
+    dependencies:
+      '@octokit/endpoint': 11.0.6
+      '@octokit/request-error': 7.1.2
+      '@octokit/types': 18.0.0
+      content-type: 3.1.1
+      json-with-bigint: 3.5.13
+      universal-user-agent: 7.0.3
+
+  '@octokit/types@18.0.0':
+    dependencies:
+      '@octokit/openapi-types': 29.0.1
+
+  '@redis/bloom@6.4.0(@redis/client@6.4.0)':
+    dependencies:
+      '@redis/client': 6.4.0
+
+  '@redis/client@6.4.0': {}
+
+  '@redis/json@6.4.0(@redis/client@6.4.0)':
+    dependencies:
+      '@redis/client': 6.4.0
+
+  '@redis/search@6.4.0(@redis/client@6.4.0)':
+    dependencies:
+      '@redis/client': 6.4.0
+
+  '@redis/time-series@6.4.0(@redis/client@6.4.0)':
+    dependencies:
+      '@redis/client': 6.4.0
+
+  '@standard-schema/spec@1.1.0': {}
+
+  '@types/node@26.6.12':
+    dependencies:
+      undici-types: 8.9.0
+
+  '@types/ws@8.18.2':
+    dependencies:
+      '@types/node': 26.6.12
+
+  ajv@8.20.0:
+    dependencies:
+      fast-deep-equal: 3.1.3
+      fast-uri: 3.1.9
+      json-schema-traverse: 1.0.0
+      require-from-string: 2.0.2
+
+  content-type@3.1.1: {}
+
+  effect@4.2.1: {}
+
+  eslint-visitor-keys@5.0.1: {}
+
+  fast-deep-equal@3.1.3: {}
+
+  fast-sha256@1.3.0: {}
+
+  fast-uri@3.1.9: {}
+
+  fossil-delta@2.0.0: {}
+
+  json-schema-traverse@1.0.0: {}
+
+  json-with-bigint@3.5.13: {}
+
+  redis@6.4.0:
+    dependencies:
+      '@redis/bloom': 6.4.0(@redis/client@6.4.0)
+      '@redis/client': 6.4.0
+      '@redis/json': 6.4.0(@redis/client@6.4.0)
+      '@redis/search': 6.4.0(@redis/client@6.4.0)
+      '@redis/time-series': 6.4.0(@redis/client@6.4.0)
+    transitivePeerDependencies:
+      - '@node-rs/xxhash'
+      - '@opentelemetry/api'
+
+  require-from-string@2.0.2: {}
+
+  toad-cache@3.7.4: {}
+
+  toml-eslint-parser@1.0.3:
+    dependencies:
+      eslint-visitor-keys: 5.0.1
+
+  typescript@6.0.3: {}
+
+  undici-types@8.9.0: {}
+
+  undici@8.14.1: {}
+
+  universal-github-app-jwt@2.2.2: {}
+
+  universal-user-agent@7.0.3: {}
+
+  ws@8.23.2: {}
