@@ -47,7 +47,7 @@ Fabrika's workflow and repo records, tea's cheap code-driven loop, run inside T3
    `cirak next` → start a T3 subagent with that model + brief, in its own worktree → `cirak record` → repeat.
    It never reads the issue or the code. It stops when `cirak` says done or "needs you".
 3. **Step briefs (short templates).** Issue URL, done-when list, which repo files to read (`AGENTS.md`, related decisions), and what to report back. A few hundred tokens, not whole skill files.
-4. **Per-repo config `.cirak.toml`.** Model per step, check commands, max fix rounds, merge rule. A user-level file holds the defaults.
+4. **Per-repo config `.cirak.toml`.** Model per step, check commands, max fix rounds (default 3), merge rule. A user-level file holds the defaults.
 5. **User-level skill `cirak`** in `~/.claude/skills/`. It teaches the main chat to file the issue and start the operator. Same in every project.
 
 ## Flow
@@ -62,7 +62,7 @@ operator loop (cirak decides each step):
   build   → e.g. Codex, opens PR
   check   → cirak runs checks (code)
   review  → e.g. Opus, PASS / FAIL with findings
-  fix     → builder again, up to N rounds
+  fix     → builder again, up to 3 rounds, then asks you
   ship    → cirak merges (code) once checks + review pass
 operator → one-line result back to your chat
 ```
@@ -136,4 +136,4 @@ Copied from tea's `deliver`:
 
 ## Unresolved questions
 
-1. Max fix rounds: 3?
+None. Next: milestone 0, the spike.
