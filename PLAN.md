@@ -52,7 +52,7 @@ Fabrika's workflow and repo records, tea's cheap code-driven loop, run inside T3
 
 ## Setting up a repo (`cirak init`)
 
-Runs the first time çırak meets a repo that has no `.cirak.toml`, or when you say "set up çırak here". It works for new and existing repos, with or without tea.
+Starts on its own the first time çırak meets a repo with no `.cirak.toml`. You can also start it any time by saying **"setup cirak"** in a T3 chat, in any repo. It works for new and existing repos, with or without tea.
 
 1. **Code reads the facts** (`kalfa cirak init --facts`, no agent): language, package manager, lockfile, scripts (test, typecheck, lint, build), CI files, CODEOWNERS, branch rules, and which record folders already exist (fabrika's or `.kalfa/`).
 2. **An agent reads the codebase** (Sonnet), using those facts: what the project does, its main parts, its domain words, choices that look settled.
@@ -153,4 +153,4 @@ Copied from tea's `deliver`:
 
 ## Unresolved questions
 
-1. Should `init` start on its own when çırak meets an un-set-up repo, or only when you ask?
+None.
