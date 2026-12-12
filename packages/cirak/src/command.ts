@@ -8,6 +8,8 @@
  *   cirak status --issue N                   the lane and its history (JSON)
  *   cirak check --pr N                       run the repo's checks at a PR's head, no lane
  *   cirak config                             the settings in force here, and the files they came from
+ *   cirak workspace --issue N --step S       a fresh worktree for one agent step; prints its path
+ *   cirak operator --issue N                 the operator's T3 target and its fixed prompt (JSON)
  *
  * Every lane command reads the repo from `--repo owner/name`, else from this checkout's `origin`.
  */
@@ -15,12 +17,14 @@ import { execFileSync } from "node:child_process";
 import { Console, Effect, Layer, Option, Schema } from "effect";
 import { Command, Flag } from "effect/cli";
 import { checkPr } from "./check.ts";
-import { load } from "./config.ts";
+import { committed, ensureClone, type Place, workspace } from "./clone.ts";
+import { load, loadCommitted, targetOf } from "./config.ts";
 import { githubPath, readFacts } from "./facts.ts";
 import * as ForgeLive from "./forge.ts";
 import { Forge, type Repo } from "./forge.ts";
 import { Event } from "./lane.ts";
 import * as StoreLive from "./store.ts";
+import { operatorBrief } from "./operator.ts";
 import * as Work from "./work.ts";
 
 /** A mistake in how cirak was called: printed as one line, never as a stack. */
@@ -62,7 +66,15 @@ const target = (repo: Option.Option<string>, issue: number) =>
     if (!owner || !name) return yield* Effect.fail(new UsageError({ why: "no GitHub repo here: pass --repo owner/name" }));
     const forge = yield* Forge;
     const canonical: Repo = yield* forge.canonical({ owner, name });
-    return { repo: canonical, issue, root, config: load(root) } satisfies Work.Target;
+    const clone = yield* Effect.try({
+      try: () => ensureClone(canonical),
+      catch: (e) => new UsageError({ why: e instanceof Error ? e.message : String(e) }),
+    });
+    const config = yield* Effect.try({
+      try: () => loadCommitted(committed(clone, ".cirak.toml"), `${canonical.owner}/${canonical.name}@main:.cirak.toml`),
+      catch: (e) => new UsageError({ why: e instanceof Error ? e.message : String(e) }),
+    });
+    return { repo: canonical, issue, root: clone, config } satisfies Work.Target;
   });
 
 const live = Layer.mergeAll(ForgeLive.layer, StoreLive.layer);
@@ -144,6 +156,31 @@ const check = Command.make(
 
 const config = Command.make("config", {}, () => json(load(here())));
 
+const work = Command.make(
+  "workspace",
+  { repo: repoFlag, issue: issueFlag, step: Flag.String("step").pipe(Flag.withDescription("the step, as `next` named it")) },
+  ({ repo, issue, step }) =>
+    Effect.gen(function* () {
+      const t = yield* target(repo, issue);
+      const kept = yield* Work.status(t);
+      const lane = kept.lane;
+      if (lane._tag !== step) return yield* Effect.fail(new UsageError({ why: `the lane is at ${lane._tag}, not ${step}` }));
+      const place: Place = lane._tag === "Fix" || lane._tag === "Review" ? { _tag: "Pr", pr: lane.pr } : { _tag: "Default" };
+      const path = yield* Effect.try({
+        try: () => workspace(t.repo, issue, step, place),
+        catch: (e) => new UsageError({ why: e instanceof Error ? e.message : String(e) }),
+      });
+      yield* Console.log(path);
+    }).pipe(Effect.provide(live)),
+);
+
+const operator = Command.make("operator", { repo: repoFlag, issue: issueFlag }, ({ repo, issue }) =>
+  target(repo, issue).pipe(
+    Effect.flatMap((t) => json({ target: targetOf(t.config.agents.operator.model), task: operatorBrief(t.repo, t.issue) })),
+    Effect.provide(ForgeLive.layer),
+  ),
+);
+
 export const command = Command.make("cirak").pipe(
-  Command.withSubcommands([init, next, record, person("approve"), changes, person("resume"), status, check, config]),
+  Command.withSubcommands([init, next, record, person("approve"), changes, person("resume"), status, check, config, operator, work]),
 );

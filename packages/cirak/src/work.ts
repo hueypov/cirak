@@ -5,7 +5,8 @@
 import { Effect } from "effect";
 import { type AgentLane, briefOf } from "./briefs.ts";
 import { checkPr } from "./check.ts";
-import { type AgentStep, type Config, rulesOf } from "./config.ts";
+import { sweep } from "./clone.ts";
+import { type AgentStep, type Config, rulesOf, type Target as T3Target, targetOf } from "./config.ts";
 import { Forge, type Repo } from "./forge.ts";
 import { agentEvents, type Event, type Lane, moverOf, personEvents, type Step } from "./lane.ts";
 import { type Kept, Store, StoreError } from "./store.ts";
@@ -112,9 +113,17 @@ const runCode = (t: Target, kept: Kept) =>
 
 /** What `next` answers: the step an agent or a person must take, or that the lane is finished. */
 export type Next =
-  | { readonly mover: "agent"; readonly step: Step; readonly model: string; readonly backup: string; readonly brief: string }
-  | { readonly mover: "person"; readonly step: Step; readonly ask: string; readonly say: ReadonlyArray<string> }
-  | { readonly mover: "nobody"; readonly step: Step; readonly result: string };
+  | {
+      readonly mover: "agent";
+      readonly step: Step;
+      /** How many events the lane holds: unchanged after a child ran means the child did not record. */
+      readonly at: number;
+      readonly target: T3Target;
+      readonly backup: T3Target;
+      readonly brief: string;
+    }
+  | { readonly mover: "person"; readonly step: Step; readonly at: number; readonly ask: string; readonly say: ReadonlyArray<string> }
+  | { readonly mover: "nobody"; readonly step: Step; readonly at: number; readonly result: string };
 
 const stepModel: Record<AgentLane["_tag"], AgentStep> = {
   Triage: "triage",
@@ -124,9 +133,11 @@ const stepModel: Record<AgentLane["_tag"], AgentStep> = {
   Review: "review",
 };
 
-const answer = (t: Target, lane: Lane) =>
+const answer = (t: Target, kept: Kept) =>
   Effect.gen(function* () {
     const forge = yield* Forge;
+    const lane = kept.lane;
+    const at = kept.events.length;
     switch (lane._tag) {
       case "Triage":
       case "Plan":
@@ -138,21 +149,22 @@ const answer = (t: Target, lane: Lane) =>
         return {
           mover: "agent",
           step: lane._tag,
-          model: model.model,
-          backup: model.backup,
+          at,
+          target: targetOf(model.model),
+          backup: targetOf(model.backup),
           brief: briefOf(lane, t.repo, t.issue, info, t.config),
         } satisfies Next;
       }
       case "AwaitPlanOk":
-        return { mover: "person", step: lane._tag, ask: `Approve this plan?\n\n${lane.plan}`, say: ["approve", "changes --note <what to change>"] } satisfies Next;
+        return { mover: "person", step: lane._tag, at, ask: `Approve this plan?\n\n${lane.plan}`, say: ["approve", "changes --note <what to change>"] } satisfies Next;
       case "AwaitShipOk":
-        return { mover: "person", step: lane._tag, ask: `Checks and review passed on #${lane.pr}. Merge it?`, say: ["approve"] } satisfies Next;
+        return { mover: "person", step: lane._tag, at, ask: `Checks and review passed on #${lane.pr}. Merge it?`, say: ["approve"] } satisfies Next;
       case "Parked":
-        return { mover: "person", step: lane._tag, ask: `Stopped: ${lane.reason}`, say: ["resume"] } satisfies Next;
+        return { mover: "person", step: lane._tag, at, ask: `Stopped: ${lane.reason}`, say: ["resume"] } satisfies Next;
       case "Done":
-        return { mover: "nobody", step: lane._tag, result: `merged #${lane.pr} as ${short(lane.sha)}` } satisfies Next;
+        return { mover: "nobody", step: lane._tag, at, result: `merged #${lane.pr} as ${short(lane.sha)}` } satisfies Next;
       case "Closed":
-        return { mover: "nobody", step: lane._tag, result: `closed: ${lane.reason}` } satisfies Next;
+        return { mover: "nobody", step: lane._tag, at, result: `closed: ${lane.reason}` } satisfies Next;
       case "Check":
       case "Ship":
         return yield* Effect.die(`next stopped at the code step ${lane._tag}`);
@@ -171,7 +183,8 @@ export const next = (t: Target) =>
       );
     }
     while (moverOf(kept.lane) === "code") kept = yield* runCode(t, kept);
-    return yield* answer(t, kept.lane);
+    if (moverOf(kept.lane) === "nobody") sweep(t.repo, t.issue);
+    return yield* answer(t, kept);
   });
 
 const refuse = (why: string) => Effect.fail(new StoreError({ why }));
