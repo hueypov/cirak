@@ -35,9 +35,8 @@ Fabrika's workflow and repo records, tea's cheap code-driven loop, run inside T3
      | Need | kalfa package |
      |---|---|
      | the command and its subcommands | `@kalfa/cli` |
-     | one issue's steps as a state machine, saved after each step, picks up after a crash | `@kalfa/program` |
-     | where those steps are kept (SQLite file, per machine) | `@kalfa/ledger` |
-     | GitHub: issues, PRs, checks, reviews, merge | `@kalfa/codehost` (+ `@kalfa/github`) |
+     | one issue's lane: its events on a ledger stream, folded by a pure state machine (`lane.ts`); appends name the revision read, so two writers can't both move it | `@kalfa/ledger` (SQLite) |
+     | GitHub: issue, comments, labels, PR head, merge | `@kalfa/github` typed routes (codehost has no label or merge writes yet) |
      | repo records: decisions, glossary, patterns | `@kalfa/records` |
    - **kalfa versions are pinned exactly** (`0.2.0`, not `^0.2.0`). We bump them by hand, on purpose, when tea ships something we want.
    - On GitHub, two things, written by code:

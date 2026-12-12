@@ -1,0 +1,212 @@
+/**
+ * What the commands do with a lane: move it by one event and tell GitHub, run the code steps, and say what is next.
+ * `next` runs every code step (checks, merge) itself and stops only where an agent or a person must act.
+ */
+import { Effect } from "effect";
+import { type AgentLane, briefOf } from "./briefs.ts";
+import { checkPr } from "./check.ts";
+import { type AgentStep, type Config, rulesOf } from "./config.ts";
+import { Forge, type Repo } from "./forge.ts";
+import { agentEvents, type Event, type Lane, moverOf, personEvents, type Step } from "./lane.ts";
+import { type Kept, Store, StoreError } from "./store.ts";
+
+export type Target = { readonly repo: Repo; readonly issue: number; readonly root: string; readonly config: Config };
+
+const LABEL_PREFIX = "cirak:";
+const labelOf = (lane: Lane): string => {
+  switch (lane._tag) {
+    case "AwaitPlanOk":
+    case "AwaitShipOk":
+    case "Parked":
+      return `${LABEL_PREFIX}needs-you`;
+    default:
+      return `${LABEL_PREFIX}${lane._tag.toLowerCase()}`;
+  }
+};
+
+const short = (sha: string) => sha.slice(0, 7);
+
+/** The one comment each event leaves on the issue, so its history stays there. */
+const commentOf = (event: Event, lane: Lane): string => {
+  const line = (() => {
+    switch (event._tag) {
+      case "Triaged":
+        return `Triaged. Done when:\n${event.doneWhen.map((d) => `- ${d}`).join("\n")}`;
+      case "NotActionable":
+        return `Not building this: ${event.reason}`;
+      case "Planned":
+        return `Plan ready. Say **ok** in your chat (or \`cirak approve\`) to build it.\n\n${event.plan}`;
+      case "PlanApproved":
+        return "Plan approved. Building.";
+      case "PlanChangesAsked":
+        return `Plan changes asked: ${event.note}`;
+      case "Built":
+        return `Built: #${event.pr}.`;
+      case "ChecksPassed":
+        return `Checks passed at ${short(event.sha)}.`;
+      case "ChecksFailed":
+        return `Checks failed at ${short(event.sha)}.\n\n<details><summary>output</summary>\n\n\`\`\`\n${event.output}\n\`\`\`\n</details>`;
+      case "ReviewPassed":
+        return `Review passed at ${short(event.sha)}.`;
+      case "ReviewFailed":
+        return `Review failed at ${short(event.sha)}:\n${event.findings.map((f) => `- ${f}`).join("\n")}`;
+      case "Fixed":
+        return "Fix pushed. Checking again.";
+      case "HeadMoved":
+        return `The PR moved to ${short(event.sha)}. Checking again.`;
+      case "ShipApproved":
+        return "Merge approved.";
+      case "Merged":
+        return `Merged as ${short(event.sha)}.`;
+      case "Stuck":
+        return `Stopped: ${event.reason}`;
+      case "Resumed":
+        return "Resumed.";
+    }
+  })();
+  const round = "round" in lane && lane.round > 0 ? ` (fix round ${lane.round})` : "";
+  return `**çırak** · ${line}${lane._tag === "Parked" ? "\n\nNeeds you: say **resume** in your chat when it can go on." : ""}${round}`;
+};
+
+/** Keeps one event, then leaves its comment and label. GitHub failing to take those never undoes the event. */
+export const move = (t: Target, kept: Kept, event: Event) =>
+  Effect.gen(function* () {
+    const store = yield* Store;
+    const forge = yield* Forge;
+    const next = yield* store.append(t.repo, t.issue, kept, event, rulesOf(t.config));
+    yield* forge.comment(t.repo, t.issue, commentOf(event, next.lane)).pipe(
+      Effect.andThen(forge.setLabel(t.repo, t.issue, labelOf(next.lane), LABEL_PREFIX)),
+      Effect.catch((e) => Effect.logWarning(`kept ${event._tag}, but GitHub did not take the note: ${e.why}`)),
+    );
+    return next;
+  });
+
+const runCode = (t: Target, kept: Kept) =>
+  Effect.gen(function* () {
+    const forge = yield* Forge;
+    const lane = kept.lane;
+    if (lane._tag === "Check") {
+      const pr = yield* forge.pr(t.repo, lane.pr);
+      if (pr.state !== "open") return yield* move(t, kept, { _tag: "Stuck", reason: `PR #${lane.pr} is ${pr.state}` });
+      const result = checkPr(t.root, lane.pr, pr.head, t.config);
+      switch (result._tag) {
+        case "Green":
+          return yield* move(t, kept, { _tag: "ChecksPassed", sha: pr.head });
+        case "Red":
+          return yield* move(t, kept, { _tag: "ChecksFailed", sha: pr.head, output: result.output });
+        case "Broken":
+          return yield* move(t, kept, { _tag: "Stuck", reason: result.why });
+      }
+    }
+    if (lane._tag === "Ship") {
+      const pr = yield* forge.pr(t.repo, lane.pr);
+      if (pr.state === "closed") return yield* move(t, kept, { _tag: "Stuck", reason: `PR #${lane.pr} was closed` });
+      if (pr.head !== lane.sha) return yield* move(t, kept, { _tag: "HeadMoved", sha: pr.head });
+      return yield* forge.merge(t.repo, lane.pr, lane.sha, t.config.ship.method).pipe(
+        Effect.flatMap((sha) => move(t, kept, { _tag: "Merged", sha })),
+        Effect.catchTag("ForgeError", (e) => move(t, kept, { _tag: "Stuck", reason: `merge refused: ${e.why}` })),
+      );
+    }
+    return kept;
+  });
+
+/** What `next` answers: the step an agent or a person must take, or that the lane is finished. */
+export type Next =
+  | { readonly mover: "agent"; readonly step: Step; readonly model: string; readonly backup: string; readonly brief: string }
+  | { readonly mover: "person"; readonly step: Step; readonly ask: string; readonly say: ReadonlyArray<string> }
+  | { readonly mover: "nobody"; readonly step: Step; readonly result: string };
+
+const stepModel: Record<AgentLane["_tag"], AgentStep> = {
+  Triage: "triage",
+  Plan: "plan",
+  Build: "build",
+  Fix: "fix",
+  Review: "review",
+};
+
+const answer = (t: Target, lane: Lane) =>
+  Effect.gen(function* () {
+    const forge = yield* Forge;
+    switch (lane._tag) {
+      case "Triage":
+      case "Plan":
+      case "Build":
+      case "Fix":
+      case "Review": {
+        const info = yield* forge.issue(t.repo, t.issue);
+        const model = t.config.agents[stepModel[lane._tag]];
+        return {
+          mover: "agent",
+          step: lane._tag,
+          model: model.model,
+          backup: model.backup,
+          brief: briefOf(lane, t.repo, t.issue, info, t.config),
+        } satisfies Next;
+      }
+      case "AwaitPlanOk":
+        return { mover: "person", step: lane._tag, ask: `Approve this plan?\n\n${lane.plan}`, say: ["approve", "changes --note <what to change>"] } satisfies Next;
+      case "AwaitShipOk":
+        return { mover: "person", step: lane._tag, ask: `Checks and review passed on #${lane.pr}. Merge it?`, say: ["approve"] } satisfies Next;
+      case "Parked":
+        return { mover: "person", step: lane._tag, ask: `Stopped: ${lane.reason}`, say: ["resume"] } satisfies Next;
+      case "Done":
+        return { mover: "nobody", step: lane._tag, result: `merged #${lane.pr} as ${short(lane.sha)}` } satisfies Next;
+      case "Closed":
+        return { mover: "nobody", step: lane._tag, result: `closed: ${lane.reason}` } satisfies Next;
+      case "Check":
+      case "Ship":
+        return yield* Effect.die(`next stopped at the code step ${lane._tag}`);
+    }
+  });
+
+/** Runs code steps until an agent or a person must act, and says what that is. */
+export const next = (t: Target) =>
+  Effect.gen(function* () {
+    const store = yield* Store;
+    const forge = yield* Forge;
+    let kept = yield* store.read(t.repo, t.issue, rulesOf(t.config));
+    if (kept.events.length === 0) {
+      yield* forge.setLabel(t.repo, t.issue, labelOf(kept.lane), LABEL_PREFIX).pipe(
+        Effect.catch((e) => Effect.logWarning(`could not label the issue: ${e.why}`)),
+      );
+    }
+    while (moverOf(kept.lane) === "code") kept = yield* runCode(t, kept);
+    return yield* answer(t, kept.lane);
+  });
+
+const refuse = (why: string) => Effect.fail(new StoreError({ why }));
+
+/** An agent's result for the step it ran. Refused unless the lane is at that step and the event is one it takes. */
+export const record = (t: Target, step: string, event: Event) =>
+  Effect.gen(function* () {
+    const store = yield* Store;
+    const kept = yield* store.read(t.repo, t.issue, rulesOf(t.config));
+    if (kept.lane._tag !== step) return yield* refuse(`the lane is at ${kept.lane._tag}, not ${step}`);
+    const allowed: ReadonlyArray<string> | undefined = (agentEvents as Record<string, ReadonlyArray<string>>)[step];
+    if (!allowed?.includes(event._tag)) return yield* refuse(`${step} records one of ${allowed?.join(", ") ?? "nothing"}`);
+    return (yield* move(t, kept, event)).lane;
+  });
+
+/** What a person says. `approve` is the plan's or the merge's, whichever the lane waits on. */
+export const say = (t: Target, words: "approve" | "resume" | { readonly changes: string }) =>
+  Effect.gen(function* () {
+    const store = yield* Store;
+    const kept = yield* store.read(t.repo, t.issue, rulesOf(t.config));
+    const event: Event | null =
+      words === "resume"
+        ? { _tag: "Resumed" }
+        : words === "approve"
+          ? kept.lane._tag === "AwaitShipOk"
+            ? { _tag: "ShipApproved" }
+            : { _tag: "PlanApproved" }
+          : { _tag: "PlanChangesAsked", note: words.changes };
+    const allowed: ReadonlyArray<string> | undefined = (personEvents as Record<string, ReadonlyArray<string>>)[kept.lane._tag];
+    if (!allowed?.includes(event._tag)) return yield* refuse(`the lane is at ${kept.lane._tag}; nothing waits on a person there`);
+    return (yield* move(t, kept, event)).lane;
+  });
+
+export const status = (t: Target) =>
+  Effect.gen(function* () {
+    const store = yield* Store;
+    return yield* store.read(t.repo, t.issue, rulesOf(t.config));
+  });

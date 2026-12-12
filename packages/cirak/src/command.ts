@@ -1,31 +1,36 @@
 /**
  * The `cirak` command tree, shared by the `kalfa cirak` plugin (./cli.ts) and the standalone `cirak` bin (./bin.ts).
  *
- *   cirak init --facts                         what code can tell about this repo, as JSON
- *   cirak spike --repo owner/name --issue N    milestone 0's spike, kept until `next` replaces it
+ *   cirak init --facts                       what code can tell about this repo, as JSON
+ *   cirak next --issue N                     run code steps, then print the step an agent or a person must take (JSON)
+ *   cirak record --issue N --step S --event  an agent's result for its step
+ *   cirak approve|resume --issue N           what a person says; `changes --note` asks for a new plan
+ *   cirak status --issue N                   the lane and its history (JSON)
+ *   cirak check --pr N                       run the repo's checks at a PR's head, no lane
+ *   cirak config                             the settings in force here, and the files they came from
  *
- * spike:
- * Reads one issue through @kalfa/codehost over GitHub, then moves that issue's lane one step
- * (triage → plan → build → review → ship → done) with a @kalfa/program machine whose journal
- * lives on a @kalfa/ledger SQLite file, `.cirak/ledger.db`. Run it again and the lane goes on
- * from where it stopped. Writes nothing to GitHub.
+ * Every lane command reads the repo from `--repo owner/name`, else from this checkout's `origin`.
  */
-import { DatabaseSync } from "node:sqlite";
-import { mkdirSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { SettingGroup } from "@kalfa/config";
-import { CodeHost, Issue, Read, RepositoryPath, Settings as HostSettings } from "@kalfa/codehost";
-import * as CodeHostGitHub from "@kalfa/codehost/github";
-import * as GitHub from "@kalfa/github";
-import * as GitHubLive from "@kalfa/github/live";
-import * as GitHubSettings from "@kalfa/github/Settings";
-import * as SqliteLedger from "@kalfa/ledger/sqlite";
-import { Program, State } from "@kalfa/program";
-import { JournalLedger } from "@kalfa/program/ledger";
-import { Console, Effect, Layer, Option, Redacted, Schema, Stream } from "effect";
+import { Console, Effect, Layer, Option, Schema } from "effect";
 import { Command, Flag } from "effect/cli";
-import { FetchHttpClient } from "effect/http";
-import { readFacts } from "./facts.ts";
+import { checkPr } from "./check.ts";
+import { load } from "./config.ts";
+import { githubPath, readFacts } from "./facts.ts";
+import * as ForgeLive from "./forge.ts";
+import { Forge, type Repo } from "./forge.ts";
+import { Event } from "./lane.ts";
+import * as StoreLive from "./store.ts";
+import * as Work from "./work.ts";
+
+/** A mistake in how cirak was called: printed as one line, never as a stack. */
+class UsageError extends Schema.TaggedError<UsageError>()("UsageError", { why: Schema.String }) {
+  override get message() {
+    return this.why;
+  }
+}
+
+const json = (value: unknown) => Console.log(JSON.stringify(value, null, 2));
 
 const gitTop = (cwd: string): string | null => {
   try {
@@ -38,87 +43,107 @@ const gitTop = (cwd: string): string | null => {
   }
 };
 
-const STEPS = ["triage", "plan", "build", "review", "ship", "done"] as const;
-const Step = Schema.Literals(STEPS);
-type Step = typeof Step.Type;
+const here = () => gitTop(process.cwd()) ?? process.cwd();
 
-const Advance = Schema.TaggedStruct("advance", {});
+const repoFlag = Flag.String("repo").pipe(
+  Flag.withDescription("owner/name; defaults to this checkout's origin"),
+  Flag.optional,
+);
+const issueFlag = Flag.Int("issue").pipe(Flag.withDescription("the issue number"));
 
-// The lane's one state: the step it is on. Starts before triage.
-const Current = State.make("current", { schema: Schema.NullOr(Step), defaultValue: () => null });
+const target = (repo: Option.Option<string>, issue: number) =>
+  Effect.gen(function* () {
+    const root = here();
+    const text = Option.getOrElse(repo, () => {
+      const origin = readFacts(root).git.origin;
+      return (origin && githubPath(origin)) ?? "";
+    });
+    const [owner, name] = text.split("/");
+    if (!owner || !name) return yield* Effect.fail(new UsageError({ why: "no GitHub repo here: pass --repo owner/name" }));
+    const forge = yield* Forge;
+    const canonical: Repo = yield* forge.canonical({ owner, name });
+    return { repo: canonical, issue, root, config: load(root) } satisfies Work.Target;
+  });
 
-const next = (step: Step | null): Step => {
-  if (step === null) return "triage";
-  const at = STEPS.indexOf(step);
-  return STEPS[Math.min(at + 1, STEPS.length - 1)]!;
-};
+const live = Layer.mergeAll(ForgeLive.layer, StoreLive.layer);
 
-// One program per issue, so each issue gets its own journal stream.
-const lane = (key: string) =>
-  Program.make(key).pipe(
-    Program.inputs(Advance, function* () {
-      yield* Current.update(next);
-    }),
-    Program.outputs(Step, function* () {
-      return (yield* Current) ?? "triage";
-    }),
+const init = Command.make(
+  "init",
+  { facts: Flag.Boolean("facts").pipe(Flag.withDescription("print what code can tell about this repo, as JSON")) },
+  ({ facts }) =>
+    facts
+      ? json(readFacts(here()))
+      : Console.log('Setting up a repo is the agent\'s job: say "setup cirak" in a chat. It runs `cirak init --facts`.'),
+);
+
+const next = Command.make("next", { repo: repoFlag, issue: issueFlag }, ({ repo, issue }) =>
+  target(repo, issue).pipe(Effect.flatMap(Work.next), Effect.flatMap(json), Effect.provide(live)),
+);
+
+const decodeEvent = Schema.decodeUnknownSync(Schema.fromJsonString(Event));
+
+const record = Command.make(
+  "record",
+  {
+    repo: repoFlag,
+    issue: issueFlag,
+    step: Flag.String("step").pipe(Flag.withDescription("the step this result is for, as `next` named it")),
+    event: Flag.String("event").pipe(Flag.withDescription("the result, as the brief's JSON")),
+  },
+  ({ repo, issue, step, event }) =>
+    Effect.gen(function* () {
+      const t = yield* target(repo, issue);
+      const parsed = yield* Effect.try({
+        try: () => decodeEvent(event),
+        catch: () => new UsageError({ why: `--event is not a çırak event; use one of the lines the brief gives for ${step}` }),
+      });
+      const lane = yield* Work.record(t, step, parsed);
+      yield* Console.log(`recorded ${parsed._tag}; the lane is at ${lane._tag}`);
+    }).pipe(Effect.provide(live)),
+);
+
+const person = (name: "approve" | "resume") =>
+  Command.make(name, { repo: repoFlag, issue: issueFlag }, ({ repo, issue }) =>
+    target(repo, issue).pipe(
+      Effect.flatMap((t) => Work.say(t, name)),
+      Effect.flatMap((lane) => Console.log(`the lane is at ${lane._tag}`)),
+      Effect.provide(live),
+    ),
   );
 
-const App = SettingGroup.make("cirak", ...GitHubSettings.all, ...HostSettings.all);
-
-const token = () =>
-  process.env.GITHUB_TOKEN ?? execFileSync("gh", ["auth", "token"], { encoding: "utf8" }).trim();
-
-const hostLayer = Layer.unwrap(
-  Effect.map(App, (settings) =>
-    CodeHostGitHub.layer(settings).pipe(
-      Layer.provide(
-        GitHubLive.layer({ login: new GitHub.Login.Token({ token: Redacted.make(token()) }), settings }),
-      ),
+const changes = Command.make(
+  "changes",
+  { repo: repoFlag, issue: issueFlag, note: Flag.String("note").pipe(Flag.withDescription("what to change in the plan")) },
+  ({ repo, issue, note }) =>
+    target(repo, issue).pipe(
+      Effect.flatMap((t) => Work.say(t, { changes: note })),
+      Effect.flatMap((lane) => Console.log(`the lane is at ${lane._tag}`)),
+      Effect.provide(live),
     ),
+);
+
+const status = Command.make("status", { repo: repoFlag, issue: issueFlag }, ({ repo, issue }) =>
+  target(repo, issue).pipe(
+    Effect.flatMap(Work.status),
+    Effect.flatMap((kept) => json({ lane: kept.lane, events: kept.events })),
+    Effect.provide(live),
   ),
-).pipe(Layer.provide(FetchHttpClient.layer), Layer.provide(SettingGroup.layer(App, { version: "0.0.0" })));
+);
 
-const spike = Command.make(
-  "spike",
-  { repo: Flag.String("repo"), issue: Flag.Int("issue") },
-  ({ repo, issue }) =>
+const check = Command.make(
+  "check",
+  { repo: repoFlag, pr: Flag.Int("pr").pipe(Flag.withDescription("the PR number")) },
+  ({ repo, pr }) =>
     Effect.gen(function* () {
-      const repository = Schema.decodeSync(RepositoryPath.RepositoryPath)(repo);
-      const id = new Issue.IssueId({ repository, number: Issue.IssueNumber.make(issue) });
-
-      const host = yield* CodeHost.CodeHost;
-      const found = yield* host.get(Read.Read.issue(id));
-      if (Option.isNone(found)) return yield* Console.log(`no issue ${repo}#${issue}`);
-      yield* Console.log(`issue ${repo}#${issue}: ${found.value.title}`);
-
-      mkdirSync(".cirak", { recursive: true });
-      const db = new DatabaseSync(".cirak/ledger.db");
-      const key = `lane-${repo.replace("/", "-")}-${issue}`;
-      const shown = yield* Stream.make(Advance.make({})).pipe(
-        lane(key)(),
-        Stream.runCollect,
-        Effect.provide(JournalLedger.layer()),
-        Effect.provide(SqliteLedger.layer(SqliteLedger.fromNodeSqlite(db))),
-        Effect.ensuring(Effect.sync(() => db.close())),
-      );
-      yield* Console.log(`step now: ${[...shown].at(-1)}`);
-    }).pipe(Effect.provide(hostLayer)),
+      const t = yield* target(repo, 0);
+      const forge = yield* Forge;
+      const info = yield* forge.pr(t.repo, pr);
+      yield* json(checkPr(t.root, pr, info.head, t.config));
+    }).pipe(Effect.provide(ForgeLive.layer)),
 );
 
-const facts = Flag.Boolean("facts").pipe(
-  Flag.withDescription("Print what code can tell about this repo, as JSON. The setup agent reads it."),
-);
+const config = Command.make("config", {}, () => json(load(here())));
 
-const init = Command.make("init", { facts }, ({ facts }) =>
-  Effect.gen(function* () {
-    if (!facts) {
-      return yield* Console.log("Setting up a repo is done by the agent: say \"setup cirak\" in a chat. It runs `cirak init --facts`.");
-    }
-    const cwd = process.cwd();
-    const top = gitTop(cwd);
-    yield* Console.log(JSON.stringify(readFacts(top ?? cwd), null, 2));
-  }),
+export const command = Command.make("cirak").pipe(
+  Command.withSubcommands([init, next, record, person("approve"), changes, person("resume"), status, check, config]),
 );
-
-export const command = Command.make("cirak").pipe(Command.withSubcommands([init, spike]));
