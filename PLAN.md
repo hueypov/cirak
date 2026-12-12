@@ -138,9 +138,9 @@ Copied from tea's `deliver`:
 
 ## Milestones
 
-0. Spike: one tiny kalfa plugin with one subcommand, a `@kalfa/program` machine on a SQLite ledger, and one `@kalfa/codehost` read. Proves the 0.x packages fit together.
-1. `cirak` plugin: `init --facts`, `next`, `record`, `check`, `ship`, config, briefs. Tests with kalfa's in-memory ledger and host.
-2. Operator + skills (including `init`) wired to T3 subagents. Run `init` on `sub-test`, then run issue #1.
+0. ✅ Spike: one tiny kalfa plugin with one subcommand, a `@kalfa/program` machine on a SQLite ledger, and one `@kalfa/codehost` read. Proves the 0.x packages fit together.
+1. ✅ `cirak` plugin: `init --facts`, `next`, `record`, `check`, `ship`, config, briefs. Tests with kalfa's in-memory ledger and host.
+2. ✅ Operator + skills wired to T3 subagents. `sub-test#1` ran end to end and merged (see [docs/runs.md](docs/runs.md)).
 3. Measure: tokens and dollars per issue vs fabrika, on one real lexema issue.
 4. Clean up: docs, install steps, defaults.
 

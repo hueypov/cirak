@@ -54,7 +54,7 @@ ${r(['{"_tag":"Planned","plan":"<the plan, as one JSON string>"}'])}`;
       return `${head}
 Step: BUILD. Your copy is at the default branch's tip. Create branch \`${branch}\` (\`git switch -c ${branch}\`), implement the plan, and make the checks pass:
 ${list(config.checks.map((c) => `\`${c.run.join(" ")}\``))}
-Commit, push, and open one PR with \`gh pr create\`. Its body says what changed and has the line \`Closes #${issue}\`.
+Commit, push, and open one PR with \`gh pr create\`. Its body says what changed and has the line \`Closes #${issue}\` on a line of its own. Pass the body with \`--body-file\` so its line breaks are real, never as a string with \`\\n\` in it.
 Done when:
 ${list(lane.brief.doneWhen)}
 Plan:

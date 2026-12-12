@@ -110,6 +110,10 @@ const runCode = (t: Target, kept: Kept) =>
       if (pr.head !== lane.sha) return yield* move(t, kept, { _tag: "HeadMoved", sha: pr.head });
       return yield* forge.merge(t.repo, lane.pr, lane.sha, t.config.ship.method).pipe(
         Effect.flatMap((sha) => move(t, kept, { _tag: "Merged", sha })),
+        // The PR's closing line is the builder's to write, and a builder can get it wrong: close the issue here too.
+        Effect.tap(() =>
+          forge.closeIssue(t.repo, t.issue).pipe(Effect.catch((e) => Effect.logWarning(`merged, but could not close the issue: ${e.why}`))),
+        ),
         Effect.catchTag("ForgeError", (e) => move(t, kept, { _tag: "Stuck", reason: `merge refused: ${e.why}` })),
       );
     }
