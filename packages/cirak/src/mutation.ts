@@ -12,7 +12,7 @@
  * none can (`cannot`, the owner says) or should (`noise`, the owner rates it).
  *
  * Stryker is added to the run's throwaway copy with the repo's own package manager, so it finds the repo's vitest;
- * nothing in the project changes.
+ * nothing in the project changes. It runs from the copy's root, as tea's does, so its sandbox holds the whole repo.
  */
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -168,6 +168,14 @@ const vitestPackageOf = (copy: string, path: string): string | null => {
   return null;
 };
 
+/** The package's own vitest config file, if it has one, for Stryker's vitest runner. */
+const vitestConfigOf = (pkg: string): { readonly configFile?: string } => {
+  const found = ["vitest.config.ts", "vitest.config.mts", "vitest.config.js", "vitest.config.mjs", "vite.config.ts", "vite.config.mts", "vite.config.js", "vite.config.mjs"].find((f) =>
+    existsSync(join(pkg, f)),
+  );
+  return found === undefined ? {} : { configFile: join(pkg, found) };
+};
+
 const ARID = fileURLToPath(new URL("./arid.ts", import.meta.url));
 
 /** Lists every mutant on the spans with Stryker's instrumenter, resolved from the package, and the arid ignorer. */
@@ -245,7 +253,7 @@ export const mutateIn = (
       if (here.length === 0) continue;
       const mutate = here.map((x) => {
         const { start, end } = x.m.location;
-        return `${relative(pkg, x.m.fileName)}:${start.line + 1}:${start.column}-${end.line + 1}:${end.column}`;
+        return `${relative(copy, x.m.fileName)}:${start.line + 1}:${start.column}-${end.line + 1}:${end.column}`;
       });
       const out = join(scratch, `report-${reported.length}.json`);
       const configFile = join(scratch, `stryker-${reported.length}.json`);
@@ -253,6 +261,9 @@ export const mutateIn = (
         configFile,
         JSON.stringify({
           testRunner: "vitest",
+          // From the repo's root, as tea runs it (mutation/stryker.ts:370, :392): the sandbox is the whole repo, so a test
+          // may read any file of it. Vitest runs in the package, with its own config when it has one.
+          vitest: { dir: relative(copy, pkg) || ".", ...vitestConfigOf(pkg) },
           plugins: ["@stryker-mutator/vitest-runner", ARID],
           ignorers: [IGNORER],
           coverageAnalysis: "perTest",
@@ -266,10 +277,10 @@ export const mutateIn = (
           timeoutMS: 60_000,
         }),
       );
-      const ran = run(pkg, ["npx", "--no-install", "stryker", "run", configFile], config.within);
+      const ran = run(copy, [join(pkg, "node_modules", ".bin", "stryker"), "run", configFile], config.within);
       if (ran.ok) {
         const report = decodeReport(readFileSync(out, "utf8"));
-        for (const [name, entry] of Object.entries(report.files)) for (const m of entry.mutants) reported.push({ file: relative(copy, join(pkg, name)), m });
+        for (const [name, entry] of Object.entries(report.files)) for (const m of entry.mutants) reported.push({ file: relative(copy, join(copy, name)), m });
       } else if (ran.output.includes(NO_TESTS)) {
         // No test reaches these lines: every mutant is uncaught, never a broken run.
         for (const x of here)
