@@ -37,7 +37,7 @@ Model choices do not change: build stays on Opus.
   version, no blocking finding, local checks green at this head, and GitHub CI green at this head (12).
 - Ship takes only a `ReadyToMerge`. No other path merges.
 
-## Part B: the fix loop
+## Part B: the fix loop ✅
 
 ### 9. Stall rule instead of 3 rounds
 

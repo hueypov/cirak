@@ -12,6 +12,8 @@
  *   cirak built --issue N --report-file F    the builder is done: push, open the PR, keep Built
  *   cirak fixed --issue N --report-file F    the fixer is done: push to the PR, keep Fixed
  *   cirak operator --issue N                 the operator's T3 target and its fixed prompt (JSON)
+ *   cirak rate --issue N --finding K --as W  the owner's word on a finding of the last review: fix or noise
+ *   cirak rules                              the rubric's rules, the owner's ratings, and which only advise
  *
  * Every lane command runs inside the project's folder (or a worktree of it) and reads the repo from its `origin`.
  * `--repo owner/name` only guards: it must name that same repo.
@@ -23,6 +25,7 @@ import { Console, Effect, Layer, Option, Schema } from "effect";
 import { Command, Flag } from "effect/cli";
 import { checkPr } from "./check.ts";
 import { committed, type Place, workspace } from "./local.ts";
+import { RUBRIC_FILE } from "./rubric.ts";
 import { load, loadCommitted, targetOf } from "./config.ts";
 import { githubPath, readFacts } from "./facts.ts";
 import * as ForgeLive from "./forge.ts";
@@ -189,6 +192,30 @@ const changes = Command.make(
     ),
 );
 
+const rate = Command.make(
+  "rate",
+  {
+    repo: repoFlag,
+    issue: issueFlag,
+    finding: Flag.Int("finding").pipe(Flag.withDescription("the finding's number in the last review's comment")),
+    as: Flag.Literals("as", ["fix", "noise"] as const).pipe(Flag.withDescription("fix: it was right to block; noise: it was not")),
+  },
+  ({ repo, issue, finding, as }) =>
+    target(repo, issue).pipe(
+      Effect.flatMap((t) => Work.rate(t, finding, as)),
+      Effect.flatMap(json),
+      Effect.provide(live),
+    ),
+);
+
+const rules = Command.make("rules", { repo: repoFlag }, ({ repo }) =>
+  target(repo, 0).pipe(
+    Effect.flatMap((t) => Work.rubricRules(t, committed(t.root, RUBRIC_FILE))),
+    Effect.flatMap(json),
+    Effect.provide(live),
+  ),
+);
+
 const status = Command.make("status", { repo: repoFlag, issue: issueFlag }, ({ repo, issue }) =>
   target(repo, issue).pipe(
     Effect.flatMap((t) => Effect.all([Work.status(t), Work.cost(t)])),
@@ -255,6 +282,8 @@ export const command = Command.make("cirak").pipe(
     record,
     built,
     fixed,
+    rate,
+    rules,
     person("approve"),
     changes,
     person("resume"),

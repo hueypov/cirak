@@ -44,7 +44,8 @@ Its answer is one line of JSON from `cirak next` (or `cirak failed: …`). Act o
   `cirak approve --issue <N>`; on changes, `cirak changes --issue <N> --note "<their words>"`. Then continue the
   operator.
 - **person, step AwaitShipOk** — ask "Merge #<pr>?" On yes, `cirak approve --issue <N>`, then continue the operator.
-- **person, step Parked** — say why it stopped (`ask`) in one line and what would unblock it. When the owner says
+- **person, step Parked** — say why it stopped (`ask`) in one line and what would unblock it. A stall ("fixing has
+  stalled") means the fixes stopped making progress: resume gives it one more round. When the owner says
   resume (after fixing what they needed to), run `cirak resume --issue <N>` and continue the operator. If what
   they fixed was outside the PR — main was red, or a check in `.cirak.toml` was wrong — use
   `cirak resume --recheck --issue <N>`, so the checks run again before any fix round.
@@ -65,6 +66,10 @@ fails.
 - "status #N": `cirak status --issue <N>`, then one line: the step, the last event, and `cost.usd` (what its runs
   spent so far, at list price).
 - "use <model> for #N's <step>": not built yet; say so, and point at `.cirak.toml` `[agents.<step>]`.
+- "<K> is noise" / "<K> is right" about a review finding (the numbers in the issue's last review comment):
+  `cirak rate --issue <N> --finding <K> --as noise` (or `--as fix`). Say in one line what it answered: the rule, its
+  count, and whether it still blocks. A rule with more noise than fix, and at least 2 noise, only advises from then on.
+- "which rules block?": `cirak rules`, as a short table.
 
 ## Rules
 

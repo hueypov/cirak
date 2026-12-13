@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { apply, type Event, fold, moverOf, Refused, type Rules, start } from "./lane.ts";
+import { apply, type Event, fold, moverOf, Refused, type Rules, stalled, start } from "./lane.ts";
 
 const rules: Rules = { rounds: 3, askBeforeShip: false };
 const A = "a".repeat(40);
@@ -90,15 +90,28 @@ describe("lane", () => {
     expect(apply(fixing, { _tag: "Fixed" }, rules)).toMatchObject({ _tag: "Check", round: 1 });
   });
 
-  it("parks after the last fix round, and resumes into that round", () => {
+  it("parks when red checks stop getting better, and resumes into that round", () => {
     const fail = (round: number): ReadonlyArray<Event> => [
       { _tag: "ChecksFailed", sha: A, output: `red ${round}` },
       { _tag: "Fixed" },
     ];
-    const events = [...toBuild, { _tag: "Built", pr: 7 } as const, ...fail(1), ...fail(2), ...fail(3)];
-    const lane = fold([...events, { _tag: "ChecksFailed", sha: A, output: "red 4" }], rules);
-    expect(lane).toMatchObject({ _tag: "Parked", from: { _tag: "Fix", round: 4 } });
-    expect(apply(lane, { _tag: "Resumed" }, rules)).toMatchObject({ _tag: "Fix", round: 4 });
+    const events = [...toBuild, { _tag: "Built", pr: 7 } as const, ...fail(1), ...fail(2)];
+    const lane = fold([...events, { _tag: "ChecksFailed", sha: A, output: "red 3" }], rules);
+    expect(lane).toMatchObject({ _tag: "Parked", from: { _tag: "Fix", round: 3 } });
+    expect(lane._tag === "Parked" && lane.reason).toContain("stalled: the checks left 1, 1, 1 open");
+    expect(apply(lane, { _tag: "Resumed" }, rules)).toMatchObject({ _tag: "Fix", round: 3 });
+  });
+
+  it("keeps fixing while the review leaves less open each round, up to the cap", () => {
+    const review = (n: number): ReadonlyArray<Event> => [
+      { _tag: "ChecksPassed", sha: A },
+      { _tag: "ReviewFailed", sha: A, findings: Array.from({ length: n }, (_, i) => `f${i}`) as [string, ...string[]] },
+      { _tag: "Fixed" },
+    ];
+    const going = fold([...toBuild, { _tag: "Built", pr: 7 }, ...review(5), ...review(4), ...review(3)], rules);
+    expect(going).toMatchObject({ _tag: "Check", round: 3, opens: [{ from: "review", open: 5 }, { from: "review", open: 4 }, { from: "review", open: 3 }] });
+    const capped = fold([...toBuild, { _tag: "Built", pr: 7 }, ...review(5), ...review(4), ...review(3), ...review(2).slice(0, 2)], rules);
+    expect(capped).toMatchObject({ _tag: "Parked", reason: "3 fix rounds used and it still fails" });
   });
 
   it("resumes into a fresh check when the person fixed what was outside the PR", () => {
@@ -134,3 +147,19 @@ describe("lane", () => {
     expect(() => apply(closed, { _tag: "Stuck", reason: "x" }, rules)).toThrow(Refused);
   });
 });
+
+describe("stalled", () => {
+  const review = (...counts: number[]) => counts.map((open) => ({ from: "review" as const, open }));
+  it("goes on while the count reaches new lows, and stops after two rounds with none", () => {
+    expect(stalled(review(5, 4, 3, 2))).toBe(false);
+    expect(stalled(review(3, 3))).toBe(false);
+    expect(stalled(review(3, 3, 4))).toBe(true);
+    expect(stalled(review(4, 2, 3, 2))).toBe(true);
+    expect(stalled(review(4, 2, 3, 1))).toBe(false);
+  });
+
+  it("reads each place on its own", () => {
+    expect(stalled([...review(3, 2), { from: "checks", open: 1 }, { from: "checks", open: 1 }])).toBe(false);
+  });
+});
+

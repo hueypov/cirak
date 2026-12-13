@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { criteriaOf } from "./criteria.ts";
-import { eventOfReview, gateReview, MAX_DIFF, type ReviewPack, reviewPrompt } from "./review.ts";
+import { eventOfReview, FOCUSES, gateReview, joinSheets, MAX_DIFF, type ReviewPack, reviewPrompt, ruleOf, type Sheet, verdictOf } from "./review.ts";
 import { chooseRubric, DEFAULT_RUBRIC, rubricOf } from "./rubric.ts";
 
 const sha = "a".repeat(40);
@@ -93,3 +93,41 @@ describe("rubric", () => {
     expect(reviewPrompt(pack)).toContain("`c1 v1` E160B stays a letter");
   });
 });
+
+describe("several reviewers and advice", () => {
+  const criteria = criteriaOf(["one", "two"]);
+  const row = (id: string, grade: "pass" | "fail" | "unseen") => ({ id, grade, where: ["a.ts:1"], test: null, says: grade, limit: null });
+  const finding = (rule: string, line: number) => ({ rule, path: "a.ts", line, what: "w", why: "y" });
+
+  it("joins sheets: a row passes only if all passed, and a finding at one place counts once", () => {
+    const a: Sheet = { rows: [row("c1", "pass"), row("c2", "unseen")], findings: [finding("bug", 3)] };
+    const b: Sheet = { rows: [row("c1", "fail"), row("c2", "pass")], findings: [finding("bug", 3), finding("no-secret", 9)] };
+    const joined = joinSheets([a, b]);
+    expect(joined.rows.map((r) => [r.id, r.grade])).toEqual([["c1", "fail"], ["c2", "unseen"]]);
+    expect(joined.findings.map((f) => f.rule)).toEqual(["bug", "no-secret"]);
+  });
+
+  it("passes with advice when every finding is under a rule that only advises", () => {
+    const sheet: Sheet = { rows: [row("c1", "pass"), row("c2", "pass")], findings: [finding("smallest-change", 4)] };
+    expect(verdictOf(sheet, sha, criteria)).toMatchObject({ _tag: "ReviewFailed" });
+    expect(verdictOf(sheet, sha, criteria, new Set(["smallest-change"]))).toEqual({
+      _tag: "ReviewPassed",
+      sha,
+      judged: [{ id: "c1", version: 1 }, { id: "c2", version: 1 }],
+      advice: ["[smallest-change] a.ts:4 — w — y"],
+    });
+  });
+
+  it("reads a finding's rule back, and none from an unmet row", () => {
+    expect(ruleOf("[no-silent-catch] a.ts:4 — w — y")).toBe("no-silent-catch");
+    expect(ruleOf("c2 not met — no test")).toBeNull();
+  });
+
+  it("gives a focused reviewer its focus, and still asks for the whole sheet", () => {
+    const text = reviewPrompt(pack, FOCUSES[1]);
+    expect(text).toContain("spend most of your reading on: tests");
+    expect(text).toContain("every done-when id gets a row");
+    expect(reviewPrompt(pack)).not.toContain("Your focus");
+  });
+});
+
