@@ -162,6 +162,16 @@ describe("lane", () => {
     expect(apply(publishing, { _tag: "Published", pr: 9 }, { ...rules, askBeforeShip: true })._tag).toBe("AwaitShipOk");
   });
 
+  it("sends red CI on the PR to a fix round, and CI on an old head back to Check", () => {
+    const shipping = fold([...toReview, { _tag: "ReviewPassed", sha: A }], rules);
+    expect(apply(shipping, { _tag: "CiFailed", sha: A, output: "linux only" }, rules)).toMatchObject({
+      _tag: "Fix",
+      problem: { from: "ci", output: "linux only" },
+      round: 1,
+    });
+    expect(apply(shipping, { _tag: "CiFailed", sha: B, output: "x" }, rules)).toMatchObject({ _tag: "Check" });
+  });
+
   it("asks before shipping when the repo says so", () => {
     const lane = fold([...toReview, { _tag: "ReviewPassed", sha: A }], { ...rules, askBeforeShip: true });
     expect(lane._tag).toBe("AwaitShipOk");

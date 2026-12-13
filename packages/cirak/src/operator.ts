@@ -32,9 +32,11 @@ Loop:
      \`cirak record ${r} --step <step> --event '{"_tag":"Stuck","reason":"the <step> agent ended twice without recording"}'\`
      and go back to 1.
 
-3. If \`mover\` is "person" or "nobody": stop. Your final answer is the JSON from \`cirak next\`, on one line, and nothing else.
+3. If \`mover\` is "wait": code is waiting on GitHub's CI. Run \`${nextLine}\` again right away, as in step 1.
 
-4. If you are later sent \`continue\`: the owner answered in their chat and the lane moved on. Go back to step 1. You still
+4. If \`mover\` is "person" or "nobody": stop. Your final answer is the JSON from \`cirak next\`, on one line, and nothing else.
+
+5. If you are later sent \`continue\`: the owner answered in their chat and the lane moved on. Go back to step 1. You still
    have the threadIds of the children you started, so a \`followUp\` still works.
 
 If a \`cirak\` command fails, stop, and make your final answer its one-line error, prefixed with "cirak failed: ".`;

@@ -5,6 +5,7 @@
 import { Effect } from "effect";
 import { type AgentLane, briefOf, followUpOf } from "./briefs.ts";
 import { checkAt } from "./check.ts";
+import { type Ci, ciOf, redText } from "./ci.ts";
 import { criteriaOf, listOf } from "./criteria.ts";
 import { readyToMerge } from "./ready.ts";
 import { Lean, type LeanAsk, type LeanError, READ_TOOLS } from "./lean.ts";
@@ -18,6 +19,7 @@ import {
   inProject,
   type LaneHome,
   laneRef,
+  fetchBase,
   onBase,
   prHasMain,
   publishLane,
@@ -93,6 +95,8 @@ const commentOf = (event: Event, lane: Lane): string => {
         return "GitHub would not merge: the default branch moved. Catching up and checking again.";
       case "ChecksPassed":
         return `Checks passed at ${short(event.sha)}.`;
+      case "CiFailed":
+        return `GitHub's CI failed at ${short(event.sha)}.\n\n<details><summary>output</summary>\n\n\`\`\`\n${event.output}\n\`\`\`\n</details>`;
       case "ChecksFailed":
         return `Checks failed at ${short(event.sha)}.\n\n<details><summary>output</summary>\n\n\`\`\`\n${event.output}\n\`\`\`\n</details>`;
       case "ReviewPassed":
@@ -307,7 +311,36 @@ const untilHeadIs = (t: Target, pr: number, sha: string) =>
     }
   });
 
-const runCode = (t: Target, kept: Kept) =>
+/** How often, and how long, one `next` watches CI; the operator runs `next` again after that. */
+const CI_POLL = "20 seconds";
+const CI_WATCH_MS = 8 * 60_000;
+/** A repo with workflows that has no check run on the PR this long after it was pushed runs none on PRs. */
+const CI_START_MS = 2 * 60_000;
+
+/** Watches GitHub's CI at `sha` until it is green or red, or the watch ends. A repo with no workflows has none. */
+const watchCi = (t: Target, sha: string) =>
+  Effect.gen(function* () {
+    const forge = yield* Forge;
+    const workflows = yield* tryOr(() => {
+      fetchBase(t.root);
+      return onBase(t.root, ".github/workflows");
+    }).pipe(Effect.orElseSucceed(() => true));
+    if (!workflows) return { _tag: "None" } satisfies Ci;
+    const started = Date.now();
+    for (;;) {
+      const ci = ciOf(yield* forge.checkRuns(t.repo, sha));
+      const waited = Date.now() - started;
+      if (ci._tag === "Red" || ci._tag === "Green") return ci;
+      if (ci._tag === "None" && waited >= CI_START_MS) return ci;
+      if (waited >= CI_WATCH_MS) return ci._tag === "None" ? ({ _tag: "Pending", names: [] } satisfies Ci) : ci;
+      yield* Effect.sleep(CI_POLL);
+    }
+  });
+
+/** What one code step left: the lane, or that it waits on GitHub and `next` must be run again. */
+type CodeRan = Kept | { readonly waiting: string };
+
+const runCode = (t: Target, kept: Kept): Effect.Effect<CodeRan, unknown, Store | Forge | Lean> =>
   Effect.gen(function* () {
     const forge = yield* Forge;
     const lane = kept.lane;
@@ -365,7 +398,11 @@ const runCode = (t: Target, kept: Kept) =>
       const pr = yield* forge.pr(t.repo, lane.pr);
       if (pr.state === "closed") return yield* move(t, kept, { _tag: "Stuck", reason: `PR #${lane.pr} was closed` });
       if (pr.head !== lane.sha) return yield* move(t, kept, { _tag: "HeadMoved", sha: pr.head });
-      const proof = readyToMerge({ pr: lane.pr, sha: lane.sha, criteria: lane.brief.criteria, judged: lane.judged, head: pr.head });
+      const ci = yield* watchCi(t, lane.sha);
+      if (ci._tag === "Red") return yield* move(t, kept, { _tag: "CiFailed", sha: lane.sha, output: redText(t.root, t.repo, ci.failed) });
+      if (ci._tag === "Pending")
+        return { waiting: `GitHub's CI is still running on #${lane.pr}${ci.names.length ? `: ${ci.names.join(", ")}` : ""}` };
+      const proof = readyToMerge({ pr: lane.pr, sha: lane.sha, criteria: lane.brief.criteria, judged: lane.judged, head: pr.head, ci: ci._tag });
       if ("not" in proof)
         return yield* move(t, kept, { _tag: "Stuck", reason: `not merging PR #${lane.pr}: ${proof.not.join("; ")}. Resume with --recheck to check and review it again.` });
       return yield* forge.merge(t.repo, proof.ready, t.config.ship.method).pipe(
@@ -437,7 +474,9 @@ export type Next =
       readonly ask: string;
       readonly say: ReadonlyArray<string>;
     }
-  | { readonly mover: "nobody"; readonly step: Step; readonly at: number; readonly result: string };
+  | { readonly mover: "nobody"; readonly step: Step; readonly at: number; readonly result: string }
+  /** Code waits on GitHub (CI): run `next` again. */
+  | { readonly mover: "wait"; readonly step: Step; readonly at: number; readonly why: string };
 
 const stepModel: Record<AgentLane["_tag"], AgentStep> = {
   Build: "build",
@@ -542,7 +581,11 @@ export const next = (t: Target, operator: string | null = null) =>
         .setLabel(t.repo, t.issue, labelOf(kept.lane), LABEL_PREFIX)
         .pipe(Effect.catch((e) => Effect.logWarning(`could not label the issue: ${e.why}`)));
     }
-    while (moverOf(kept.lane) === "code") kept = yield* runCode(t, kept);
+    while (moverOf(kept.lane) === "code") {
+      const ran = yield* runCode(t, kept);
+      if ("waiting" in ran) return { mover: "wait", step: kept.lane._tag, at: kept.events.length, why: ran.waiting } satisfies Next;
+      kept = ran;
+    }
     if (moverOf(kept.lane) === "nobody") yield* keepChildSpends(t);
     if (moverOf(kept.lane) === "nobody") sweep(t.root, t.repo, t.issue, kept.lane._tag === "Done" ? kept.lane.pr : null);
     if (moverOf(kept.lane) === "nobody" && operator !== null) yield* store.hold(t.repo, t.issue, null);
