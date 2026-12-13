@@ -23,3 +23,16 @@ What it found, and what changed in çırak:
    the issue itself after merging, and the build brief asks for `--body-file`.
 
 Not measured yet: tokens and dollars per step (milestone 3).
+
+## Lean review trial — 2026-12-13
+
+The lean reviewer (`claude -p`, Read/Grep/Glob only, code-packed diff and rules, JSON form) on PR #13's first head
+(`f963fcb`), the one the T3 reviewer failed for "E160B" → "E1608":
+
+| Run | Cost | Caught the bug |
+|---|---|---|
+| T3 child, Opus (the real lane) | $0.48 | yes |
+| lean, Opus, medium effort | $0.27 | **no**, passed it |
+| lean, Opus, high effort | $0.34 | yes, same finding plus E150B/E472B |
+
+So review defaults to high effort. One sample: watch the next lanes.

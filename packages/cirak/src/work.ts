@@ -5,7 +5,9 @@
 import { Effect } from "effect";
 import { type AgentLane, briefOf, followUpOf } from "./briefs.ts";
 import { checkPr } from "./check.ts";
-import { sweep } from "./local.ts";
+import { Lean, type LeanAsk, type LeanError, READ_TOOLS } from "./lean.ts";
+import { sweep, workspace } from "./local.ts";
+import { eventOfReview, gateReview, packReview, reviewForm, reviewPrompt } from "./review.ts";
 import { type AgentStep, type Config, rulesOf, type Target as T3Target, targetOf } from "./config.ts";
 import { Forge, type Repo } from "./forge.ts";
 import { agentEvents, type Event, type Lane, moverOf, personEvents, type Step } from "./lane.ts";
@@ -88,6 +90,88 @@ export const move = (t: Target, kept: Kept, event: Event) =>
     return next;
   });
 
+/** Keeps what one lean run spent. Failing to keep it never stops the lane. */
+const keepSpend = (t: Target, step: Step, model: string, session: string | null, done: Pick<LeanError, "usd" | "usage">) =>
+  Effect.gen(function* () {
+    const store = yield* Store;
+    const u = done.usage ?? { input: 0, cacheWrite: 0, cacheRead: 0, output: 0 };
+    yield* store
+      .spend(t.repo, t.issue, { step, model, session, usd: done.usd, ...u })
+      .pipe(Effect.catch((e) => Effect.logWarning(`could not keep the spend: ${e.why}`)));
+  });
+
+type Answer = { readonly event: Event } | { readonly refused: string };
+
+/**
+ * One lean step: its model, then its backup if the run fails. A refused form is asked again once, in the same session.
+ * Every run's spend is kept. Answers the lane's event: the step's own, or Stuck with the reason.
+ */
+const runLean = (
+  t: Target,
+  step: Step,
+  agent: AgentStep,
+  ask: Omit<LeanAsk, "model" | "effort" | "budget" | "resume">,
+  answerOf: (form: unknown) => Answer,
+) =>
+  Effect.gen(function* () {
+    const lean = yield* Lean;
+    const settings = t.config.agents[agent];
+    const models = [...new Set([settings.model, settings.backup])];
+    const fails: Array<string> = [];
+    for (const model of models) {
+      const base = { ...ask, model, effort: settings.effort, budget: settings.budget, resume: null };
+      const first = yield* lean.run(base).pipe(Effect.result);
+      if (first._tag === "Failure") {
+        yield* keepSpend(t, step, model, null, first.failure);
+        if (first.failure.kind === "budget") {
+          const reason = `the ${agent} run hit its $${settings.budget} budget. Raise [agents.${agent}] budget, then resume.`;
+          return { _tag: "Stuck", reason } satisfies Event;
+        }
+        fails.push(`${model}: ${first.failure.why}`);
+        continue;
+      }
+      yield* keepSpend(t, step, model, first.success.session, first.success);
+      const answered = answerOf(first.success.form);
+      if ("event" in answered) return answered.event;
+      const again = yield* lean
+        .run({ ...base, prompt: `Your form was refused: ${answered.refused} Answer the form again.`, resume: first.success.session })
+        .pipe(Effect.result);
+      if (again._tag === "Failure") {
+        yield* keepSpend(t, step, model, first.success.session, again.failure);
+        const reason = `the ${agent} form was refused (${answered.refused}), and asking again failed: ${again.failure.why}`;
+        return { _tag: "Stuck", reason } satisfies Event;
+      }
+      yield* keepSpend(t, step, model, again.success.session, again.success);
+      const second = answerOf(again.success.form);
+      if ("event" in second) return second.event;
+      return { _tag: "Stuck", reason: `the ${agent} form was refused twice: ${second.refused}` } satisfies Event;
+    }
+    return { _tag: "Stuck", reason: `the ${agent} run failed on every model. ${fails.join("; ")}` } satisfies Event;
+  });
+
+const tryOr = <A>(f: () => A) => Effect.try({ try: f, catch: (e) => (e instanceof Error ? e.message : String(e)) });
+
+/** The review, run lean: pack, gate, one reviewer, its form as the lane's event. */
+const review = (t: Target, lane: Extract<Lane, { _tag: "Review" }>, issue: { title: string; body: string }) =>
+  Effect.gen(function* () {
+    const pack = yield* tryOr(() =>
+      packReview(t.root, {
+        issue: { number: t.issue, title: issue.title, body: issue.body },
+        pr: lane.pr,
+        head: lane.sha,
+        doneWhen: lane.brief.doneWhen,
+        plan: lane.brief.plan,
+        checks: t.config.checks.map((c) => c.name),
+      }),
+    );
+    const stop = gateReview(pack);
+    if (stop !== null) return { _tag: "Stuck", reason: stop } satisfies Event;
+    const cwd = yield* tryOr(() => workspace(t.root, t.repo, t.issue, "Review", { _tag: "Pr", pr: lane.pr }));
+    return yield* runLean(t, "Review", "review", { cwd, tools: READ_TOOLS, prompt: reviewPrompt(pack), form: reviewForm }, (form) =>
+      eventOfReview(form, lane.sha),
+    );
+  }).pipe(Effect.catch((why: string) => Effect.succeed({ _tag: "Stuck", reason: `could not review: ${why}` } satisfies Event)));
+
 const runCode = (t: Target, kept: Kept) =>
   Effect.gen(function* () {
     const forge = yield* Forge;
@@ -109,6 +193,13 @@ const runCode = (t: Target, kept: Kept) =>
         case "Broken":
           return yield* move(t, kept, { _tag: "Stuck", reason: result.why });
       }
+    }
+    if (lane._tag === "Review") {
+      const pr = yield* forge.pr(t.repo, lane.pr);
+      if (pr.state !== "open") return yield* move(t, kept, { _tag: "Stuck", reason: `PR #${lane.pr} is ${pr.state}` });
+      if (pr.head !== lane.sha) return yield* move(t, kept, { _tag: "HeadMoved", sha: pr.head });
+      const issue = yield* forge.issue(t.repo, t.issue);
+      return yield* move(t, kept, yield* review(t, lane, issue));
     }
     if (lane._tag === "Ship") {
       const pr = yield* forge.pr(t.repo, lane.pr);
@@ -156,7 +247,6 @@ const stepModel: Record<AgentLane["_tag"], AgentStep> = {
   Plan: "plan",
   Build: "build",
   Fix: "fix",
-  Review: "review",
 };
 
 const answer = (t: Target, kept: Kept) =>
@@ -168,8 +258,7 @@ const answer = (t: Target, kept: Kept) =>
       case "Triage":
       case "Plan":
       case "Build":
-      case "Fix":
-      case "Review": {
+      case "Fix": {
         const info = yield* forge.issue(t.repo, t.issue);
         const model = t.config.agents[stepModel[lane._tag]];
         return {
@@ -210,6 +299,7 @@ const answer = (t: Target, kept: Kept) =>
       case "Closed":
         return { mover: "nobody", step: lane._tag, at, result: `closed: ${lane.reason}` } satisfies Next;
       case "Check":
+      case "Review":
       case "Ship":
         return yield* Effect.die(`next stopped at the code step ${lane._tag}`);
     }
@@ -272,4 +362,13 @@ export const status = (t: Target) =>
   Effect.gen(function* () {
     const store = yield* Store;
     return yield* store.read(t.repo, t.issue, rulesOf(t.config));
+  });
+
+/** What the lane's lean runs spent: each run, and the total in dollars. */
+export const cost = (t: Target) =>
+  Effect.gen(function* () {
+    const store = yield* Store;
+    const runs = yield* store.spent(t.repo, t.issue);
+    const usd = runs.reduce((sum, run) => sum + (run.usd ?? 0), 0);
+    return { runs, usd: Math.round(usd * 10000) / 10000 };
   });

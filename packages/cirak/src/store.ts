@@ -15,6 +15,20 @@ import { Context, Effect, Layer, Schema, Stream } from "effect";
 import { type Repo, repoText } from "./forge.ts";
 import { apply, Event, type Lane, type Rules, start } from "./lane.ts";
 
+/** One run's spend, kept beside the lane on `cost/<owner>/<repo>/<n>`. */
+export const Spend = Schema.Struct({
+  step: Schema.String,
+  model: Schema.String,
+  /** The session the run used, so it can be found in the logs. */
+  session: Schema.NullOr(Schema.String),
+  usd: Schema.NullOr(Schema.Number),
+  input: Schema.Number,
+  cacheWrite: Schema.Number,
+  cacheRead: Schema.Number,
+  output: Schema.Number,
+});
+export type Spend = typeof Spend.Type;
+
 export type Kept = { readonly lane: Lane; readonly events: ReadonlyArray<Event>; readonly revision: number };
 
 export class StoreError extends Schema.TaggedError<StoreError>()("StoreError", { why: Schema.String }) {
@@ -29,11 +43,17 @@ export class Store extends Context.Service<
     readonly read: (repo: Repo, issue: number, rules: Rules) => Effect.Effect<Kept, StoreError>;
     /** Applies `event` to the lane as it was read, and keeps it. Refused if the lane moved since. */
     readonly append: (repo: Repo, issue: number, kept: Kept, event: Event, rules: Rules) => Effect.Effect<Kept, StoreError>;
+    /** Keeps what one run spent. */
+    readonly spend: (repo: Repo, issue: number, spend: Spend) => Effect.Effect<void, StoreError>;
+    /** Every run's spend on this issue, oldest first. */
+    readonly spent: (repo: Repo, issue: number) => Effect.Effect<ReadonlyArray<Spend>, StoreError>;
   }
 >()("cirak/Store") {}
 
 const streamOf = (repo: Repo, issue: number) => `lane/${repoText(repo)}/${issue}`;
+const costOf = (repo: Repo, issue: number) => `cost/${repoText(repo)}/${issue}`;
 const decodeEvent = Schema.decodeUnknownSync(Event);
+const decodeSpend = Schema.decodeUnknownSync(Spend);
 const encodeEvent = Schema.encodeSync(Event);
 
 const make = Effect.gen(function* () {
@@ -70,7 +90,34 @@ const make = Effect.gen(function* () {
       return { lane, events: [...kept.events, event], revision: placed.revision };
     });
 
-  return Store.of({ read, append });
+  const spent: Store["Service"]["spent"] = (repo, issue) =>
+    ledger.read(costOf(repo, issue), Revision.make(0)).pipe(
+      Stream.runCollect,
+      Effect.map((entries) => [...entries]),
+      Effect.mapError((e) => new StoreError({ why: `could not read the spend: ${e._tag}` })),
+    ).pipe(
+      Effect.flatMap((entries) =>
+        Effect.try({
+          try: () => entries.map((entry) => decodeSpend(entry.body)),
+          catch: (e) => new StoreError({ why: `the spend on the ledger does not read: ${e instanceof Error ? e.message : e}` }),
+        }),
+      ),
+    );
+
+  const spend: Store["Service"]["spend"] = (repo, issue, entry) =>
+    ledger.read(costOf(repo, issue), Revision.make(0)).pipe(
+      Stream.runCollect,
+      Effect.flatMap((entries) => {
+        const all = [...entries];
+        return ledger.append(costOf(repo, issue), EntryId.make(`${all.length + 1}-spend`), { type: "Spend", body: entry }, {
+          expectedRevision: Revision.make(all.length === 0 ? 0 : all.at(-1)!.revision),
+        });
+      }),
+      Effect.asVoid,
+      Effect.mapError((e) => new StoreError({ why: `could not keep the spend: ${e._tag}` })),
+    );
+
+  return Store.of({ read, append, spend, spent });
 });
 
 /** The store over whatever Ledger is given: the memory ledger in tests. */

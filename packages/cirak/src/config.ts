@@ -19,7 +19,16 @@ const ModelId = Schema.String.pipe(Schema.check(Schema.isPattern(/^[a-zA-Z0-9-]+
 const Command = Schema.NonEmptyArray(Schema.NonEmptyString);
 const strict = { onExcessProperty: "error" } as const;
 
-const Agent = Schema.Struct({ model: Schema.optionalKey(ModelId), backup: Schema.optionalKey(ModelId) });
+export const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+export type Effort = (typeof EFFORTS)[number];
+
+const Agent = Schema.Struct({
+  model: Schema.optionalKey(ModelId),
+  backup: Schema.optionalKey(ModelId),
+  /** Dollars one lean run of this step may spend before it is stopped. */
+  budget: Schema.optionalKey(Schema.Number.pipe(Schema.check(Schema.isGreaterThan(0)))),
+  effort: Schema.optionalKey(Schema.Literals(EFFORTS)),
+});
 
 /** One file's shape: every key optional, none unknown. */
 const File = Schema.Struct({
@@ -46,7 +55,14 @@ const File = Schema.Struct({
 });
 type File = typeof File.Type;
 
-export type Model = { readonly model: string; readonly backup: string };
+export type Model = {
+  readonly model: string;
+  readonly backup: string;
+  /** Dollars a lean run may spend; null: no cap. */
+  readonly budget: number | null;
+  /** null: the model's own default. */
+  readonly effort: Effort | null;
+};
 
 /** What T3's `delegate_task` takes as `target`. */
 export type Target = { readonly providerInstanceId: string; readonly model: string };
@@ -77,12 +93,13 @@ const OPUS = "claude:claude-opus-5-5";
 export const defaults: Config = {
   prefix: "",
   agents: {
-    operator: { model: "claude:claude-haiku-5-5", backup: OPUS },
-    triage: { model: "claude:claude-haiku-5-5", backup: OPUS },
-    plan: { model: OPUS, backup: OPUS },
-    build: { model: "codex:gpt-6-luna", backup: OPUS },
-    fix: { model: "codex:gpt-6-luna", backup: OPUS },
-    review: { model: OPUS, backup: OPUS },
+    operator: { model: "claude:claude-haiku-5-5", backup: OPUS, budget: null, effort: null },
+    triage: { model: "claude:claude-haiku-5-5", backup: OPUS, budget: 0.1, effort: null },
+    plan: { model: OPUS, backup: OPUS, budget: 1, effort: null },
+    build: { model: "codex:gpt-6-luna", backup: OPUS, budget: null, effort: null },
+    fix: { model: "codex:gpt-6-luna", backup: OPUS, budget: null, effort: null },
+    // High effort: on IngredientScanner#13's first head, medium passed a real bug that high caught ($0.27 vs $0.34).
+    review: { model: OPUS, backup: OPUS, budget: 1, effort: "high" },
   },
   install: [],
   checks: [],

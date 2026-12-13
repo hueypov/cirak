@@ -7,7 +7,7 @@ import type { IssueInfo, Repo } from "./forge.ts";
 import { repoText } from "./forge.ts";
 import type { Lane } from "./lane.ts";
 
-export type AgentLane = Extract<Lane, { _tag: "Triage" | "Plan" | "Build" | "Review" | "Fix" }>;
+export type AgentLane = Extract<Lane, { _tag: "Triage" | "Plan" | "Build" | "Fix" }>;
 
 const list = (lines: ReadonlyArray<string>) => lines.map((line) => `- ${line}`).join("\n");
 
@@ -75,18 +75,6 @@ ${COMMON}
 
 ${r(['{"_tag":"Fixed"}'])}`;
 
-    case "Review":
-      return `${head}
-Step: REVIEW. Read-only: change no file, push nothing, and never approve on GitHub. Your copy is at PR #${lane.pr}'s head, ${lane.sha}. Judge the PR (\`gh pr diff ${lane.pr} --repo ${repoText(repo)}\`) against "done when", the plan, and the repo's own rules. The checks already passed.
-Fail it only for something that must change before merge. Each finding is one line: \`path:line — what is wrong — why it matters\`.
-Done when:
-${list(lane.brief.doneWhen)}
-Plan:
-${lane.brief.plan}
-
-${COMMON}
-
-${r([`{"_tag":"ReviewPassed","sha":"${lane.sha}"}`, `{"_tag":"ReviewFailed","sha":"${lane.sha}","findings":["<finding>", "..."]}`])}`;
   }
 };
 

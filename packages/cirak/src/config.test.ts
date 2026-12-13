@@ -32,7 +32,7 @@ describe("load", () => {
     writeFileSync(join(repo, ".cirak.toml"), '[fix]\nrounds = 2\n[[checks.run]]\nname = "test"\nrun = ["npm", "test"]\n');
     const config = load(repo);
     expect(config.prefix).toBe("huey/");
-    expect(config.agents.build).toEqual({ model: "claude:claude-sonnet-5-5", backup: "claude:claude-opus-5-5" });
+    expect(config.agents.build).toMatchObject({ model: "claude:claude-sonnet-5-5", backup: "claude:claude-opus-5-5" });
     expect(config.agents.review).toEqual(defaults.agents.review);
     expect(config.rounds).toBe(2);
     expect(config.checks).toEqual([{ name: "test", run: ["npm", "test"] }]);
