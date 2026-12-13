@@ -69,15 +69,17 @@ export type Asked = { readonly question: string; readonly answer: string };
 export const triagePrompt = (pack: IntakePack, answers: ReadonlyArray<Asked> = []): string =>
   [
     `You triage one issue. ${READ_ONLY} Read just enough code to judge it.`,
-    `Answer one of three:`,
-    `- "yes": it is real, clear, and one pull request's worth of work. Write 1–6 "done when" lines a reviewer can check against a diff. ${CODE_DOES}`,
-    `- "no": it is not to be built, for exactly one of the rules below. Name the rule and say why in one line. For a duplicate of one of the other issues below (open or closed, the same change or the same problem), set duplicateOf to its number.`,
-    `- "ask": only the owner can settle it (who it is for, which of two ways, what "done" means). Ask one short question. Do not ask what the code can answer: read it.`,
+    `Answer one of four:`,
+    `- "yes": something gets built or changed (code, docs, config, a workflow), one pull request's worth. Write 1–6 "done when" lines a reviewer can check against a diff. ${CODE_DOES}`,
+    `- "duplicate": the same change, or the same problem, as one of the other issues below, open or closed. Set duplicateOf to its number.`,
+    `- "no": it is not to be built, for exactly one of the rules below. Name the rule and say why in one line.`,
+    `- "ask": the owner must choose before anything is built: between options, on a direction, a name, a policy, a trade-off. A builder must not pick for them. Say what is asked in question (one or two sentences) and give at least two options. Do not ask what the code can answer: read it.`,
+    `An open question the plan can carry with a lean is "yes", not "ask": the owner sees the plan and its leans before anything is built.`,
     `## The rules for "no"\n\n${barText()}`,
     answers.length ? `## The owner already answered\n\n${answers.map((a) => `Q: ${a.question}\nA: ${a.answer}`).join("\n\n")}` : "",
     context(pack),
     `## The repo's other issues\n\n${pack.others.length ? fenced(pack.others.map((o) => `#${o.number} (${o.open ? "open" : "closed"}) ${o.title}`).join("\n")) : "(none)"}`,
-    `Answer with the form: answer, then doneWhen (for "yes", else empty), rule and reason (for "no", else null), duplicateOf (for a duplicate, else null) and question (for "ask", else null).`,
+    `Answer with the form: answer, then doneWhen (for "yes", else empty), rule and reason (for "no", else null), duplicateOf (for "duplicate", else null), question (for "ask", else null) and options (for "ask", else empty).`,
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -87,6 +89,7 @@ export const planPrompt = (pack: IntakePack, criteria: Criteria, note: string | 
   [
     `You plan one pull request. ${READ_ONLY} Read the code the change touches, and the decisions and glossary the rules point at, before you plan.`,
     `Write a plan of at most 40 lines of Markdown: the files to change and how, the tests to add or change, and the risks. Keep to what "done when" needs; nothing more. ${CODE_DOES}`,
+    `If a choice is open that the owner should make, do not pick it silently: end the plan with "## Open questions", each with the options and the one you lean to and why. The plan is built on your leans unless the owner says otherwise when they approve it.`,
     `With the plan, fill in: files (every file you will change or add, with new: true for a file that does not exist yet), covers (for each done-when line by its id, like c1, what in the plan does it), and tests (what each new or changed test proves). If the change needs no test, leave tests empty and say why in noTestsWhy. Code checks these against the repo.`,
     `Then doneWhen: the done-when list, each line with its id and words, exactly as given. Change it only if the owner's note below asks: reword a line (keep its id), add one (id null), or leave one out.`,
     `Then tasks. Most plans are one task: its title, every done-when id, every file. Split into 2–${MAX_TASKS} tasks only when the plan has parts a builder can build and test one at a time, each a real step on its own (for example, a model change, then the screen that uses it). Each task gets a fresh builder that starts from the last task's commits, so order them so each builds on the one before. Every done-when id and every file belongs to some task.`,
@@ -101,14 +104,15 @@ export const planPrompt = (pack: IntakePack, criteria: Criteria, note: string | 
 export const triageForm = {
   type: "object",
   properties: {
-    answer: { type: "string", enum: ["yes", "no", "ask"] },
+    answer: { type: "string", enum: ["yes", "no", "duplicate", "ask"] },
     doneWhen: { type: "array", items: { type: "string" } },
     rule: { type: ["string", "null"], enum: [...NO_IDS, null] },
     reason: { type: ["string", "null"] },
     duplicateOf: { type: ["integer", "null"] },
     question: { type: ["string", "null"] },
+    options: { type: "array", items: { type: "string" } },
   },
-  required: ["answer", "doneWhen", "rule", "reason", "duplicateOf", "question"],
+  required: ["answer", "doneWhen", "rule", "reason", "duplicateOf", "question", "options"],
   additionalProperties: false,
 } as const;
 
@@ -164,12 +168,13 @@ export const planForm = {
 } as const;
 
 const Triage = Schema.Struct({
-  answer: Schema.Literals(["yes", "no", "ask"]),
+  answer: Schema.Literals(["yes", "no", "duplicate", "ask"]),
   doneWhen: Schema.Array(Schema.String),
   rule: Schema.NullOr(Schema.String),
   reason: Schema.NullOr(Schema.String),
   duplicateOf: Schema.NullOr(Schema.Int),
   question: Schema.NullOr(Schema.String),
+  options: Schema.Array(Schema.String),
 });
 const Plan = Schema.Struct({
   plan: Schema.String,
@@ -205,18 +210,22 @@ export const eventOfTriage = (form: unknown, others: ReadonlyArray<IssueLine>): 
     }
     case "ask": {
       const question = read.question?.trim();
-      return question ? { event: { _tag: "Asked", question } } : { refused: 'an "ask" needs the question' };
+      if (!question) return { refused: 'an "ask" says what is asked in question' };
+      const options = read.options.map((o) => o.trim()).filter(Boolean);
+      if (options.length < 2) return { refused: 'an "ask" gives at least two options. If the plan can carry the question with a lean, answer "yes"' };
+      return { event: { _tag: "Asked", question, options } };
+    }
+    case "duplicate": {
+      const same = others.find((o) => o.number === read.duplicateOf);
+      if (!same) return { refused: read.duplicateOf === null ? "a duplicate needs duplicateOf" : `#${read.duplicateOf} is not one of the other issues listed` };
+      const why = read.reason?.trim();
+      return { event: { _tag: "NotActionable", rule: "duplicate", reason: `duplicate of #${same.number} (${same.title})${why ? `: ${why}` : ""}` } };
     }
     case "no": {
       if (read.rule === null || !NO_IDS.includes(read.rule))
         return { refused: `a "no" names one rule: ${NO_IDS.join(", ")}. If none fits, answer "ask"` };
       const rule = read.rule as NoRule;
       const why = read.reason?.trim();
-      if (rule === "duplicate") {
-        const same = others.find((o) => o.number === read.duplicateOf);
-        if (!same) return { refused: read.duplicateOf === null ? "a duplicate needs duplicateOf" : `#${read.duplicateOf} is not one of the other issues listed` };
-        return { event: { _tag: "NotActionable", rule, reason: `duplicate of #${same.number} (${same.title})${why ? `: ${why}` : ""}` } };
-      }
       if (!why) return { refused: 'say in one line why it is a "no"' };
       return { event: { _tag: "NotActionable", rule, reason: `${opensOf(rule)}. ${why}` } };
     }

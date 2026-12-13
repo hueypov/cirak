@@ -15,7 +15,7 @@ const toReview: ReadonlyArray<Event> = [...toBuild, { _tag: "Built", pr: 7 }, { 
 describe("lane", () => {
   it("waits on the owner's answer when triage asks, then triages again with it", () => {
     const asked = fold([{ _tag: "Asked", question: "Who are the users?" }], rules);
-    expect(asked).toEqual({ _tag: "AwaitAnswer", question: "Who are the users?", answers: [] });
+    expect(asked).toEqual({ _tag: "AwaitAnswer", question: "Who are the users?", options: [], answers: [] });
     expect(moverOf(asked)).toBe("person");
     expect(apply(asked, { _tag: "Answered", answer: "Cooks" }, rules)).toEqual({
       _tag: "Triage",

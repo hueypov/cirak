@@ -90,7 +90,7 @@ const commentOf = (event: Event, lane: Lane): string => {
       case "NotActionable":
         return `Not building this: ${event.reason}`;
       case "Asked":
-        return `A question before this can be planned:\n\n> ${event.question.replace(/\n/g, "\n> ")}\n\nAnswer it in your chat.`;
+        return `A question before this can be planned:\n\n> ${event.question.replace(/\n/g, "\n> ")}${event.options?.length ? `\n\nOptions:\n${event.options.map((o) => `- ${o}`).join("\n")}` : ""}\n\nAnswer it in your chat.`;
       case "Answered":
         return `The owner answered:\n\n> ${event.answer.replace(/\n/g, "\n> ")}\n\nTriaging again.`;
       case "Planned":
@@ -648,7 +648,13 @@ const answer = (t: Target, kept: Kept) =>
       case "Parked":
         return { mover: "person", step: lane._tag, at, ask: `Stopped: ${lane.reason}`, say: ["resume"] } satisfies Next;
       case "AwaitAnswer":
-        return { mover: "person", step: lane._tag, at, ask: lane.question, say: ["answer --text <their words>"] } satisfies Next;
+        return {
+          mover: "person",
+          step: lane._tag,
+          at,
+          ask: `${lane.question}${lane.options.length ? `\n\nOptions:\n${lane.options.map((o) => `- ${o}`).join("\n")}` : ""}`,
+          say: ["answer --text <their words>"],
+        } satisfies Next;
       case "Done":
         return {
           mover: "nobody",

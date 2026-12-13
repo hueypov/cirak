@@ -39,8 +39,8 @@ export const Event = Schema.Union([
   Schema.TaggedStruct("Triaged", { doneWhen: Schema.NonEmptyArray(Text) }),
   /** `rule`: which of the bar's rules (bar.ts) the "no" is under; missing on lanes from before the bar. */
   Schema.TaggedStruct("NotActionable", { reason: Text, rule: Schema.optionalKey(Text) }),
-  /** Triage found something only the owner can settle. */
-  Schema.TaggedStruct("Asked", { question: Text }),
+  /** Triage found something only the owner can settle: what is asked, and the options (tea's ruling; missing on old lanes). */
+  Schema.TaggedStruct("Asked", { question: Text, options: Schema.optionalKey(Schema.Array(Text)) }),
   /** The owner's answer to the question; triage runs again with it. */
   Schema.TaggedStruct("Answered", { answer: Text }),
   /**
@@ -200,7 +200,7 @@ export type QA = { readonly question: string; readonly answer: string };
 export type Lane =
   /** `answers`: what the owner already answered for triage, oldest first. */
   | { readonly _tag: "Triage"; readonly answers: ReadonlyArray<QA> }
-  | { readonly _tag: "AwaitAnswer"; readonly question: string; readonly answers: ReadonlyArray<QA> }
+  | { readonly _tag: "AwaitAnswer"; readonly question: string; readonly options: ReadonlyArray<string>; readonly answers: ReadonlyArray<QA> }
   | { readonly _tag: "Plan"; readonly criteria: Criteria; readonly note: string | null }
   /** `tests`: what the plan's tests prove; empty when it needs none. */
   | { readonly _tag: "AwaitPlanOk"; readonly criteria: Criteria; readonly plan: string; readonly tasks: ReadonlyArray<Task>; readonly tests: ReadonlyArray<string> }
@@ -315,7 +315,7 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
     case "Triage":
       if (event._tag === "Triaged") return { _tag: "Plan", criteria: criteriaOf(event.doneWhen), note: null };
       if (event._tag === "NotActionable") return { _tag: "Closed", reason: event.reason };
-      if (event._tag === "Asked") return { _tag: "AwaitAnswer", question: event.question, answers: lane.answers };
+      if (event._tag === "Asked") return { _tag: "AwaitAnswer", question: event.question, options: event.options ?? [], answers: lane.answers };
       return refuse();
     case "AwaitAnswer":
       return event._tag === "Answered"

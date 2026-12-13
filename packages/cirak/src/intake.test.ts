@@ -21,7 +21,7 @@ describe("prompts", () => {
 });
 
 const triage = (form: object, others: IntakePack["others"] = pack.others) =>
-  eventOfTriage({ answer: "yes", doneWhen: [], rule: null, reason: null, duplicateOf: null, question: null, ...form }, others);
+  eventOfTriage({ answer: "yes", doneWhen: [], rule: null, reason: null, duplicateOf: null, question: null, options: [], ...form }, others);
 
 describe("eventOfTriage", () => {
   it("takes a yes with 1–6 lines", () => {
@@ -32,16 +32,19 @@ describe("eventOfTriage", () => {
 
   it("takes a no only under one of the bar's rules, opening with its words", () => {
     expect(triage({ answer: "no", rule: "already_fixed", reason: "#12 did it" })).toEqual({
-      event: { _tag: "NotActionable", rule: "already_fixed", reason: "superseded: already done on the default branch. #12 did it" },
+      event: { _tag: "NotActionable", rule: "already_fixed", reason: "superseded: already fixed on the default branch. #12 did it" },
     });
     expect(triage({ answer: "no", rule: "because", reason: "x" })).toHaveProperty("refused");
     expect(triage({ answer: "no", rule: null, reason: "x" })).toHaveProperty("refused");
     expect(triage({ answer: "no", rule: "not_work", reason: " " })).toHaveProperty("refused");
   });
 
-  it("takes an ask with its question", () => {
-    expect(triage({ answer: "ask", question: "Who are the users?" })).toEqual({ event: { _tag: "Asked", question: "Who are the users?" } });
-    expect(triage({ answer: "ask", question: null })).toHaveProperty("refused");
+  it("takes an ask only with its question and at least two options", () => {
+    expect(triage({ answer: "ask", question: "Who are the users?", options: ["cooks", " shops ", ""] })).toEqual({
+      event: { _tag: "Asked", question: "Who are the users?", options: ["cooks", "shops"] },
+    });
+    expect(triage({ answer: "ask", question: "Who?", options: ["cooks"] })).toMatchObject({ refused: expect.stringContaining("answer \"yes\"") });
+    expect(triage({ answer: "ask", question: null, options: ["a", "b"] })).toHaveProperty("refused");
     expect(triage({ answer: "maybe" })).toHaveProperty("refused");
   });
 });
@@ -50,16 +53,19 @@ describe("duplicates", () => {
   it("shows triage the other issues, the bar, and what the owner answered", () => {
     expect(triagePrompt(pack)).toContain("#5 (closed) Match names too");
     expect(triagePrompt(pack)).toContain("`settled_no`");
+    expect(triagePrompt(pack)).toContain("Not now is not no.");
+    expect(triagePrompt(pack)).toContain("`already_fixed`: The issue asks for a fix or bump that a merged change on the default branch already made. This often means it was filed from an old checkout or against an older pinned tool. Use it only when the issue itself shows it.");
     expect(triagePrompt(pack, [{ question: "Who?", answer: "Cooks" }])).toContain("Q: Who?\nA: Cooks");
     expect(planPrompt(pack, criteriaOf(["x"]), null)).not.toContain("Match names too");
   });
 
   it("closes a duplicate of a listed issue, and refuses an unknown one", () => {
-    expect(triage({ answer: "no", rule: "duplicate", reason: "same change", duplicateOf: 5 })).toEqual({
+    expect(triage({ answer: "duplicate", reason: "same change", duplicateOf: 5 })).toEqual({
       event: { _tag: "NotActionable", rule: "duplicate", reason: "duplicate of #5 (Match names too): same change" },
     });
-    expect(triage({ answer: "no", rule: "duplicate", reason: null, duplicateOf: 9 })).toHaveProperty("refused");
-    expect(triage({ answer: "no", rule: "duplicate", reason: null, duplicateOf: null })).toHaveProperty("refused");
+    expect(triage({ answer: "duplicate", reason: null, duplicateOf: 9 })).toHaveProperty("refused");
+    expect(triage({ answer: "duplicate", reason: null, duplicateOf: null })).toHaveProperty("refused");
+    expect(triage({ answer: "no", rule: "duplicate", reason: "x" })).toHaveProperty("refused");
   });
 });
 
