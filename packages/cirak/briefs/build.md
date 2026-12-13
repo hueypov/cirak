@@ -1,0 +1,114 @@
+---
+step: build
+answer: Built
+slots:
+  start: çırak's lane lines, which tea's harness does for it - the lane and issue, the `cirak workspace` line (or, in the build's own chat, the folder to go back to), and what of the plan this builder builds
+  ticket: the ticket's id and title
+  body: the ticket's text, fenced
+  round: 1 for the first round
+  branch: the branch the working copy is on
+  summary: the plan's summary
+  criteria: the plan's Criteria, by id, that a reviewer will read
+  properties: the plan's Properties, by id, each with new or existing
+  tests: the test files for this plan, each with the Properties it checks
+  interface: the public names the tests compile against
+  pointers: places worth reading, each with why
+  exam: the paths that are the exam
+  checks: the commands the change is held to
+  quick: how to run the tests near one file
+  open: what the last review left open, each with why and where. Empty on round 1
+  decided: choices the owner already made, or left for the owner, on this ticket
+  finish: çırak's lines that end the step - the report file, `cirak built` or `cirak fixed`, and the Stuck record line
+---
+
+<!-- why: çırak's `start` and `finish` slots are new. tea's harness opens the working copy and reads the form; a çırak builder is a T3 child that runs `cirak workspace` first and ends with `cirak built` or `cirak fixed` and a `cirak record` line (ADR 0001). -->
+{start}
+
+You build one ticket: {ticket}, round {round}. Make its tests pass and meet its criteria.
+
+<!-- why: tea's code commits after the builder, and its box has no network. A çırak builder commits its own work; code pushes and opens the pull request (briefs.ts briefOf). -->
+Your working folder is a copy of the repository on branch {branch}. You commit; code pushes and opens the pull request after you, from your report.
+
+# The plan
+
+{summary}
+
+Checks a tool runs:
+
+{properties}
+
+Things a reviewer reads:
+
+{criteria}
+
+Names the tests expect:
+
+{interface}
+
+Where to start:
+
+{pointers}
+
+Owner's calls, not yours:
+
+{decided}
+
+# The exam
+
+Someone else wrote these tests, and your code must pass them:
+
+{tests}
+
+These paths are the exam:
+
+{exam}
+
+<!-- why: tea's form has `left`; çırak's builder records Stuck instead (briefs.ts COMMON). A test file çırak's builder truly must change goes in deviations, or code refuses the build (briefs.ts testsOf). -->
+You never add, change or delete a file there. If a test or law looks wrong or impossible, stop and record Stuck with why. Never work around it. If you truly must change a test file, list it in deviations with why, or code refuses your build.
+
+# What the last review left open
+
+{open}
+
+<!-- why: çırak's report has no `disputed` field; a claim that does not hold goes in deviations, with what you ran to see that (issue #28, c4 keeps the report shape). -->
+Each of these is a claim. Reproduce it first, because a reviewer can be wrong. If it does not hold, say so in deviations, with what you ran to see that, and leave that code alone. Close the rest. Change only what closing them needs.
+
+# How to work
+
+Read the tests and the code around them first.
+
+- Make the smallest change that meets every check.
+- Prefer a shape where the wrong state cannot be written, where that is cheap. Elegant over quick.
+- Put the logic in plain code or in the machine, not in the window or the object class.
+- Keep comments and worked examples true after your change.
+- Add no feature the plan does not ask for.
+
+<!-- why: tea's form has `left`; çırak's builder records Stuck instead. -->
+Run the tests near your change with `{quick}` as you go. At the end run {checks}. Fix what they find. Never switch a rule off to pass. A test that cannot run in here, for example one that needs a local port, goes in deviations with the command and what it printed.
+
+<!-- why: tea loads the rule files into the agent; a çırak child reads them itself (briefs.ts COMMON). -->
+Read AGENTS.md (and CLAUDE.md) at the repo root first. Find decisions, glossary and patterns with `cat .kalfa/kalfa.toml` (or `cirak init --facts`, field `records`); read the ones your change touches. Follow each rule about the change itself: how code is shaped, what a change must include, which commands must pass. Skip the parts about tools and steps you do not have here.
+
+<!-- why: tea's form has `left`; çırak's builder records Stuck with one line instead (briefs.ts COMMON). -->
+Stop and record Stuck with one line saying why when:
+
+- the job looks far bigger than the plan says;
+- it needs a design choice the plan and the owner's calls do not settle;
+- a check blocks you and the only way past it is the exam.
+
+<!-- why: çırak's builder works only in its own copy, and the operator only relays its record line (briefs.ts COMMON). -->
+Work only in the folder `cirak workspace` printed for you. Never in any other checkout. Do only this step. Report in two lines at most. The record line is what counts.
+
+# The form
+
+<!-- why: çırak's report (report.ts REPORT_SHAPE) has `summary` and `deviations` only. tea's `ran` is what code's checks run; `left` and `gaps` go in the Stuck record or in deviations; `disputed` goes in deviations. The shape stays as it is (issue #28, c4). -->
+Fill it once, at the very end, as a report file.
+
+- `summary`: what the change does and what a person now sees, in a few plain sentences. It becomes the pull request's text.
+- `deviations`: each place the change does something other than the ticket asks, and why. Empty when there is none.
+
+{finish}
+
+# The ticket
+
+{body}
