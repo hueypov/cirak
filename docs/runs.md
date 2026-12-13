@@ -83,3 +83,14 @@ Hard to start:
    owner. Now the chat keeps its one operator per issue and sends it `continue`.
 2. `cirak approve` demanded `--recheck`. Fixed: the flag defaults to false.
 3. The plan said "Refs #2", but çırak always closes the issue it ran. Left as is: a lane is one issue, done.
+
+## Plan check trial: IngredientScanner #1 (2026-12-13)
+
+Lean triage (Haiku) and the new plan form (Opus), run by a script, nothing kept.
+
+- The plan passed `checkPlan` on the first ask: 5 files (all real), 6 done-when lines covered, 5 tests named.
+- Plan cost $0.25 (19K cache write, 40K cache read, 4.7K output). #2's plan was $0.14; #1 is a bigger issue and the
+  form adds output.
+- Found: triage wrote a done-when line about the branch and PR, and the plan said to rebase and push the owner's old
+  local branch. Both prompts now say code does branches, pushes, the PR and the checks.
+

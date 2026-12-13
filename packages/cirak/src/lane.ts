@@ -21,12 +21,12 @@ export const Event = Schema.Union([
   Schema.TaggedStruct("Planned", { plan: Text }),
   Schema.TaggedStruct("PlanApproved", {}),
   Schema.TaggedStruct("PlanChangesAsked", { note: Text }),
-  Schema.TaggedStruct("Built", { pr: Pr }),
+  Schema.TaggedStruct("Built", { pr: Pr, deviations: Schema.optionalKey(Schema.Array(Text)) }),
   Schema.TaggedStruct("ChecksPassed", { sha: Sha }),
   Schema.TaggedStruct("ChecksFailed", { sha: Sha, output: Text }),
   Schema.TaggedStruct("ReviewPassed", { sha: Sha }),
   Schema.TaggedStruct("ReviewFailed", { sha: Sha, findings: Schema.NonEmptyArray(Text) }),
-  Schema.TaggedStruct("Fixed", {}),
+  Schema.TaggedStruct("Fixed", { summary: Schema.optionalKey(Text), deviations: Schema.optionalKey(Schema.Array(Text)) }),
   Schema.TaggedStruct("HeadMoved", { sha: Sha }),
   Schema.TaggedStruct("ShipApproved", {}),
   Schema.TaggedStruct("Merged", { sha: Sha }),
@@ -37,8 +37,8 @@ export const Event = Schema.Union([
 export type Event = typeof Event.Type;
 export type EventTag = Event["_tag"];
 
-/** What a lane carries once triage and the plan are done. */
-export type Brief = { readonly doneWhen: ReadonlyArray<string>; readonly plan: string };
+/** What a lane carries once triage and the plan are done. `deviations`: where the builder and fixers left the plan, oldest first. */
+export type Brief = { readonly doneWhen: ReadonlyArray<string>; readonly plan: string; readonly deviations: ReadonlyArray<string> };
 
 /** Why a fix round was started. */
 export type Problem =
@@ -111,11 +111,13 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
     case "Plan":
       return event._tag === "Planned" ? { _tag: "AwaitPlanOk", doneWhen: lane.doneWhen, plan: event.plan } : refuse();
     case "AwaitPlanOk":
-      if (event._tag === "PlanApproved") return { _tag: "Build", brief: { doneWhen: lane.doneWhen, plan: lane.plan } };
+      if (event._tag === "PlanApproved") return { _tag: "Build", brief: { doneWhen: lane.doneWhen, plan: lane.plan, deviations: [] } };
       if (event._tag === "PlanChangesAsked") return { _tag: "Plan", doneWhen: lane.doneWhen, note: event.note };
       return refuse();
     case "Build":
-      return event._tag === "Built" ? { _tag: "Check", brief: lane.brief, pr: event.pr, round: 0 } : refuse();
+      return event._tag === "Built"
+        ? { _tag: "Check", brief: { ...lane.brief, deviations: event.deviations ?? [] }, pr: event.pr, round: 0 }
+        : refuse();
     case "Check":
       if (event._tag === "ChecksPassed") return { ...lane, _tag: "Review", sha: event.sha };
       if (event._tag === "ChecksFailed") return fix(lane, { from: "checks", output: event.output }, rules);
@@ -129,7 +131,9 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
       if (event._tag === "HeadMoved") return { _tag: "Check", brief: lane.brief, pr: lane.pr, round: lane.round };
       return refuse();
     case "Fix":
-      return event._tag === "Fixed" ? { _tag: "Check", brief: lane.brief, pr: lane.pr, round: lane.round } : refuse();
+      return event._tag === "Fixed"
+        ? { _tag: "Check", brief: { ...lane.brief, deviations: [...lane.brief.deviations, ...(event.deviations ?? [])] }, pr: lane.pr, round: lane.round }
+        : refuse();
     case "AwaitShipOk":
       if (event._tag === "ShipApproved") return { ...lane, _tag: "Ship" };
       if (event._tag === "HeadMoved") return { _tag: "Check", brief: lane.brief, pr: lane.pr, round: lane.round };

@@ -44,6 +44,9 @@ export const committed = (root: string, path: string): string | null => {
   return done.status === 0 ? done.stdout : null;
 };
 
+/** Whether `path` is on the default branch as last fetched (`fetchBase`). Does not fetch: cheap enough to ask per path. */
+export const onBase = (root: string, path: string): boolean => git(root, "cat-file", "-e", `refs/cirak/base:${path}`).status === 0;
+
 /** Uncommitted changes in a copy, as `git status --short` lines; empty when clean. */
 export const uncommitted = (at: string): ReadonlyArray<string> => must(at, "status", "--porcelain").split("\n").filter(Boolean);
 

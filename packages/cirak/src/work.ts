@@ -7,7 +7,8 @@ import { type AgentLane, briefOf, followUpOf } from "./briefs.ts";
 import { checkPr } from "./check.ts";
 import { Lean, type LeanAsk, type LeanError, READ_TOOLS } from "./lean.ts";
 import { childSpends } from "./logs.ts";
-import { aheadOfBase, contains, headOf, pushHead, sweep, uncommitted, workspace } from "./local.ts";
+import { aheadOfBase, contains, headOf, onBase, pushHead, sweep, uncommitted, workspace } from "./local.ts";
+import { deviationsText, prBodyOf, type Report } from "./report.ts";
 import { eventOfPlan, eventOfTriage, packIntake, planForm, planPrompt, triageForm, triagePrompt } from "./intake.ts";
 import { eventOfReview, gateReview, packReview, reviewForm, reviewPrompt } from "./review.ts";
 import { type AgentStep, type Config, rulesOf, type Target as T3Target, targetOf } from "./config.ts";
@@ -52,7 +53,7 @@ const commentOf = (event: Event, lane: Lane): string => {
       case "PlanChangesAsked":
         return `Plan changes asked: ${event.note}`;
       case "Built":
-        return `Built: #${event.pr}.`;
+        return `Built: #${event.pr}.${event.deviations?.length ? `\n\nWhere it left the plan:\n${deviationsText(event.deviations)}` : ""}`;
       case "ChecksPassed":
         return `Checks passed at ${short(event.sha)}.`;
       case "ChecksFailed":
@@ -62,7 +63,7 @@ const commentOf = (event: Event, lane: Lane): string => {
       case "ReviewFailed":
         return `Review failed at ${short(event.sha)}:\n${event.findings.map((f) => `- ${f}`).join("\n")}`;
       case "Fixed":
-        return "Fix pushed. Checking again.";
+        return `Fix pushed. Checking again.${event.summary ? `\n\n${event.summary}` : ""}${event.deviations?.length ? `\n\nWhere it left the plan:\n${deviationsText(event.deviations)}` : ""}`;
       case "HeadMoved":
         return `The PR moved to ${short(event.sha)}. Checking again.`;
       case "ShipApproved":
@@ -105,7 +106,8 @@ const keepSpend = (t: Target, step: Step, model: string, session: string | null,
 type Answer = { readonly event: Event } | { readonly refused: string };
 
 /**
- * One lean step: its model, then its backup if the run fails. A refused form is asked again once, in the same session.
+ * One lean step: its model, then its backup if the run fails. A refused form is asked again, in the same session, up to
+ * `asks` times: cheap, since the session is cached.
  * Every run's spend is kept. Answers the lane's event: the step's own, or Stuck with the reason.
  */
 const runLean = (
@@ -114,6 +116,7 @@ const runLean = (
   agent: AgentStep,
   ask: Omit<LeanAsk, "model" | "effort" | "budget" | "resume">,
   answerOf: (form: unknown) => Answer,
+  asks = 1,
 ) =>
   Effect.gen(function* () {
     const lean = yield* Lean;
@@ -133,20 +136,23 @@ const runLean = (
         continue;
       }
       yield* keepSpend(t, step, model, first.success.session, first.success);
-      const answered = answerOf(first.success.form);
-      if ("event" in answered) return answered.event;
-      const again = yield* lean
-        .run({ ...base, prompt: `Your form was refused: ${answered.refused} Answer the form again.`, resume: first.success.session })
-        .pipe(Effect.result);
-      if (again._tag === "Failure") {
-        yield* keepSpend(t, step, model, first.success.session, again.failure);
-        const reason = `the ${agent} form was refused (${answered.refused}), and asking again failed: ${again.failure.why}`;
-        return { _tag: "Stuck", reason } satisfies Event;
+      let session = first.success.session;
+      let answered = answerOf(first.success.form);
+      for (let ask = 0; ask < asks && !("event" in answered); ask++) {
+        const again = yield* lean
+          .run({ ...base, prompt: `Your form was refused: ${answered.refused} Answer the form again.`, resume: session })
+          .pipe(Effect.result);
+        if (again._tag === "Failure") {
+          yield* keepSpend(t, step, model, session, again.failure);
+          const reason = `the ${agent} form was refused (${answered.refused}), and asking again failed: ${again.failure.why}`;
+          return { _tag: "Stuck", reason } satisfies Event;
+        }
+        session = again.success.session;
+        yield* keepSpend(t, step, model, session, again.success);
+        answered = answerOf(again.success.form);
       }
-      yield* keepSpend(t, step, model, again.success.session, again.success);
-      const second = answerOf(again.success.form);
-      if ("event" in second) return second.event;
-      return { _tag: "Stuck", reason: `the ${agent} form was refused twice: ${second.refused}` } satisfies Event;
+      if ("event" in answered) return answered.event;
+      return { _tag: "Stuck", reason: `the ${agent} form was refused ${asks + 1} times: ${answered.refused}` } satisfies Event;
     }
     return { _tag: "Stuck", reason: `the ${agent} run failed on every model. ${fails.join("; ")}` } satisfies Event;
   });
@@ -163,6 +169,7 @@ const review = (t: Target, lane: Extract<Lane, { _tag: "Review" }>, issue: { tit
         head: lane.sha,
         doneWhen: lane.brief.doneWhen,
         plan: lane.brief.plan,
+        deviations: lane.brief.deviations,
         checks: t.config.checks.map((c) => c.name),
       }),
     );
@@ -174,6 +181,9 @@ const review = (t: Target, lane: Extract<Lane, { _tag: "Review" }>, issue: { tit
     );
   }).pipe(Effect.catch((why: string) => Effect.succeed({ _tag: "Stuck", reason: `could not review: ${why}` } satisfies Event)));
 
+/** Times a refused plan is asked again: its checks are strict, and each ask is a cached turn. */
+const PLAN_ASKS = 2;
+
 /** Triage or plan, run lean at the default branch's tip. */
 const intake = (t: Target, lane: Extract<Lane, { _tag: "Triage" | "Plan" }>, issue: { title: string; body: string }) =>
   Effect.gen(function* () {
@@ -181,7 +191,14 @@ const intake = (t: Target, lane: Extract<Lane, { _tag: "Triage" | "Plan" }>, iss
     const cwd = yield* tryOr(() => workspace(t.root, t.repo, t.issue, lane._tag, { _tag: "Default" }));
     return lane._tag === "Triage"
       ? yield* runLean(t, "Triage", "triage", { cwd, tools: READ_TOOLS, prompt: triagePrompt(pack), form: triageForm }, eventOfTriage)
-      : yield* runLean(t, "Plan", "plan", { cwd, tools: READ_TOOLS, prompt: planPrompt(pack, lane.doneWhen, lane.note), form: planForm }, eventOfPlan);
+      : yield* runLean(
+          t,
+          "Plan",
+          "plan",
+          { cwd, tools: READ_TOOLS, prompt: planPrompt(pack, lane.doneWhen, lane.note), form: planForm },
+          (form) => eventOfPlan(form, lane.doneWhen, (path) => onBase(t.root, path)),
+          PLAN_ASKS,
+        );
   }).pipe(Effect.catch((why: string) => Effect.succeed({ _tag: "Stuck", reason: `could not ${lane._tag.toLowerCase()}: ${why}` } satisfies Event)));
 
 const runCode = (t: Target, kept: Kept) =>
@@ -365,10 +382,10 @@ export const record = (t: Target, step: string, event: Event) =>
 const gitOr = <A>(f: () => A) => Effect.try({ try: f, catch: (e) => new StoreError({ why: e instanceof Error ? e.message : String(e) }) });
 
 /**
- * The builder is done: code pushes its copy's commits to the lane's branch, opens the PR with the builder's summary and
- * a real `Closes #N` line, and keeps Built. `at` is the builder's copy.
+ * The builder is done: code pushes its copy's commits to the lane's branch, opens the PR with the builder's report (the
+ * summary and where it left the plan) and a real `Closes #N` line, and keeps Built. `at` is the builder's copy.
  */
-export const built = (t: Target, at: string, summary: string) =>
+export const built = (t: Target, at: string, report: Report) =>
   Effect.gen(function* () {
     const store = yield* Store;
     const forge = yield* Forge;
@@ -382,13 +399,13 @@ export const built = (t: Target, at: string, summary: string) =>
     const issue = yield* forge.issue(t.repo, t.issue);
     const into = yield* forge.defaultBranch(t.repo);
     const pr = yield* forge
-      .openPr(t.repo, { title: issue.title, head: branch, base: into, body: `${summary.trim()}\n\nCloses #${t.issue}\n` })
+      .openPr(t.repo, { title: issue.title, head: branch, base: into, body: prBodyOf(report, t.issue) })
       .pipe(Effect.mapError((e) => new StoreError({ why: `pushed ${branch}, but could not open the PR: ${e.why}` })));
-    return (yield* move(t, kept, { _tag: "Built", pr })).lane;
+    return (yield* move(t, kept, { _tag: "Built", pr, ...(report.deviations.length ? { deviations: report.deviations } : {}) })).lane;
   });
 
 /** The fixer is done: code pushes its copy to the PR's branch and keeps Fixed. Refused if the copy is behind the PR. */
-export const fixed = (t: Target, at: string) =>
+export const fixed = (t: Target, at: string, report: Report) =>
   Effect.gen(function* () {
     const store = yield* Store;
     const forge = yield* Forge;
@@ -405,7 +422,7 @@ export const fixed = (t: Target, at: string) =>
         `your copy does not have the PR's head ${pr.head.slice(0, 7)}: run \`git fetch origin pull/${lane.pr}/head && git rebase FETCH_HEAD\`, then again`,
       );
     yield* gitOr(() => pushHead(at, pr.branch));
-    return (yield* move(t, kept, { _tag: "Fixed" })).lane;
+    return (yield* move(t, kept, { _tag: "Fixed", summary: report.summary, ...(report.deviations.length ? { deviations: report.deviations } : {}) })).lane;
   });
 
 /** What a person says. `approve` is the plan's or the merge's, whichever the lane waits on. */

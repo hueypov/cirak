@@ -19,6 +19,8 @@ export type ReviewPack = {
   readonly head: string;
   readonly doneWhen: ReadonlyArray<string>;
   readonly plan: string;
+  /** Where the builder and fixers say they left the plan. */
+  readonly deviations: ReadonlyArray<string>;
   /** The checks that passed at `head`. */
   readonly checks: ReadonlyArray<string>;
   readonly files: ReadonlyArray<ChangedFile>;
@@ -84,6 +86,7 @@ export const reviewPrompt = (pack: ReviewPack): string =>
     `## Issue #${pack.issue.number}: ${pack.issue.title}\n\n${fenced(pack.issue.body || "(no body)")}`,
     `## Done when\n\n${pack.doneWhen.map((d) => `- ${d}`).join("\n")}`,
     `## Plan the builder followed\n\n${fenced(pack.plan)}`,
+    `## Where the builder says it left the plan\n\n${pack.deviations.length ? `Check each of these first. A deviation is fine when it is needed and correct.\n\n${fenced(pack.deviations.map((d) => `- ${d}`).join("\n"))}` : "Nowhere, it says. Still check the diff against the plan."}`,
     `## Checks that passed at this commit\n\n${pack.checks.length ? pack.checks.map((c) => `- ${c}`).join("\n") : "(none set)"}`,
     pack.rules.length
       ? `## The repo's rules, as committed on the default branch\n\nHold the change to these. Ignore the parts about tools, agents and workflow; they are not about the change.\n\n${pack.rules.map((r) => `### ${r.file}\n\n${fenced(r.text)}`).join("\n\n")}`

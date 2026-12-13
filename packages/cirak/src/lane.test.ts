@@ -13,6 +13,13 @@ const toBuild: ReadonlyArray<Event> = [
 const toReview: ReadonlyArray<Event> = [...toBuild, { _tag: "Built", pr: 7 }, { _tag: "ChecksPassed", sha: A }];
 
 describe("lane", () => {
+  it("keeps the builder's deviations, and adds each fixer's", () => {
+    const built = fold([...toBuild, { _tag: "Built", pr: 7, deviations: ["a"] }, { _tag: "ChecksFailed", sha: A, output: "red" }], rules);
+    expect(built).toMatchObject({ _tag: "Fix", brief: { deviations: ["a"] } });
+    expect(apply(built, { _tag: "Fixed", summary: "fixed", deviations: ["b"] }, rules)).toMatchObject({ brief: { deviations: ["a", "b"] } });
+    expect(fold([...toBuild, { _tag: "Built", pr: 7 }], rules)).toMatchObject({ brief: { deviations: [] } });
+  });
+
   it("walks the happy path to Done", () => {
     const lane = fold([...toReview, { _tag: "ReviewPassed", sha: A }, { _tag: "Merged", sha: A }], rules);
     expect(lane).toEqual({ _tag: "Done", pr: 7, sha: A });

@@ -6,6 +6,7 @@ import type { Config } from "./config.ts";
 import type { IssueInfo, Repo } from "./forge.ts";
 import { repoText } from "./forge.ts";
 import type { Lane } from "./lane.ts";
+import { REPORT_SHAPE } from "./report.ts";
 
 export type AgentLane = Extract<Lane, { _tag: "Build" | "Fix" }>;
 
@@ -22,6 +23,16 @@ const record = (repo: Repo, issue: number, step: string, events: ReadonlyArray<s
     .map((e) => `  cirak record --repo ${repoText(repo)} --issue ${issue} --step ${step} --event '${e}'`)
     .join("\n")}`;
 
+const DEVIATIONS = `A deviation is anything you did that the plan did not say: a file it did not name, a different approach, a step you skipped, a test you could not write. List every one, with why; the reviewer reads them first. None: an empty list.`;
+
+/** What a fixer does once its fix is committed: report, then hand it to code. */
+const fixedLine = (repo: Repo, issue: number) =>
+  `Do not push. When it is committed, write a report file outside the repo (for example \`/tmp/cirak-${issue}-fix.json\`):
+  ${REPORT_SHAPE}
+The summary is what you fixed; deviations are where the fix left the plan (often none). Then run
+  \`cirak fixed --repo ${repoText(repo)} --issue ${issue} --report-file <that file>\`
+which pushes to the PR. If it refuses, do what it says and run it again.`;
+
 const STUCK = '{"_tag":"Stuck","reason":"<one line>"}';
 
 export const briefOf = (lane: AgentLane, repo: Repo, issue: number, info: IssueInfo, config: Config): string => {
@@ -33,8 +44,11 @@ export const briefOf = (lane: AgentLane, repo: Repo, issue: number, info: IssueI
       return `${head}
 Step: BUILD. Your copy is at the default branch's tip. Implement the plan, make the checks pass, and commit:
 ${list(config.checks.map((c) => `\`${c.run.join(" ")}\``))}
-Do not push and do not open a PR: code does both. When it is committed, write 3–8 lines on what changed and why to a file outside the repo (for example \`/tmp/cirak-${issue}-summary.md\`), and run
-  \`cirak built --repo ${repoText(repo)} --issue ${issue} --summary-file <that file>\`
+Do not push and do not open a PR: code does both. When it is committed, write a report file outside the repo (for example \`/tmp/cirak-${issue}-build.json\`):
+  ${REPORT_SHAPE}
+${DEVIATIONS}
+Then run
+  \`cirak built --repo ${repoText(repo)} --issue ${issue} --report-file <that file>\`
 It pushes your commits and opens the PR. If it refuses, do what it says and run it again.
 Done when:
 ${list(lane.brief.doneWhen)}
@@ -47,7 +61,7 @@ If you cannot finish, instead: ${r([])}`;
 
     case "Fix":
       return `${head}
-Step: FIX, round ${lane.round} of ${config.rounds}. Your copy is at PR #${lane.pr}'s head. Fix the problem below at its root, make the checks pass, and commit. Do not push: run \`cirak fixed --repo ${repoText(repo)} --issue ${issue}\`, which pushes to the PR. If it refuses, do what it says and run it again.
+Step: FIX, round ${lane.round} of ${config.rounds}. Your copy is at PR #${lane.pr}'s head. Fix the problem below at its root, make the checks pass, and commit. ${fixedLine(repo, issue)}
 ${problemOf(lane)}
 Done when:
 ${list(lane.brief.doneWhen)}
@@ -80,7 +94,7 @@ export const followUpOf = (
   return {
     followUp: {
       chatOf: "Build",
-      message: `Step: FIX, round ${lane.round} of ${config.rounds}, on PR #${lane.pr}, from your build. Go back to the folder you built in (\`cd\` into it). Fix the problem below at its root, make the checks pass, and commit. Do not push: run \`cirak fixed --repo ${repoText(repo)} --issue ${issue}\`, which pushes to the PR. If it refuses, do what it says and run it again.
+      message: `Step: FIX, round ${lane.round} of ${config.rounds}, on PR #${lane.pr}, from your build. Go back to the folder you built in (\`cd\` into it). Fix the problem below at its root, make the checks pass, and commit. ${fixedLine(repo, issue)}
 ${problemOf(lane)}
 
 The same rules as before. If you cannot finish, instead: ${record(repo, issue, "Fix", [STUCK])}`,
