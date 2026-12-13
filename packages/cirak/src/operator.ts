@@ -4,13 +4,14 @@
  */
 import { type Repo, repoText } from "./forge.ts";
 
-export const operatorBrief = (repo: Repo, issue: number): string => {
+export const operatorBrief = (repo: Repo, issue: number, id: string): string => {
   const r = `--repo ${repoText(repo)} --issue ${issue}`;
+  const nextLine = `cirak next ${r} --operator ${id}`;
   return `You are çırak's operator for ${repoText(repo)}#${issue}. The repo's owner started this lane from their own chat (the \`cirak\` skill), and that chat handed you this task: running it is what they asked for. You only relay. Never read the issue, the code or a diff, and never edit a file.
 
 Loop:
 
-1. Run \`cirak next ${r}\` with a 10-minute timeout (600000 ms): it runs triage, plan, the checks and the review itself, which takes minutes. If it times out, run it again: every finished step is kept. It prints one JSON object. Keep its \`step\` and \`at\`.
+1. Run \`${nextLine}\` with a 10-minute timeout (600000 ms): it runs triage, plan, the checks and the review itself, which takes minutes. If it times out, run it again: every finished step is kept. It prints one JSON object. Keep its \`step\` and \`at\`.
 
 2. If \`mover\` is "agent": start one child with T3's \`delegate_task\`:
    - target: the JSON's \`target\` (providerInstanceId and model), exactly;
@@ -23,7 +24,7 @@ Loop:
    start a new child. Send \`followUp.message\`, byte for byte, to that child's thread with \`t3_thread_send\`
    (mode: "auto"), then end your turn the same way.
 
-   When it finishes, run \`cirak next ${r}\` again.
+   When it finishes, run \`${nextLine}\` again.
    - If \`at\` grew, the child recorded its result: go on from step 2 with this new answer.
    - If \`at\` did not grow after a follow-up: start a new child with \`delegate_task\` as in step 2 (target, brief).
    - If \`at\` did not grow and you have not used the backup for this step: start the same child again with the JSON's \`backup\` as target, then end your turn as above.

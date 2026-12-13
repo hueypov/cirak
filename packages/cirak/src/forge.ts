@@ -45,6 +45,8 @@ export class Forge extends Context.Service<
       repo: Repo,
       pr: { readonly title: string; readonly head: string; readonly base: string; readonly body: string },
     ) => Effect.Effect<number, ForgeError>;
+    /** The open PR from the repo's own branch `head`, or null: a retried step finds the PR it opened before. */
+    readonly prFor: (repo: Repo, head: string) => Effect.Effect<number | null, ForgeError>;
     readonly issue: (repo: Repo, n: number) => Effect.Effect<IssueInfo, ForgeError>;
     /** The newest `max` issues, open and closed, newest first. Pull requests are left out. */
     readonly issues: (repo: Repo, max: number) => Effect.Effect<ReadonlyArray<IssueLine>, ForgeError>;
@@ -65,6 +67,10 @@ const GetRepo = GitHub.route("GET /repos/{owner}/{repo}", {
 const CreatePull = GitHub.route("POST /repos/{owner}/{repo}/pulls", {
   payload: Schema.Struct({ title: Schema.String, head: Schema.String, base: Schema.String, body: Schema.String }),
   success: Schema.Struct({ number: Schema.Int }),
+});
+const ListPulls = GitHub.route("GET /repos/{owner}/{repo}/pulls", {
+  query: { head: Schema.String, state: Schema.Literal("open") },
+  success: Schema.Array(Schema.Struct({ number: Schema.Int })),
 });
 const ListIssues = GitHub.route("GET /repos/{owner}/{repo}/issues", {
   query: { state: Schema.Literal("all"), per_page: Schema.Int, page: Schema.Int },
@@ -146,6 +152,10 @@ const make = Effect.gen(function* () {
     defaultBranch: (repo) => run(GitHub.call(GetRepo, { params: params(repo) })).pipe(Effect.map((r) => r.default_branch)),
     openPr: (repo, pr) =>
       run(GitHub.call(CreatePull, { params: params(repo), payload: pr })).pipe(Effect.map((created) => created.number)),
+    prFor: (repo, head) =>
+      run(GitHub.call(ListPulls, { params: params(repo), query: { head: `${repo.owner}:${head}`, state: "open" } })).pipe(
+        Effect.map((open) => open[0]?.number ?? null),
+      ),
     issue: (repo, n) =>
       run(GitHub.call(GetIssue, { params: { ...params(repo), issue_number: n } })).pipe(
         Effect.map((issue) => ({ title: issue.title, body: issue.body ?? "", url: issue.html_url, open: issue.state === "open" })),

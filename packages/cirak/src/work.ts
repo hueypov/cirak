@@ -451,10 +451,27 @@ const keepChildSpends = (t: Target) =>
   }).pipe(Effect.catch((e) => Effect.logWarning(`could not read the children's spend: ${e.why}`)));
 
 /** Runs code steps until an agent or a person must act, and says what that is. */
-export const next = (t: Target) =>
+/**
+ * Gives the issue's lane to the operator `id`, so two operators never run one lane. Refused while another holds it,
+ * unless `takeOver`: the owner says the other is gone.
+ */
+export const claim = (t: Target, id: string, takeOver: boolean) =>
+  Effect.gen(function* () {
+    const store = yield* Store;
+    const now = yield* store.holder(t.repo, t.issue);
+    if (now !== null && now !== id && !takeOver)
+      return yield* refuse(
+        `issue #${t.issue} is run by another operator (${now.slice(0, 8)}). If that one is gone, take it over: cirak operator --issue ${t.issue} --take-over`,
+      );
+    if (now !== id) yield* store.hold(t.repo, t.issue, id);
+  });
+
+/** `operator`: the id of the operator running `next`, which must hold the lane; null when the owner runs it by hand. */
+export const next = (t: Target, operator: string | null = null) =>
   Effect.gen(function* () {
     const store = yield* Store;
     const forge = yield* Forge;
+    if (operator !== null) yield* claim(t, operator, false);
     let kept = yield* store.read(t.repo, t.issue, rulesOf(t.config));
     if (kept.events.length === 0) {
       yield* forge
@@ -464,6 +481,7 @@ export const next = (t: Target) =>
     while (moverOf(kept.lane) === "code") kept = yield* runCode(t, kept);
     if (moverOf(kept.lane) === "nobody") yield* keepChildSpends(t);
     if (moverOf(kept.lane) === "nobody") sweep(t.root, t.repo, t.issue, kept.lane._tag === "Done" ? kept.lane.pr : null);
+    if (moverOf(kept.lane) === "nobody" && operator !== null) yield* store.hold(t.repo, t.issue, null);
     return yield* answer(t, kept);
   });
 
@@ -516,9 +534,14 @@ export const built = (t: Target, at: string, report: Report) =>
     const issue = yield* forge.issue(t.repo, t.issue);
     const into = yield* forge.defaultBranch(t.repo);
     const all = { summary: report.summary, deviations: [...lane.brief.deviations, ...report.deviations] };
-    const pr = yield* forge
-      .openPr(t.repo, { title: issue.title, head: branch, base: into, body: prBodyOf(all, t.issue) })
-      .pipe(Effect.mapError((e) => new StoreError({ why: `pushed ${branch}, but could not open the PR: ${e.why}` })));
+    const pr = yield* forge.prFor(t.repo, branch).pipe(
+      Effect.flatMap((found) =>
+        found !== null
+          ? Effect.succeed(found)
+          : forge.openPr(t.repo, { title: issue.title, head: branch, base: into, body: prBodyOf(all, t.issue) }),
+      ),
+      Effect.mapError((e) => new StoreError({ why: `pushed ${branch}, but could not open the PR: ${e.why}` })),
+    );
     return (yield* move(t, kept, { _tag: "Built", pr, ...deviations })).lane;
   });
 

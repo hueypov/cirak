@@ -52,6 +52,10 @@ export class Store extends Context.Service<
     readonly rate: (repo: Repo, rating: Rating) => Effect.Effect<void, StoreError>;
     /** Every rating in the repo, oldest first. */
     readonly ratings: (repo: Repo) => Effect.Effect<ReadonlyArray<Rating>, StoreError>;
+    /** The operator that holds the issue's lane, or null. */
+    readonly holder: (repo: Repo, issue: number) => Effect.Effect<string | null, StoreError>;
+    /** Gives the lane to `holder`, or frees it with null. */
+    readonly hold: (repo: Repo, issue: number, holder: string | null) => Effect.Effect<void, StoreError>;
   }
 >()("cirak/Store") {}
 
@@ -61,6 +65,9 @@ const decodeEvent = Schema.decodeUnknownSync(Event);
 const decodeSpend = Schema.decodeUnknownSync(Spend);
 const ratingsOf = (repo: Repo) => `ratings/${repoText(repo)}`;
 const decodeRating = Schema.decodeUnknownSync(Rating);
+const lockOf = (repo: Repo, issue: number) => `lock/${repoText(repo)}/${issue}`;
+const Hold = Schema.Struct({ holder: Schema.NullOr(Schema.String) });
+const decodeHold = Schema.decodeUnknownSync(Hold);
 const encodeEvent = Schema.encodeSync(Event);
 
 const make = Effect.gen(function* () {
@@ -154,7 +161,11 @@ const make = Effect.gen(function* () {
   const rate: Store["Service"]["rate"] = (repo, rating) => add(ratingsOf(repo), "Rating", rating, "rating");
   const ratings: Store["Service"]["ratings"] = (repo) => all(ratingsOf(repo), decodeRating, "ratings");
 
-  return Store.of({ read, append, spend, spent, rate, ratings });
+  const holder: Store["Service"]["holder"] = (repo, issue) =>
+    all(lockOf(repo, issue), decodeHold, "lock").pipe(Effect.map((holds) => holds.at(-1)?.holder ?? null));
+  const hold: Store["Service"]["hold"] = (repo, issue, who) => add(lockOf(repo, issue), "Hold", { holder: who }, "lock");
+
+  return Store.of({ read, append, spend, spent, rate, ratings, holder, hold });
 });
 
 /** The store over whatever Ledger is given: the memory ledger in tests. */
