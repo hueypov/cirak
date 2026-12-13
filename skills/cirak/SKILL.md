@@ -47,7 +47,8 @@ Its answer is one line of JSON from `cirak next` (or `cirak failed: …`). Act o
 - **person, step AwaitPlanOk** — show the plan (`ask`) to the owner, short, and ask: "Build this?" On their yes, run
   `cirak approve --issue <N>`; on changes, `cirak changes --issue <N> --note "<their words>"`. Then continue the
   operator.
-- **person, step AwaitShipOk** — ask "Merge #<pr>?" On yes, `cirak approve --issue <N>`, then continue the operator.
+- **person, step AwaitShipOk** — ask "Merge #<pr>?" If `ask` names CODEOWNERS files and owners, say them: those
+  people may need to approve on GitHub too. On yes, `cirak approve --issue <N>`, then continue the operator.
 - **person, step Parked** — say why it stopped (`ask`) in one line and what would unblock it. A stall ("fixing has
   stalled") means the fixes stopped making progress: resume gives it one more round. When the owner says
   resume (after fixing what they needed to), run `cirak resume --issue <N>` and continue the operator. If what

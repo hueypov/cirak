@@ -74,7 +74,18 @@ Model choices do not change: build stays on Opus.
   issue as a comment.
 - The owner answers in chat; `cirak answer --issue N --text …` posts it on the issue and runs triage again with it.
 
-## Part D: the flow
+## Part D: the flow ✅
+
+Built as planned, with these changes:
+- Take-over is `cirak operator --issue N --take-over` (the chat starts the new operator there), not a `next` flag.
+- 17's comment numbers were dropped: each event is kept once (the ledger refuses a stale write), and it posts its one
+  comment then, so a retry never posts the same event twice.
+- 13: a lane whose PR was opened before this change skips Publish. A builder's copy must be the project's own
+  worktree (`cirak workspace`), since nothing is pushed.
+- 12: one `next` watches CI for up to 8 minutes, every 20 seconds, then answers `mover: "wait"`. A repo with workflows
+  but no check run on the PR after 2 minutes runs none on PRs, and is treated as having no CI. CI also goes into the
+  merge proof.
+- 11: owners who are the GitHub login çırak runs as are left out, so a repo where the owner owns `*` never waits on it.
 
 ### 16. Lane lock
 

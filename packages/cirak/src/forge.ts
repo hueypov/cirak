@@ -57,6 +57,8 @@ export class Forge extends Context.Service<
     /** Puts `label` on the issue and takes every other label with the same prefix off. */
     readonly setLabel: (repo: Repo, n: number, label: string, prefix: string) => Effect.Effect<void, ForgeError>;
     readonly pr: (repo: Repo, pr: number) => Effect.Effect<PrInfo, ForgeError>;
+    /** The GitHub login çırak runs as: the owner's own. */
+    readonly login: () => Effect.Effect<string, ForgeError>;
     /** Every check run on commit `sha`: GitHub's CI there. */
     readonly checkRuns: (repo: Repo, sha: string) => Effect.Effect<ReadonlyArray<CheckRun>, ForgeError>;
     /** Merges a PR proven ready, only if its head is still the proven commit; answers the merge commit. */
@@ -75,6 +77,7 @@ const ListPulls = GitHub.route("GET /repos/{owner}/{repo}/pulls", {
   query: { head: Schema.String, state: Schema.Literal("open") },
   success: Schema.Array(Schema.Struct({ number: Schema.Int })),
 });
+const GetUser = GitHub.route("GET /user", { success: Schema.Struct({ login: Schema.String }) });
 const ListCheckRuns = GitHub.route("GET /repos/{owner}/{repo}/commits/{ref}/check-runs", {
   query: { per_page: Schema.Int },
   success: Schema.Struct({
@@ -171,6 +174,7 @@ const make = Effect.gen(function* () {
     defaultBranch: (repo) => run(GitHub.call(GetRepo, { params: params(repo) })).pipe(Effect.map((r) => r.default_branch)),
     openPr: (repo, pr) =>
       run(GitHub.call(CreatePull, { params: params(repo), payload: pr })).pipe(Effect.map((created) => created.number)),
+    login: () => run(GitHub.call(GetUser, {})).pipe(Effect.map((u) => u.login)),
     checkRuns: (repo, sha) =>
       run(GitHub.call(ListCheckRuns, { params: { ...params(repo), ref: sha }, query: { per_page: 100 } })).pipe(
         Effect.map((got) => got.check_runs.map((r) => ({ id: r.id, name: r.name, status: r.status, conclusion: r.conclusion, app: r.app?.slug ?? null }))),

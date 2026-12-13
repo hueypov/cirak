@@ -6,6 +6,7 @@ import { Effect } from "effect";
 import { type AgentLane, briefOf, followUpOf } from "./briefs.ts";
 import { checkAt } from "./check.ts";
 import { type Ci, ciOf, redText } from "./ci.ts";
+import { CODEOWNERS_FILES, ownedOf, ownerRulesOf } from "./codeowners.ts";
 import { criteriaOf, listOf } from "./criteria.ts";
 import { readyToMerge } from "./ready.ts";
 import { Lean, type LeanAsk, type LeanError, READ_TOOLS } from "./lean.ts";
@@ -13,6 +14,8 @@ import { childSpends } from "./logs.ts";
 import {
   aheadOfBase,
   catchUp,
+  changedFiles,
+  committed,
   contains,
   hasFetchedMain,
   headOf,
@@ -107,6 +110,8 @@ const commentOf = (event: Event, lane: Lane): string => {
         return `Fix saved. Checking again.${event.summary ? `\n\n${event.summary}` : ""}${event.deviations?.length ? `\n\nWhere it left the plan:\n${deviationsText(event.deviations)}` : ""}`;
       case "HeadMoved":
         return `The work moved to ${short(event.sha)}. Checking again.`;
+      case "OwnersAsked":
+        return `This changes files CODEOWNERS gives to ${event.owners.join(", ")}:\n${event.files.map((f) => `- ${f}`).join("\n")}\n\nIt merges only after the owner says yes in their chat.`;
       case "ShipApproved":
         return "Merge approved.";
       case "Merged":
@@ -337,6 +342,16 @@ const watchCi = (t: Target, sha: string) =>
     }
   });
 
+/** The changed files at `sha` that CODEOWNERS (on the default branch) gives to someone other than çırak's own login. */
+const ownedAt = (t: Target, sha: string) =>
+  Effect.gen(function* () {
+    const text = yield* tryOr(() => CODEOWNERS_FILES.map((path) => committed(t.root, path)).find((found) => found !== null) ?? null);
+    if (text === null) return null;
+    const files = yield* tryOr(() => changedFiles(t.root, sha));
+    const me = yield* (yield* Forge).login().pipe(Effect.mapError((e) => e.why));
+    return ownedOf(ownerRulesOf(text), files, me);
+  });
+
 /** What one code step left: the lane, or that it waits on GitHub and `next` must be run again. */
 type CodeRan = Kept | { readonly waiting: string };
 
@@ -402,6 +417,11 @@ const runCode = (t: Target, kept: Kept): Effect.Effect<CodeRan, unknown, Store |
       if (ci._tag === "Red") return yield* move(t, kept, { _tag: "CiFailed", sha: lane.sha, output: redText(t.root, t.repo, ci.failed) });
       if (ci._tag === "Pending")
         return { waiting: `GitHub's CI is still running on #${lane.pr}${ci.names.length ? `: ${ci.names.join(", ")}` : ""}` };
+      if (!lane.approved) {
+        const owned = yield* ownedAt(t, lane.sha).pipe(Effect.result);
+        if (owned._tag === "Failure") return yield* move(t, kept, { _tag: "Stuck", reason: `could not read CODEOWNERS: ${owned.failure}` });
+        if (owned.success !== null) return yield* move(t, kept, { _tag: "OwnersAsked", ...owned.success });
+      }
       const proof = readyToMerge({ pr: lane.pr, sha: lane.sha, criteria: lane.brief.criteria, judged: lane.judged, head: pr.head, ci: ci._tag });
       if ("not" in proof)
         return yield* move(t, kept, { _tag: "Stuck", reason: `not merging PR #${lane.pr}: ${proof.not.join("; ")}. Resume with --recheck to check and review it again.` });
@@ -516,7 +536,7 @@ const answer = (t: Target, kept: Kept) =>
           mover: "person",
           step: lane._tag,
           at,
-          ask: `Checks and review passed on #${lane.pr}. Merge it?`,
+          ask: `Checks and review passed on #${lane.pr}.${lane.owned ? ` It changes files CODEOWNERS gives to ${lane.owned.owners.join(", ")}: ${lane.owned.files.join(", ")}.` : ""} Merge it?`,
           say: ["approve"],
         } satisfies Next;
       case "Parked":

@@ -76,6 +76,10 @@ export const committed = (root: string, path: string): string | null => {
   return done.status === 0 ? done.stdout : null;
 };
 
+/** The files `sha` changes against the default branch as last fetched (`fetchBase`). */
+export const changedFiles = (root: string, sha: string): ReadonlyArray<string> =>
+  must(root, "diff", "--name-only", `refs/cirak/base...${sha}`).split("\n").filter(Boolean);
+
 /** Whether `path` is on the default branch as last fetched (`fetchBase`). Does not fetch: cheap enough to ask per path. */
 export const onBase = (root: string, path: string): boolean => git(root, "cat-file", "-e", `refs/cirak/base:${path}`).status === 0;
 
