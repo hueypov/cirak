@@ -64,21 +64,16 @@ ${COMMON}
 
 ${r(['{"_tag":"Built","pr":<the PR number>}'])}`;
 
-    case "Fix": {
-      const problem =
-        lane.problem.from === "checks"
-          ? `The checks failed:\n\`\`\`\n${lane.problem.output}\n\`\`\``
-          : `The review asked for these fixes:\n${list(lane.problem.findings)}`;
+    case "Fix":
       return `${head}
-Step: FIX, round ${lane.round} of ${config.rounds}. Your copy is at PR #${lane.pr}'s head. Switch to its branch (\`git switch -C \"$(gh pr view ${lane.pr} --repo ${repoText(repo)} --json headRefName -q .headRefName)\"\`), fix the problem below at its root, make the checks pass, commit, and push to that branch (\`git push origin HEAD\`).
-${problem}
+Step: FIX, round ${lane.round} of ${config.rounds}. Your copy is at PR #${lane.pr}'s head, detached. Fix the problem below at its root, make the checks pass, commit, and push to the PR's branch: \`git push origin HEAD:refs/heads/$(gh pr view ${lane.pr} --repo ${repoText(repo)} --json headRefName -q .headRefName)\`.
+${problemOf(lane)}
 Done when:
 ${list(lane.brief.doneWhen)}
 
 ${COMMON}
 
 ${r(['{"_tag":"Fixed"}'])}`;
-    }
 
     case "Review":
       return `${head}
@@ -93,4 +88,33 @@ ${COMMON}
 
 ${r([`{"_tag":"ReviewPassed","sha":"${lane.sha}"}`, `{"_tag":"ReviewFailed","sha":"${lane.sha}","findings":["<finding>", "..."]}`])}`;
   }
+};
+
+type FixLane = Extract<Lane, { _tag: "Fix" }>;
+
+const problemOf = (lane: FixLane) =>
+  lane.problem.from === "checks"
+    ? `The checks failed:\n\`\`\`\n${lane.problem.output}\n\`\`\``
+    : `The review asked for these fixes:\n${list(lane.problem.findings)}`;
+
+/**
+ * A fix sent into the builder's own chat: it already knows the code and its folder, which is on the PR's branch. Only
+ * when fix and build run on the same model, since a chat keeps one model and its cache is that model's.
+ */
+export const followUpOf = (
+  lane: AgentLane,
+  repo: Repo,
+  issue: number,
+  config: Config,
+): { readonly followUp?: { readonly chatOf: "Build"; readonly message: string } } => {
+  if (lane._tag !== "Fix" || config.agents.fix.model !== config.agents.build.model) return {};
+  return {
+    followUp: {
+      chatOf: "Build",
+      message: `Step: FIX, round ${lane.round} of ${config.rounds}, on the PR you opened, #${lane.pr}. Go back to the folder you built in (\`cd\` into it; it is still on the PR's branch) and bring it to the PR's head with \`git pull --ff-only\`. Fix the problem below at its root, make the checks pass, commit, and \`git push origin HEAD\`.
+${problemOf(lane)}
+
+The same rules as before. ${record(repo, issue, "Fix", ['{"_tag":"Fixed"}', STUCK])}`,
+    },
+  };
 };

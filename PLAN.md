@@ -110,7 +110,7 @@ Each step has a main model and a backup. If the main one fails (limit hit, provi
 | triage | Haiku | Opus |
 | plan | Opus | Opus |
 | build / fix | Codex (GPT‑6) | Opus |
-| review | Opus | Opus |
+| review | Opus (Codex later, once there is a Codex plan) | Opus |
 
 Change any step at any time:
 
@@ -119,6 +119,10 @@ Change any step at any time:
 - **one issue:** say it in chat ("build this one with Sonnet"); `cirak` saves it on that issue only.
 
 A change applies from the next step on; a step already running finishes on its model.
+
+**Fix runs in the builder's chat** when fix and build use the same model: the operator sends the fix there with
+`t3_thread_send` instead of starting a new child. It skips a child's startup (~30–45K tokens) and the builder already
+knows the code. Reviews always start fresh, so the reviewer never saw the build.
 
 ```toml
 [agents.build]
