@@ -5,6 +5,8 @@
 import { Effect } from "effect";
 import { type AgentLane, briefOf, followUpOf } from "./briefs.ts";
 import { checkPr } from "./check.ts";
+import { criteriaOf, listOf } from "./criteria.ts";
+import { readyToMerge } from "./ready.ts";
 import { Lean, type LeanAsk, type LeanError, READ_TOOLS } from "./lean.ts";
 import { childSpends } from "./logs.ts";
 import { aheadOfBase, catchUp, contains, fetchLane, hasFetchedMain, headOf, onBase, prHasMain, pushHead, sweep, uncommitted, workspace } from "./local.ts";
@@ -43,7 +45,7 @@ const commentOf = (event: Event, lane: Lane): string => {
   const line = (() => {
     switch (event._tag) {
       case "Triaged":
-        return `Triaged. Done when:\n${event.doneWhen.map((d) => `- ${d}`).join("\n")}`;
+        return `Triaged. Done when:\n${listOf(criteriaOf(event.doneWhen))}`;
       case "NotActionable":
         return `Not building this: ${event.reason}`;
       case "Planned":
@@ -175,7 +177,7 @@ const review = (t: Target, lane: Extract<Lane, { _tag: "Review" }>, issue: { tit
         issue: { number: t.issue, title: issue.title, body: issue.body },
         pr: lane.pr,
         head: lane.sha,
-        doneWhen: lane.brief.doneWhen,
+        criteria: lane.brief.criteria,
         plan: lane.brief.plan,
         deviations: lane.brief.deviations,
         checks: t.config.checks.map((c) => c.name),
@@ -185,9 +187,13 @@ const review = (t: Target, lane: Extract<Lane, { _tag: "Review" }>, issue: { tit
     if (stop !== null) return { _tag: "Stuck", reason: stop } satisfies Event;
     const cwd = yield* tryOr(() => workspace(t.root, t.repo, t.issue, "Review", { _tag: "Pr", pr: lane.pr }));
     return yield* runLean(t, "Review", "review", { cwd, tools: READ_TOOLS, prompt: reviewPrompt(pack), form: reviewForm }, (form) =>
-      eventOfReview(form, lane.sha),
+      eventOfReview(form, lane.sha, lane.brief.criteria, pack.rubric),
+      REVIEW_ASKS,
     );
   }).pipe(Effect.catch((why: string) => Effect.succeed({ _tag: "Stuck", reason: `could not review: ${why}` } satisfies Event)));
+
+/** Times a refused review sheet is asked again: its checks are strict too. */
+const REVIEW_ASKS = 2;
 
 /** Times a refused plan is asked again: its checks are strict, and each ask is a cached turn. */
 const PLAN_ASKS = 2;
@@ -207,8 +213,8 @@ const intake = (t: Target, lane: Extract<Lane, { _tag: "Triage" | "Plan" }>, iss
           t,
           "Plan",
           "plan",
-          { cwd, tools: READ_TOOLS, prompt: planPrompt(pack, lane.doneWhen, lane.note), form: planForm },
-          (form) => eventOfPlan(form, lane.doneWhen, (path) => onBase(t.root, path)),
+          { cwd, tools: READ_TOOLS, prompt: planPrompt(pack, lane.criteria, lane.note), form: planForm },
+          (form) => eventOfPlan(form, lane.criteria, lane.note !== null, (path) => onBase(t.root, path)),
           PLAN_ASKS,
         );
   }).pipe(Effect.catch((why: string) => Effect.succeed({ _tag: "Stuck", reason: `could not ${lane._tag.toLowerCase()}: ${why}` } satisfies Event)));
@@ -278,7 +284,10 @@ const runCode = (t: Target, kept: Kept) =>
       const pr = yield* forge.pr(t.repo, lane.pr);
       if (pr.state === "closed") return yield* move(t, kept, { _tag: "Stuck", reason: `PR #${lane.pr} was closed` });
       if (pr.head !== lane.sha) return yield* move(t, kept, { _tag: "HeadMoved", sha: pr.head });
-      return yield* forge.merge(t.repo, lane.pr, lane.sha, t.config.ship.method).pipe(
+      const proof = readyToMerge({ pr: lane.pr, sha: lane.sha, criteria: lane.brief.criteria, judged: lane.judged, head: pr.head });
+      if ("not" in proof)
+        return yield* move(t, kept, { _tag: "Stuck", reason: `not merging PR #${lane.pr}: ${proof.not.join("; ")}. Resume with --recheck to check and review it again.` });
+      return yield* forge.merge(t.repo, proof.ready, t.config.ship.method).pipe(
         Effect.flatMap((sha) => move(t, kept, { _tag: "Merged", sha })),
         // The PR's closing line is the builder's to write, and a builder can get it wrong: close the issue here too.
         Effect.tap(() =>

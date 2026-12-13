@@ -104,3 +104,15 @@ Lean triage and plan with the new forms, run by a script, nothing kept.
 - Catch-up is tested with real git (clean merge pushed forward, conflicts push nothing). A real catch-up waits for
   two lanes at once.
 
+## Review sheet trial: PR #13's buggy head again (2026-12-13)
+
+The new sheet (a row per done-when id, findings under rubric ids, code gives the verdict), Opus, high effort, on
+`f963fcb` (the "E160B" → "E1608" bug):
+
+| Prompt | Cost | Caught the bug |
+|---|---|---|
+| sheet, without "the rows are not the whole job" | $0.50 | **no**: every row passed, no findings |
+| sheet, with it ("hunt for what no row names, try inputs the tests do not use") | $0.41 | yes: c3 failed, plus a `bug` finding at LabelText.swift:48 |
+
+Rows alone make a checklist reviewer. The bug-hunt sentence must stay.
+

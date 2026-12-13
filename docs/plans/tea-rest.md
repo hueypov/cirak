@@ -5,7 +5,7 @@ Ideas that are not from tea, and need research first, are in [docs/ideas.md](../
 
 Model choices do not change: build stays on Opus.
 
-## Part A: the review knows each done-when line
+## Part A: the review knows each done-when line ✅
 
 ### 18. Done-when lines keep ids and versions
 
@@ -155,7 +155,6 @@ tests, then one real lane before the next part.
 ## Unresolved questions
 
 - Guard (4): which hook works in a T3 child? Research first.
-- Stall cap 10 rounds ok?
-- Advise threshold: noise > fix and ≥ 2 noise ok?
-- Focused reviewers from 400 added lines ok?
-- Tests first on every lane, or only when the plan names tests? (plan says: unless `noTestsWhy`)
+
+Settled by the owner: stall cap 10 rounds; advise when noise > fix and ≥ 2 noise; focused reviewers from 400 added
+lines; tests first unless the plan says `noTestsWhy`.

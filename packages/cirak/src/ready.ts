@@ -1,0 +1,33 @@
+/**
+ * "Ready to merge" as a value that can only exist with its proof. Ship merges only a `ReadyToMerge`, and the only way
+ * to make one is `readyToMerge`, which checks the proof: the PR is still at the commit checks and review passed, and
+ * the review passed every done-when line at its current version. A summary word ("passed") is never trusted.
+ */
+import type { Criteria, Judged } from "./criteria.ts";
+
+declare const proven: unique symbol;
+
+export type ReadyToMerge = { readonly pr: number; readonly sha: string; readonly [proven]: true };
+
+/** What the proof is read from: the lane at Ship, and the PR's head now. */
+export type Proof = {
+  readonly pr: number;
+  /** The commit the checks and the review passed. */
+  readonly sha: string;
+  readonly criteria: Criteria;
+  readonly judged: ReadonlyArray<Judged>;
+  /** The PR's head on GitHub now. */
+  readonly head: string;
+};
+
+/** A `ReadyToMerge`, or every reason there is none. Pure. */
+export const readyToMerge = (proof: Proof): { readonly ready: ReadyToMerge } | { readonly not: ReadonlyArray<string> } => {
+  const not: Array<string> = [];
+  if (proof.head !== proof.sha) not.push(`the PR is at ${proof.head.slice(0, 7)}, not the reviewed ${proof.sha.slice(0, 7)}`);
+  for (const c of proof.criteria) {
+    const passed = proof.judged.find((j) => j.id === c.id);
+    if (!passed) not.push(`no passing review row for ${c.id}`);
+    else if (passed.version !== c.version) not.push(`${c.id} passed at v${passed.version}, but it is v${c.version} now`);
+  }
+  return not.length ? { not } : { ready: { pr: proof.pr, sha: proof.sha } as ReadyToMerge };
+};

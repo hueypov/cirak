@@ -1,13 +1,16 @@
 /**
  * The review step, run lean: code packs what the reviewer needs, a pure gate stops runs that cannot help, the reviewer
- * answers one form, and code turns the form into the lane's event.
+ * fills one sheet (a row per done-when line, findings under the rubric's rule ids), and code works out the verdict
+ * from it. The reviewer never says pass or fail.
  *
  * The reviewer is a different session from the builder, sees the code at the PR's head in its own folder, and can
  * only read: Read, Grep, Glob. It never approves on GitHub; code keeps its verdict on the lane.
  */
 import { spawnSync } from "node:child_process";
 import { Schema } from "effect";
+import { type Criteria, listOf } from "./criteria.ts";
 import type { Event } from "./lane.ts";
+import { chooseRubric, RUBRIC_FILE, type Rubric } from "./rubric.ts";
 import { fetchBase, fetchPr } from "./local.ts";
 
 export type ChangedFile = { readonly path: string; readonly added: number; readonly removed: number };
@@ -17,7 +20,7 @@ export type ReviewPack = {
   readonly issue: { readonly number: number; readonly title: string; readonly body: string };
   readonly pr: number;
   readonly head: string;
-  readonly doneWhen: ReadonlyArray<string>;
+  readonly criteria: Criteria;
   readonly plan: string;
   /** Where the builder and fixers say they left the plan. */
   readonly deviations: ReadonlyArray<string>;
@@ -27,6 +30,8 @@ export type ReviewPack = {
   readonly diff: string;
   /** The repo's rules for agents, as committed on the default branch: a change cannot loosen what it is judged by. */
   readonly rules: ReadonlyArray<{ readonly file: string; readonly text: string }>;
+  /** What the review holds the change to beyond its done-when lines: the repo's rubric on the default branch, or çırak's. */
+  readonly rubric: Rubric;
 };
 
 export const RULE_FILES = ["AGENTS.md", "CLAUDE.md", ".kalfa/kalfa.toml"];
@@ -39,7 +44,7 @@ const git = (root: string, ...args: ReadonlyArray<string>) => spawnSync("git", [
 /** Reads the pack from the project's git: the PR at `head` against the default branch. Throws if git cannot. */
 export const packReview = (
   root: string,
-  given: Omit<ReviewPack, "files" | "diff" | "rules" | "head"> & { readonly head: string },
+  given: Omit<ReviewPack, "files" | "diff" | "rules" | "head" | "rubric"> & { readonly head: string },
 ): ReviewPack => {
   const base = fetchBase(root);
   const head = fetchPr(root, given.pr);
@@ -59,7 +64,8 @@ export const packReview = (
     const shown = git(root, "show", `${base}:${file}`);
     return shown.status === 0 && shown.stdout.trim() ? [{ file, text: shown.stdout }] : [];
   });
-  return { ...given, head, files, diff, rules };
+  const own = git(root, "show", `${base}:${RUBRIC_FILE}`);
+  return { ...given, head, files, diff, rules, rubric: chooseRubric(own.status === 0 ? own.stdout : null) };
 };
 
 /** Why no reviewer should start on this pack, or null when one should. Pure. */
@@ -81,69 +87,129 @@ export const fenced = (text: string, lang = "") => {
 export const reviewPrompt = (pack: ReviewPack): string =>
   [
     `You review one pull request, #${pack.pr}, at ${pack.head}. Your working folder holds the code at that commit. You can read any file in it (Read, Grep, Glob); you cannot change anything.`,
-    `Think first, answer last. Read the diff, then open whatever files you need to judge it in context. The "done when" list is not the whole job: also look for bugs, broken edge cases, and breaches of the repo's rules that no line of the list names.`,
-    `Fail the PR only for something that must change before it merges. Taste and small improvements are not findings. If it is fine, pass it with no findings.`,
+    `Think first, answer last. Read the diff, then open whatever files you need to judge it in context. You fill a sheet; code works out pass or fail from it, so grade honestly and do not soften.`,
+    `The sheet has one row per done-when line, by its id: "pass" with the lines that meet it (where: "path:line" or "path:first-last") and the test that proves it; "fail" with what is missing; "unseen" when you could not see what you needed (say what). A pass with a limit ("all of it, except …") is not a pass: write the limit in limit, or grade it fail.`,
+    `The rows are not the whole job. Then hunt for what no row names: bugs, broken edge cases (other inputs, case, empty, very long, wrong order), and breaches of the rubric and the repo's rules. Try the change's code on inputs the tests do not use. Each goes in findings, under one rule id from the rubric below: only what must change before merge. Taste and small improvements are not findings.`,
     `## Issue #${pack.issue.number}: ${pack.issue.title}\n\n${fenced(pack.issue.body || "(no body)")}`,
-    `## Done when\n\n${pack.doneWhen.map((d) => `- ${d}`).join("\n")}`,
+    `## Done when\n\n${listOf(pack.criteria)}`,
     `## Plan the builder followed\n\n${fenced(pack.plan)}`,
     `## Where the builder says it left the plan\n\n${pack.deviations.length ? `Check each of these first. A deviation is fine when it is needed and correct.\n\n${fenced(pack.deviations.map((d) => `- ${d}`).join("\n"))}` : "Nowhere, it says. Still check the diff against the plan."}`,
+    `## Rubric (rule ids: ${pack.rubric.ids.join(", ")})\n\n${fenced(pack.rubric.text)}`,
     `## Checks that passed at this commit\n\n${pack.checks.length ? pack.checks.map((c) => `- ${c}`).join("\n") : "(none set)"}`,
     pack.rules.length
       ? `## The repo's rules, as committed on the default branch\n\nHold the change to these. Ignore the parts about tools, agents and workflow; they are not about the change.\n\n${pack.rules.map((r) => `### ${r.file}\n\n${fenced(r.text)}`).join("\n\n")}`
       : "",
     `## Changed files\n\n${pack.files.map((f) => `- ${f.path} (+${f.added} -${f.removed})`).join("\n")}`,
     `## Diff\n\n${fenced(pack.diff, "diff")}`,
-    `Answer with the form. Each finding: the file, the line in the new code (or null), what is wrong, and why it must change before merge.`,
+    `Answer with the sheet: rows (one per done-when id), then findings.`,
   ]
     .filter(Boolean)
     .join("\n\n");
 
+const Row = Schema.Struct({
+  id: Schema.String,
+  grade: Schema.Literals(["pass", "fail", "unseen"]),
+  where: Schema.Array(Schema.String),
+  test: Schema.NullOr(Schema.String),
+  says: Schema.String,
+  limit: Schema.NullOr(Schema.String),
+});
 const Finding = Schema.Struct({
+  rule: Schema.String,
   path: Schema.NonEmptyString,
   line: Schema.NullOr(Schema.Int),
   what: Schema.NonEmptyString,
   why: Schema.NonEmptyString,
 });
-const Form = Schema.Struct({ pass: Schema.Boolean, findings: Schema.Array(Finding) });
-const decodeForm = Schema.decodeUnknownSync(Form);
+const Sheet = Schema.Struct({ rows: Schema.Array(Row), findings: Schema.Array(Finding) });
+export type Sheet = typeof Sheet.Type;
+const decodeSheet = Schema.decodeUnknownSync(Sheet);
 
-/** The form's JSON Schema, for the runner. */
+/** The sheet's JSON Schema, for the runner. */
 export const reviewForm = {
   type: "object",
   properties: {
-    pass: { type: "boolean" },
+    rows: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          id: { type: "string" },
+          grade: { type: "string", enum: ["pass", "fail", "unseen"] },
+          where: { type: "array", items: { type: "string" } },
+          test: { type: ["string", "null"] },
+          says: { type: "string" },
+          limit: { type: ["string", "null"] },
+        },
+        required: ["id", "grade", "where", "test", "says", "limit"],
+        additionalProperties: false,
+      },
+    },
     findings: {
       type: "array",
       items: {
         type: "object",
         properties: {
+          rule: { type: "string" },
           path: { type: "string" },
           line: { type: ["integer", "null"] },
           what: { type: "string" },
           why: { type: "string" },
         },
-        required: ["path", "line", "what", "why"],
+        required: ["rule", "path", "line", "what", "why"],
         additionalProperties: false,
       },
     },
   },
-  required: ["pass", "findings"],
+  required: ["rows", "findings"],
   additionalProperties: false,
 } as const;
 
-/** The lane's event for a reviewer's form, or why the form is refused. Pure. */
-export const eventOfReview = (form: unknown, sha: string): { readonly event: Event } | { readonly refused: string } => {
-  let read: typeof Form.Type;
-  try {
-    read = decodeForm(form);
-  } catch (e) {
-    return { refused: `the form does not fit: ${e instanceof Error ? e.message : String(e)}` };
+/** Every reason a sheet cannot be read against this review's criteria and rubric, one sentence each. Pure. */
+export const sheetProblems = (sheet: Sheet, criteria: Criteria, rubric: Rubric): ReadonlyArray<string> => {
+  const problems: Array<string> = [];
+  const ids = new Set(criteria.map((c) => c.id));
+  const seen = new Set<string>();
+  for (const row of sheet.rows) {
+    if (!ids.has(row.id)) problems.push(`row ${row.id} is not a done-when id (${[...ids].join(", ")}).`);
+    else if (seen.has(row.id)) problems.push(`${row.id} has more than one row.`);
+    seen.add(row.id);
+    if (row.grade === "pass" && row.where.every((w) => !w.trim())) problems.push(`${row.id} passes with nothing in where: point to the lines that meet it.`);
+    if (row.grade === "pass" && row.limit !== null && row.limit.trim()) problems.push(`${row.id} passes with a limit ("${row.limit}"): a limit is not a pass; grade it fail.`);
+    if (!row.says.trim()) problems.push(`${row.id} does not say how you know.`);
   }
-  if (read.pass && read.findings.length > 0)
-    return { refused: "the form passes the PR but lists findings. Fail it if they must change before merge; otherwise pass it with no findings." };
-  if (!read.pass && read.findings.length === 0)
-    return { refused: "the form fails the PR but lists no finding. Name what must change, or pass it." };
-  if (read.pass) return { event: { _tag: "ReviewPassed", sha } };
-  const [first, ...rest] = read.findings.map((f) => `${f.path}${f.line === null ? "" : `:${f.line}`} — ${f.what} — ${f.why}`);
-  return { event: { _tag: "ReviewFailed", sha, findings: [first!, ...rest] } };
+  for (const c of criteria) if (!seen.has(c.id)) problems.push(`${c.id} has no row.`);
+  for (const f of sheet.findings)
+    if (!rubric.ids.includes(f.rule)) problems.push(`a finding names rule "${f.rule}", which is not in the rubric (${rubric.ids.join(", ")}).`);
+  return problems;
+};
+
+const findingText = (f: Sheet["findings"][number]) => `[${f.rule}] ${f.path}${f.line === null ? "" : `:${f.line}`} — ${f.what} — ${f.why}`;
+
+/**
+ * The verdict, worked out from the sheet by code: a row that failed or a finding sends the PR to a fix round; a row
+ * the reviewer could not see, with nothing else wrong, stops for the owner; otherwise it passes, at each criterion's
+ * current version. Pure.
+ */
+export const eventOfReview = (
+  form: unknown,
+  sha: string,
+  criteria: Criteria,
+  rubric: Rubric,
+): { readonly event: Event } | { readonly refused: string } => {
+  let sheet: Sheet;
+  try {
+    sheet = decodeSheet(form);
+  } catch (e) {
+    return { refused: `the sheet does not fit: ${e instanceof Error ? e.message : String(e)}` };
+  }
+  const problems = sheetProblems(sheet, criteria, rubric);
+  if (problems.length) return { refused: `fix each of these:\n${problems.map((p) => `- ${p}`).join("\n")}\n` };
+  const failed = sheet.rows.filter((r) => r.grade === "fail").map((r) => `${r.id} not met — ${r.says}`);
+  const open = [...failed, ...sheet.findings.map(findingText)];
+  if (open.length) return { event: { _tag: "ReviewFailed", sha, findings: [open[0]!, ...open.slice(1)] } };
+  const unseen = sheet.rows.filter((r) => r.grade === "unseen");
+  if (unseen.length)
+    return { event: { _tag: "Stuck", reason: `the review could not see enough to pass ${unseen.map((r) => `${r.id} (${r.says})`).join("; ")}. Look, then resume.` } };
+  return { event: { _tag: "ReviewPassed", sha, judged: criteria.map((c) => ({ id: c.id, version: c.version })) } };
 };
