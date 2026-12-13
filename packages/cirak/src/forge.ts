@@ -3,6 +3,7 @@
  * and a test swaps in a fake.
  */
 import type { CheckRun } from "./ci.ts";
+import type { Review } from "./codeowners.ts";
 import { execFileSync } from "node:child_process";
 import { SettingGroup } from "@kalfa/config";
 import * as GitHub from "@kalfa/github";
@@ -59,6 +60,8 @@ export class Forge extends Context.Service<
     readonly pr: (repo: Repo, pr: number) => Effect.Effect<PrInfo, ForgeError>;
     /** The GitHub login çırak runs as: the owner's own. */
     readonly login: () => Effect.Effect<string, ForgeError>;
+    /** Every review on PR `pr`: who, what they said, and at which commit. */
+    readonly reviews: (repo: Repo, pr: number) => Effect.Effect<ReadonlyArray<Review>, ForgeError>;
     /** Every check run on commit `sha`: GitHub's CI there. */
     readonly checkRuns: (repo: Repo, sha: string) => Effect.Effect<ReadonlyArray<CheckRun>, ForgeError>;
     /** Merges a PR proven ready, only if its head is still the proven commit; answers the merge commit. */
@@ -78,6 +81,12 @@ const ListPulls = GitHub.route("GET /repos/{owner}/{repo}/pulls", {
   success: Schema.Array(Schema.Struct({ number: Schema.Int })),
 });
 const GetUser = GitHub.route("GET /user", { success: Schema.Struct({ login: Schema.String }) });
+const ListReviews = GitHub.route("GET /repos/{owner}/{repo}/pulls/{pull_number}/reviews", {
+  query: { per_page: Schema.Int },
+  success: Schema.Array(
+    Schema.Struct({ user: Schema.NullOr(Schema.Struct({ login: Schema.String })), state: Schema.String, commit_id: Schema.NullOr(Schema.String) }),
+  ),
+});
 const ListCheckRuns = GitHub.route("GET /repos/{owner}/{repo}/commits/{ref}/check-runs", {
   query: { per_page: Schema.Int },
   success: Schema.Struct({
@@ -175,6 +184,10 @@ const make = Effect.gen(function* () {
     openPr: (repo, pr) =>
       run(GitHub.call(CreatePull, { params: params(repo), payload: pr })).pipe(Effect.map((created) => created.number)),
     login: () => run(GitHub.call(GetUser, {})).pipe(Effect.map((u) => u.login)),
+    reviews: (repo, pr) =>
+      run(GitHub.call(ListReviews, { params: { ...params(repo), pull_number: pr }, query: { per_page: 100 } })).pipe(
+        Effect.map((got) => got.map((r) => ({ login: r.user?.login ?? null, state: r.state, commit: r.commit_id }))),
+      ),
     checkRuns: (repo, sha) =>
       run(GitHub.call(ListCheckRuns, { params: { ...params(repo), ref: sha }, query: { per_page: 100 } })).pipe(
         Effect.map((got) => got.check_runs.map((r) => ({ id: r.id, name: r.name, status: r.status, conclusion: r.conclusion, app: r.app?.slug ?? null }))),

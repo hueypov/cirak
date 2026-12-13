@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ownedOf, ownerRulesOf, ownersOf, patternOf } from "./codeowners.ts";
+import { approvalOf, ownerRulesOf, ownersOf, patternOf } from "./codeowners.ts";
 
 const matches = (pattern: string, path: string) => patternOf(pattern).test(path);
 
@@ -43,11 +43,27 @@ describe("owners", () => {
     expect(ownersOf(rules, "infra/x.sql")).toEqual(["@dba", "@huey"]);
   });
 
-  it("names only files owned by others than the one running çırak", () => {
-    expect(ownedOf(rules, ["src/a.ts", "infra/dev/x.tf"], "huey")).toBeNull();
-    expect(ownedOf(rules, ["src/a.ts", "infra/prod/main.tf", "db/m.sql"], "Huey")).toEqual({
-      files: ["infra/prod/main.tf", "db/m.sql"],
-      owners: ["@acme/ops", "@dba"],
+  const head = "h".repeat(40);
+  const approved = (login: string, commit = head) => ({ login, state: "APPROVED", commit });
+
+  it("needs nothing when no changed file has an owner", () => {
+    expect(approvalOf(rules, ["infra/dev/x.tf"], "huey", false, [], head)).toEqual({ _tag: "not_needed" });
+  });
+
+  it("asks my own yes for files only I own, as tea's self-approval", () => {
+    expect(approvalOf(rules, ["src/a.ts"], "Huey", false, [], head)).toMatchObject({ _tag: "missing", wants: [expect.stringContaining("your yes for src/a.ts")] });
+    expect(approvalOf(rules, ["src/a.ts"], "huey", true, [], head)).toEqual({ _tag: "given" });
+  });
+
+  it("needs an approving review at the head from another owner, and never counts mine or an older head's", () => {
+    expect(approvalOf(rules, ["db/m.sql"], "huey", true, [approved("huey"), approved("dba", "old")], head)).toMatchObject({
+      _tag: "missing",
+      wants: [`an approving GitHub review at hhhhhhh from @dba for db/m.sql`],
     });
+    expect(approvalOf(rules, ["db/m.sql"], "huey", true, [approved("DBA")], head)).toEqual({ _tag: "given" });
+  });
+
+  it("cannot tell for a file only a team owns", () => {
+    expect(approvalOf(rules, ["infra/prod/main.tf"], "huey", true, [approved("someone")], head)).toMatchObject({ _tag: "unknown" });
   });
 });

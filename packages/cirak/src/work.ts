@@ -10,7 +10,7 @@ import { mutate, rangesOf } from "./mutation.ts";
 import { overviewOf } from "./overview.ts";
 import { addedLines } from "./exam.ts";
 import { type Ci, ciOf, redText } from "./ci.ts";
-import { CODEOWNERS_FILES, ownedOf, ownerRulesOf } from "./codeowners.ts";
+import { approvalOf, CODEOWNERS_FILES, ownerRulesOf } from "./codeowners.ts";
 import { examReasons } from "./exam.ts";
 import { criteriaOf, listOf } from "./criteria.ts";
 import { readyToMerge } from "./ready.ts";
@@ -402,15 +402,20 @@ const watchCi = (t: Target, sha: string) =>
  * Why merging `sha` needs the owner's yes: changed files CODEOWNERS (on the default branch) gives to someone other than
  * çırak's own login, and changes to what judges the work. Empty when nothing does.
  */
-const mergeReasons = (t: Target, sha: string) =>
+/**
+ * Whose yes the merge waits on (tea's ship gate): the files that judge the work (exam.ts), and CODEOWNERS' approval at
+ * the head (codeowners.ts). `mine`: the owner already said yes in their chat. A repo with no CODEOWNERS needs none.
+ */
+const approvalAt = (t: Target, pr: number, sha: string, mine: boolean) =>
   Effect.gen(function* () {
     const text = yield* tryOr(() => CODEOWNERS_FILES.map((path) => committed(t.root, path)).find((found) => found !== null) ?? null);
     const files = yield* tryOr(() => changedFiles(t.root, sha));
-    const exam = examReasons(files, yield* tryOr(() => diffOf(t.root, sha)), t.config.exam);
-    if (text === null) return exam;
-    const me = yield* (yield* Forge).login().pipe(Effect.mapError((e) => e.why));
-    const owned = ownedOf(ownerRulesOf(text), files, me);
-    return owned === null ? exam : [`it changes files CODEOWNERS gives to ${owned.owners.join(", ")}: ${owned.files.join(", ")}`, ...exam];
+    const exam = mine ? [] : examReasons(files, yield* tryOr(() => diffOf(t.root, sha)), t.config.exam);
+    if (text === null) return { exam, approval: { _tag: "not_needed" } as const };
+    const forge = yield* Forge;
+    const me = yield* forge.login().pipe(Effect.mapError((e) => e.why));
+    const reviews = yield* forge.reviews(t.repo, pr).pipe(Effect.mapError((e) => e.why));
+    return { exam, approval: approvalOf(ownerRulesOf(text), files, me, mine, reviews, sha) };
   });
 
 /** What one code step left: the lane, or that it waits on GitHub and `next` must be run again. */
@@ -490,12 +495,16 @@ const runCode = (t: Target, kept: Kept): Effect.Effect<CodeRan, unknown, Store |
       if (ci._tag === "Red") return yield* move(t, kept, { _tag: "CiFailed", sha: lane.sha, output: redText(t.root, t.repo, ci.failed) });
       if (ci._tag === "Pending")
         return { waiting: `GitHub's CI is still running on #${lane.pr}${ci.names.length ? `: ${ci.names.join(", ")}` : ""}` };
-      if (!lane.approved) {
-        const asked = yield* mergeReasons(t, lane.sha).pipe(Effect.result);
-        if (asked._tag === "Failure") return yield* move(t, kept, { _tag: "Stuck", reason: `could not tell whether the merge needs the owner: ${asked.failure}` });
-        const [first, ...rest] = asked.success;
-        if (first !== undefined) return yield* move(t, kept, { _tag: "MergeAsked", reasons: [first, ...rest] });
-      }
+      const asked = yield* approvalAt(t, lane.pr, lane.sha, lane.approved).pipe(Effect.result);
+      if (asked._tag === "Failure") return yield* move(t, kept, { _tag: "Stuck", reason: `could not tell whose yes the merge needs: ${asked.failure}` });
+      const { exam, approval } = asked.success;
+      if (approval._tag === "unknown")
+        return yield* move(t, kept, { _tag: "Stuck", reason: `cannot tell whether CODEOWNERS' approval is given: it needs ${approval.wants.join("; ")}. Resume once it is.` });
+      const needs = approval._tag === "missing" ? approval.wants : [];
+      const [first, ...rest] = [...exam, ...needs.map((w) => `it needs ${w}`)];
+      if (first !== undefined && !lane.approved) return yield* move(t, kept, { _tag: "MergeAsked", reasons: [first, ...rest] });
+      if (needs.length)
+        return yield* move(t, kept, { _tag: "Stuck", reason: `you said yes, and the merge still needs ${needs.join("; ")}. Resume once it has it.` });
       const proof = readyToMerge({ pr: lane.pr, sha: lane.sha, criteria: lane.brief.criteria, judged: lane.judged, head: pr.head, ci: ci._tag, ...main });
       if ("not" in proof)
         return yield* move(t, kept, { _tag: "Stuck", reason: `not merging PR #${lane.pr}: ${proof.not.join("; ")}. Resume with --recheck to check and review it again.` });
