@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { criteriaOf } from "./criteria.ts";
+import { isRuleOf } from "./exam.ts";
 import { eventOfPlan, eventOfTriage, type IntakePack, planPrompt, triagePrompt } from "./intake.ts";
 
 const pack: IntakePack = {
@@ -84,10 +85,11 @@ describe("eventOfPlan", () => {
     ],
     noTestsWhy: null,
     api: null,
+    exam: [],
     doneWhen: asGiven,
     tasks: [{ title: "All of it", criteria: ["c1", "c2"], files: ["App/Models.swift", "Tests/ModelsTests.swift"] }],
   };
-  const plan = (form: object, ownerAsked = false) => eventOfPlan(form, criteria, ownerAsked, exists);
+  const plan = (form: object, ownerAsked = false) => eventOfPlan(form, criteria, ownerAsked, { exists, isRule: isRuleOf([]) });
   const problems = (form: object, ownerAsked = false) => {
     const answer = plan(form, ownerAsked);
     return "refused" in answer ? answer.refused : "";
@@ -124,6 +126,14 @@ describe("eventOfPlan", () => {
     });
     const text = "event" in plan(good) ? (plan(good) as { event: { plan: string } }).event.plan : "";
     expect(text).toContain("- p1 (new): when E160B is read, it parses as a code.");
+  });
+
+  it("lands rule changes first, and keeps rule files out of the build", () => {
+    const exam = [{ path: "./AGENTS.md", change: "say how tests are named", why: "the writer needs it" }];
+    expect(plan({ ...good, exam })).toMatchObject({ event: { exam: [{ path: "AGENTS.md", change: "say how tests are named" }] } });
+    expect(problems({ ...good, exam: [{ path: "App/Models.swift", change: "x", why: "y" }] })).toContain("App/Models.swift is not a rule file");
+    expect(problems({ ...good, exam: [...exam, ...exam] })).toContain("AGENTS.md is in exam twice");
+    expect(problems({ ...good, files: [...good.files, { path: "CLAUDE.md", new: true }] })).toContain("CLAUDE.md judges the work");
   });
 
   it("refuses an existing property with no code, and one that checks a file nowhere", () => {

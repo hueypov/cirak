@@ -8,7 +8,9 @@ description: Hand an issue to çırak and carry it to a merged PR — triage, pl
 You are the owner's chat. You file the issue, start the operator, and relay what only the owner can answer. You never
 build, review or merge yourself: `cirak` decides every step. Triage, plan, checks and review run inside `cirak next` as
 lean runs; build and fix run as T3 children on their own models. A big plan may split into up to 4 tasks, each
-built by a fresh child, one after another; the owner still approves the plan once. When the plan has properties and
+built by a fresh child, one after another; the owner still approves the plan once. Rule changes the plan lists
+(AGENTS.md, `.cirak.toml`, CI, CODEOWNERS, …) land first, in a PR of their own, and merge only after the owner's yes.
+When the plan has properties and
 the repo sets `[tests] run`, a lean test writer writes one test per property before any build, and code runs them on the
 default branch: a new property's test must fail there, an existing one's must pass. After the checks pass, code mutates
 the added lines (Stryker); every mutant that lives goes back to the test writer. The work stays on this machine
@@ -50,6 +52,9 @@ Its answer is one line of JSON from `cirak next` (or `cirak failed: …`). Act o
 - **person, step AwaitPlanOk** — show the plan (`ask`) to the owner, short, and ask: "Build this?" On their yes, run
   `cirak approve --issue <N>`; on changes, `cirak changes --issue <N> --note "<their words>"`. Then continue the
   operator.
+- **person, step AwaitExamOk** — the plan's rule changes are open as their own PR. Give the owner its link and the
+  changes (`ask`), and ask: "Merge these first?" On yes, `cirak approve --issue <N>`; on changes,
+  `cirak changes --issue <N> --note "<their words>"`. Then continue the operator.
 - **person, step AwaitTestsOk** — the tests written first surprised: a new property's test already passes, an
   existing one's fails, or the writer says no test can check one. Show `ask` as it is. On "build on them", run
   `cirak approve --issue <N>`; on what the writer should do instead, `cirak changes --issue <N> --note "<their words>"`.

@@ -3,6 +3,7 @@
  * change may not loosen what it is judged by on its own, so one that touches these, or switches a mutant off with a
  * `Stryker disable` comment, merges only after the owner's yes, with each place named.
  */
+import { Schema } from "effect";
 import { patternOf } from "./codeowners.ts";
 
 /** CODEOWNERS-style patterns; a repo adds its own with `[exam] paths`. */
@@ -47,3 +48,71 @@ export const examReasons = (files: ReadonlyArray<string>, diff: string, extra: R
     ...(disables.length ? [`it switches mutants off: ${disables.map((d) => `${d.path}:${d.line}`).join(", ")}`] : []),
   ];
 };
+
+/** Whether a path judges the work: çırak's list and the repo's `[exam] paths`. Pure. */
+export const isRuleOf = (extra: ReadonlyArray<string>) => {
+  const patterns = [...EXAM_PATHS, ...extra].map(patternOf);
+  return (path: string): boolean => patterns.some((p) => p.test(path));
+};
+
+/**
+ * One rule change the plan lists (tea: exam/machine.ts, `ExamChange`). Rule changes land first, in a PR of their own
+ * that the owner says yes to, before any test or code: a builder never changes what judges it.
+ */
+export const ExamChange = Schema.Struct({ path: Schema.NonEmptyString, change: Schema.NonEmptyString, why: Schema.NonEmptyString });
+export type ExamChange = typeof ExamChange.Type;
+
+const ExamWritten = Schema.Struct({ files: Schema.Array(Schema.Struct({ path: Schema.String, text: Schema.String })) });
+const decodeExam = Schema.decodeUnknownSync(ExamWritten);
+
+export const examForm = {
+  type: "object",
+  properties: {
+    files: {
+      type: "array",
+      items: { type: "object", properties: { path: { type: "string" }, text: { type: "string" } }, required: ["path", "text"], additionalProperties: false },
+    },
+  },
+  required: ["files"],
+  additionalProperties: false,
+} as const;
+
+/** The exam writer's files, or every problem: each listed file whole, and nothing else (tea: `examProblems`). Pure. */
+export const readExam = (
+  form: unknown,
+  changes: ReadonlyArray<ExamChange>,
+): { readonly value: ReadonlyArray<{ readonly path: string; readonly text: string }> } | { readonly refused: string } => {
+  let read: typeof ExamWritten.Type;
+  try {
+    read = decodeExam(form);
+  } catch (e) {
+    return { refused: `the form does not fit: ${e instanceof Error ? e.message : String(e)}` };
+  }
+  const asked = new Set(changes.map((c) => c.path));
+  const wrote = read.files.map((f) => f.path);
+  const problems = [
+    ...read.files.flatMap((f) => (asked.has(f.path) ? [] : [`\`${f.path}\` is not a change this plan lists.`])),
+    ...wrote.flatMap((p, i) => (wrote.indexOf(p) === i ? [] : [`\`${p}\` is written twice.`])),
+    ...changes.flatMap((c) => (wrote.includes(c.path) ? [] : [`\`${c.path}\` is listed, and you did not hand it back.`])),
+  ];
+  return problems.length ? { refused: `fix each of these:\n${problems.map((p) => `- ${p}`).join("\n")}` } : { value: read.files };
+};
+
+/** What the exam writer is sent: each change, and on a redo what it was sent back for. Pure. */
+export const examPrompt = (ask: {
+  readonly issue: string;
+  readonly changes: ReadonlyArray<ExamChange>;
+  readonly redo: { readonly note: string; readonly files: ReadonlyArray<{ readonly path: string; readonly text: string }> } | null;
+}): string =>
+  [
+    `# Rule changes for ${ask.issue}`,
+    "You write the rule changes the plan lists, and nothing else: they land in a pull request of their own, before any test or code, and the owner says yes to them. Your folder is the default branch; the files as they are now are there to read.",
+    "Hand back each listed file whole, as it should read after the change. A file that does not exist yet is new.",
+    `## The changes\n\n${ask.changes.map((c) => `- \`${c.path}\`: ${c.change} (why: ${c.why})`).join("\n")}`,
+    ask.redo
+      ? `## Sent back\n\nYour last version was sent back for this:\n\n${ask.redo.note}\n\nYour last version of each file, to write again on the default branch as it is now:\n\n${ask.redo.files.map((f) => `\`${f.path}\`\n\`\`\`\n${f.text}\n\`\`\``).join("\n\n")}`
+      : "",
+    "Answer with the form: files, each with its path and whole text.",
+  ]
+    .filter(Boolean)
+    .join("\n\n");

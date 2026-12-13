@@ -250,6 +250,36 @@ describe("lane", () => {
     expect(fold(toBuild, first)).toMatchObject({ _tag: "Build" });
   });
 
+  describe("rule changes first", () => {
+    const change = { path: ".cirak.toml", change: "add [tests] run", why: "tests first needs it" };
+    const withExam: ReadonlyArray<Event> = [{ _tag: "Triaged", doneWhen: ["x"] }, { _tag: "Planned", plan: "p", properties: [p1], exam: [change] }, { _tag: "PlanApproved" }];
+    const landed: Event = { _tag: "ExamLanded", pr: 9, sha: A, files: [".cirak.toml"] };
+
+    it("lands them in their own PR, waits on the owner, merges, then goes to tests", () => {
+      const first = { ...rules, testsFirst: true };
+      const writing = fold(withExam, first);
+      expect(writing).toMatchObject({ _tag: "Exam", changes: [change], tries: 0, redo: null });
+      expect(moverOf(writing)).toBe("code");
+      const waiting = apply(writing, landed, first);
+      expect(waiting).toMatchObject({ _tag: "AwaitExamOk", pr: 9, sha: A });
+      expect(moverOf(waiting)).toBe("person");
+      const merging = apply(waiting, { _tag: "ExamApproved" }, first);
+      expect(merging).toMatchObject({ _tag: "ExamMerge", pr: 9, sha: A });
+      expect(apply(merging, { _tag: "ExamCaughtUp", sha: B }, first)).toMatchObject({ _tag: "ExamMerge", sha: B });
+      expect(apply(merging, { _tag: "ExamMerged", sha: B }, first)).toMatchObject({ _tag: "Tests", brief: { properties: [p1] } });
+      expect(apply(merging, { _tag: "ExamMerged", sha: B }, rules)).toMatchObject({ _tag: "Build" });
+    });
+
+    it("sends them back to their writer on the owner's note or failed checks, then parks", () => {
+      const waiting = apply(fold(withExam, rules), landed, rules);
+      const again = apply(waiting, { _tag: "ExamRedo", note: "keep the old key too" }, rules);
+      expect(again).toMatchObject({ _tag: "Exam", tries: 1, redo: { note: "keep the old key too", pr: 9, sha: A } });
+      const merging = apply(apply(apply(again, landed, rules), { _tag: "ExamApproved" }, rules), { _tag: "ExamRedo", note: "checks red" }, rules);
+      expect(merging).toMatchObject({ _tag: "Exam", tries: 2 });
+      expect(apply(apply(merging, landed, rules), { _tag: "ExamRedo", note: "still" }, rules)).toMatchObject({ _tag: "Parked", from: { _tag: "Exam", tries: 3 } });
+    });
+  });
+
   describe("mutation", () => {
     const on = { ...rules, mutation: true };
     const m1 = { mutant: "a.ts:1:1:aaaaaa", mutator: "X", original: "a", replacement: "b" };

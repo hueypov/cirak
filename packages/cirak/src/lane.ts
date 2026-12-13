@@ -4,7 +4,7 @@
  * A lane is a fold of its events, oldest first, over `start`. `apply` is the only way a lane moves, and it refuses an
  * event the lane's current step does not take, so no state can be reached by a path the flow does not have.
  *
- *   Triage → Plan → AwaitPlanOk → (Tests (→ AwaitTestsOk) →) Build → Check (→ Mutate (→ AnswerMutants (→ AwaitMutantsOk)))
+ *   Triage → Plan → AwaitPlanOk → (Exam → AwaitExamOk → ExamMerge →) (Tests (→ AwaitTestsOk) →) Build → Check (→ Mutate (→ AnswerMutants (→ AwaitMutantsOk)))
  *     ⇄ Fix ⇄ Review → Publish → Ship (→ AwaitShipOk) → Done
  *
  * A review that says one of the owner's decisions is wrong waits on the owner first (AwaitDecision).
@@ -12,6 +12,9 @@
  * A plan split into tasks runs each task as tea's plan lane does (stages/lane/view.ts): build, check, and a review of
  * that task's done-when lines, fixed until it passes; then the next task. After the last, one review over every line
  * (`task: null`) before Publish. A plan built as one gets only that last review.
+ *
+ * Rule changes first (tea's exam step): rule files the plan lists are written by a lean writer that builds nothing, land
+ * in a PR of their own, and merge only after the owner's yes, before any test or code.
  *
  * Tests first (tea's test writer, testwriter.ts): when the plan has properties and the repo has a test command, a lean
  * writer writes one test each before any build, and code runs them on the default branch: a `new` property's must fail
@@ -31,6 +34,7 @@
  */
 import { Schema } from "effect";
 import { type Criteria, Criterion, CriterionId, criteriaOf, type Judged, withFound } from "./criteria.ts";
+import { ExamChange } from "./exam.ts";
 import { Lives, type Survived, Survived as SurvivedSchema } from "./mutant.ts";
 import { Checked, Found, Property } from "./testwriter.ts";
 
@@ -64,10 +68,22 @@ export const Event = Schema.Union([
     properties: Schema.optionalKey(Schema.NonEmptyArray(Property)),
     /** The public names a `new` property's test compiles against, as a TypeScript block. */
     api: Schema.optionalKey(Text),
+    /** Rule files the plan changes: they land first, in a PR of their own. */
+    exam: Schema.optionalKey(Schema.NonEmptyArray(ExamChange)),
     tasks: Schema.optionalKey(Schema.Array(Task)),
     criteria: Schema.optionalKey(Schema.NonEmptyArray(Criterion)),
   }),
   Schema.TaggedStruct("PlanApproved", {}),
+  /** The rule changes are written and their PR is open at `sha`. */
+  Schema.TaggedStruct("ExamLanded", { pr: Pr, sha: Sha, files: Schema.NonEmptyArray(Text) }),
+  /** The owner says yes to the rule changes. */
+  Schema.TaggedStruct("ExamApproved", {}),
+  /** The rule changes go back to their writer: the owner's note, or the checks or CI that failed on them. */
+  Schema.TaggedStruct("ExamRedo", { note: Text }),
+  /** Code took main into the rule changes' PR, cleanly, as `sha`: the files the owner said yes to are unchanged. */
+  Schema.TaggedStruct("ExamCaughtUp", { sha: Sha }),
+  /** The rule changes are on main. */
+  Schema.TaggedStruct("ExamMerged", { sha: Sha }),
   /**
    * The test writer's commit on the default branch, saved on the lane: its new files, and each test's result there.
    * `found`: the surprises, each a question for the owner; missing when every test did as its property says.
@@ -198,6 +214,9 @@ export type Brief = {
   readonly tests: { readonly sha: string; readonly files: ReadonlyArray<string> } | null;
 };
 
+/** Times the rule changes may go back to their writer before a person looks. */
+export const EXAM_TRIES = 3;
+
 /** Times a writer's tests may miss their mutants before a person looks. */
 export const MUTANT_TRIES = 2;
 
@@ -249,7 +268,14 @@ export type Lane =
       readonly tasks: ReadonlyArray<Task>;
       readonly properties: ReadonlyArray<Property>;
       readonly api: string | null;
+      readonly exam: ReadonlyArray<ExamChange>;
     }
+  /** The rule changes, written by a lean writer and landed in their own PR. `redo`: their PR, sent back with why. */
+  | ({ readonly _tag: "Exam"; readonly redo: { readonly note: string; readonly pr: number; readonly sha: string } | null } & Examining)
+  /** The rule changes' PR at `sha` waits on the owner's yes. */
+  | ({ readonly _tag: "AwaitExamOk"; readonly pr: number; readonly sha: string; readonly files: ReadonlyArray<string> } & Examining)
+  /** The owner said yes: code checks the rule changes' PR, waits on its CI, and merges it. */
+  | ({ readonly _tag: "ExamMerge"; readonly pr: number; readonly sha: string; readonly files: ReadonlyArray<string> } & Examining)
   /** `redo`: the owner sent the last tests back, with why. */
   | { readonly _tag: "Tests"; readonly brief: Brief; readonly redo: { readonly note: string; readonly sha: string; readonly files: ReadonlyArray<string> } | null }
   /** The tests at `sha` surprised: the owner takes them or sends them back. */
@@ -286,6 +312,19 @@ export type Lane =
   | { readonly _tag: "Done"; readonly pr: number; readonly sha: string }
   | { readonly _tag: "Closed"; readonly reason: string }
   | { readonly _tag: "Parked"; readonly reason: string; readonly from: Resumable };
+
+/** What a lane carries through the rule changes: the brief, the changes, and how many times they went back. */
+type Examining = { readonly brief: Brief; readonly changes: ReadonlyArray<ExamChange>; readonly tries: number };
+
+/** After the plan's yes, or once the rule changes are on main: the tests first, or the build. */
+const toWork = (brief: Brief, rules: Rules): Lane =>
+  rules.testsFirst && brief.properties.length > 0 ? { _tag: "Tests", brief, redo: null } : { _tag: "Build", brief, task: 0 };
+
+/** The rule changes back to their writer, until the tries run out. */
+const examAgain = (lane: Examining & { readonly pr: number; readonly sha: string }, note: string): Lane => {
+  const again: Resumable = { _tag: "Exam", brief: lane.brief, changes: lane.changes, tries: lane.tries + 1, redo: { note, pr: lane.pr, sha: lane.sha } };
+  return again.tries >= EXAM_TRIES ? { _tag: "Parked", reason: `the rule changes went back to their writer ${again.tries} times: ${note}`, from: again } : again;
+};
 
 /** What a lane carries from a passing review to the merge. */
 type Shipping = {
@@ -406,6 +445,7 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
             tasks: event.tasks ?? [],
             properties: event.properties ?? [],
             api: event.api ?? null,
+            exam: event.exam ?? [],
           }
         : refuse();
     case "AwaitPlanOk":
@@ -419,9 +459,22 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
           api: lane.api,
           tests: null,
         };
-        return rules.testsFirst && lane.properties.length > 0 ? { _tag: "Tests", brief, redo: null } : { _tag: "Build", brief, task: 0 };
+        return lane.exam.length > 0 ? { _tag: "Exam", brief, changes: lane.exam, tries: 0, redo: null } : toWork(brief, rules);
       }
       if (event._tag === "PlanChangesAsked") return { _tag: "Plan", criteria: lane.criteria, note: event.note };
+      return refuse();
+    case "Exam":
+      return event._tag === "ExamLanded"
+        ? { _tag: "AwaitExamOk", brief: lane.brief, changes: lane.changes, tries: lane.tries, pr: event.pr, sha: event.sha, files: event.files }
+        : refuse();
+    case "AwaitExamOk":
+      if (event._tag === "ExamApproved") return { ...lane, _tag: "ExamMerge" };
+      if (event._tag === "ExamRedo") return examAgain(lane, event.note);
+      return refuse();
+    case "ExamMerge":
+      if (event._tag === "ExamCaughtUp") return { ...lane, sha: event.sha };
+      if (event._tag === "ExamRedo") return examAgain(lane, event.note);
+      if (event._tag === "ExamMerged") return toWork(lane.brief, rules);
       return refuse();
     case "Tests": {
       if (event._tag !== "TestsWritten") return refuse();
@@ -558,6 +611,8 @@ export const moverOf = (lane: Lane): Mover => {
     case "Plan":
     case "Check":
     case "Review":
+    case "Exam":
+    case "ExamMerge":
     case "Tests":
     case "Mutate":
     case "AnswerMutants":
@@ -568,6 +623,7 @@ export const moverOf = (lane: Lane): Mover => {
     case "AwaitPlanOk":
     case "AwaitShipOk":
     case "AwaitDecision":
+    case "AwaitExamOk":
     case "AwaitTestsOk":
     case "AwaitMutantsOk":
     case "Parked":
@@ -591,6 +647,7 @@ export const personEvents = {
   AwaitPlanOk: ["PlanApproved", "PlanChangesAsked"],
   AwaitShipOk: ["ShipApproved"],
   AwaitDecision: ["DecisionKept", "DecisionChanged"],
+  AwaitExamOk: ["ExamApproved", "ExamRedo"],
   AwaitTestsOk: ["TestsOk", "TestsRedo"],
   AwaitMutantsOk: ["MutantsLive", "MutantsRedo"],
   Parked: ["Resumed"],

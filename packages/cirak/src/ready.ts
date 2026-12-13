@@ -42,3 +42,10 @@ export const readyToMerge = (proof: Proof): { readonly ready: ReadyToMerge } | {
   }
   return not.length ? { not } : { ready: { pr: proof.pr, sha: proof.sha } as ReadyToMerge };
 };
+
+/**
+ * The rule changes' PR, ready to merge (tea: `exam_merge`): its head is the one the owner said yes to, was tested on
+ * main as main is now, and GitHub's CI there is green or absent. The owner's yes is the lane's own step. Pure.
+ */
+export const readyRules = (proof: Omit<Proof, "criteria" | "judged">): { readonly ready: ReadyToMerge } | { readonly not: ReadonlyArray<string> } =>
+  readyToMerge({ ...proof, criteria: [], judged: [] });

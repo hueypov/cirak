@@ -46,16 +46,21 @@ Each follows tea's code, read first.
   vitest's JSON report: new must be red, existing green; a surprise asks the owner.
 - **CODEOWNERS** (11): GitHub's approval state at the head: given, missing (ask), unknown (stuck).
 - **Per-task review** (13): each task reviewed on its own lines, then one review over all.
+- **Rule changes first** (19): the plan lists rule changes (`exam`) and keeps rule files out of its own files; a
+  lean writer writes them whole; code opens their own PR; the owner says yes; code takes main in (a main that changed
+  one of them sends them back), runs the checks and CI, and merges, before any test or code. A red check or the owner's
+  note sends them back to their writer, three times at most.
 - **Lane lock** (16): a lease with expiry and a fence, renewed while code runs.
 - **Safe retries** (17): opening the PR and merging go through an intent row, a look, and a done row.
 
-Left: the exam step (19), the builder guard (4).
+Left: the builder guard (4). Tea's exam review (its reviewer reads the rule PR before the owner) is not built: the
+owner reads it.
 
 Choices that differ from tea, for the owner:
 
 - No CODEOWNERS file: no approval needed. Tea's default is unknown (stuck) unless its settings say none.
 - The code rubric keeps a `bug` check tea does not have.
-- A mutant the owner lets live is not marked in the code. Tea's way is a `Stryker disable` comment the owner
-  approves; that comes with the exam step.
+- A mutant the owner lets live is not marked in the code: the lane remembers it. Tea's way is a `Stryker disable`
+  comment the owner approves.
 - Mutation spans are the added lines only. Tea adds the lines of each existing property's code.
 - Tea also sends review findings that need a test to the test writer. Not built.

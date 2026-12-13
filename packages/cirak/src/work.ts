@@ -15,15 +15,16 @@ import { overviewOf } from "./overview.ts";
 import { addedLines } from "./exam.ts";
 import { type Ci, ciOf, redText } from "./ci.ts";
 import { approvalOf, CODEOWNERS_FILES, ownerRulesOf } from "./codeowners.ts";
-import { examReasons } from "./exam.ts";
+import { examForm, examPrompt, examReasons, isRuleOf, readExam } from "./exam.ts";
 import { criteriaOf, listOf } from "./criteria.ts";
-import { readyToMerge } from "./ready.ts";
+import { readyRules, readyToMerge } from "./ready.ts";
 import { Lean, type LeanAsk, type LeanError, READ_TOOLS } from "./lean.ts";
 import { childSpends } from "./logs.ts";
 import {
   aheadOfBase,
   catchUp,
   changedFiles,
+  changedBetween,
   changedSince,
   commitFiles,
   committed,
@@ -43,6 +44,7 @@ import {
   replays,
   testedOn,
   publishLane,
+  pushTo,
   saveLane,
   sweep,
   tipOf,
@@ -74,6 +76,7 @@ const labelOf = (lane: Lane): string => {
     case "AwaitPlanOk":
     case "AwaitShipOk":
     case "AwaitDecision":
+    case "AwaitExamOk":
     case "AwaitTestsOk":
     case "AwaitMutantsOk":
     case "Parked":
@@ -106,6 +109,16 @@ const commentOf = (event: Event, lane: Lane): string => {
         return `Plan ready. Say **ok** in your chat (or \`cirak approve\`) to build it.\n\n${event.plan}`;
       case "PlanApproved":
         return lane._tag === "Tests" ? "Plan approved. Writing a test for each property first." : "Plan approved. Building.";
+      case "ExamLanded":
+        return `Rule changes written and opened as #${event.pr}:\n${event.files.map((f) => `- ${f}`).join("\n")}\n\nThey merge first, before any test or code. Read #${event.pr}, then say **ok** in your chat, or ask for **changes**.`;
+      case "ExamApproved":
+        return "Rule changes approved. Checking and merging them.";
+      case "ExamRedo":
+        return `Rule changes sent back to their writer: ${event.note}`;
+      case "ExamCaughtUp":
+        return `Took main into the rule changes at ${short(event.sha)}; the files you said yes to are unchanged.`;
+      case "ExamMerged":
+        return `Rule changes merged as ${short(event.sha)}. ${lane._tag === "Tests" ? "Writing a test for each property first." : "Building."}`;
       case "TestsWritten":
         return `Tests written first, at ${short(event.sha)} on the default branch:\n${event.files.map((f) => `- ${f}`).join("\n") || "- (none)"}\n\nRun there:\n${event.checked.map((c) => `- ${c.property}: ${c.result}`).join("\n") || "- (no test)"}${
           event.found
@@ -333,7 +346,7 @@ const intake = (t: Target, lane: Extract<Lane, { _tag: "Triage" | "Plan" }>, iss
           "Plan",
           "plan",
           { cwd, tools: READ_TOOLS, prompt: planPrompt(pack, lane.criteria, lane.note), form: planForm },
-          (form) => eventOfPlan(form, lane.criteria, lane.note !== null, (path) => onBase(t.root, path)),
+          (form) => eventOfPlan(form, lane.criteria, lane.note !== null, { exists: (path) => onBase(t.root, path), isRule: isRuleOf(t.config.exam) }),
           PLAN_ASKS,
         );
   }).pipe(Effect.catch((why: string) => Effect.succeed({ _tag: "Stuck", reason: `could not ${lane._tag.toLowerCase()}: ${why}` } satisfies Event)));
@@ -486,6 +499,11 @@ const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, S
       return yield* move(t, kept, judged._tag === "ReviewPassed" && base !== null ? { ...judged, base } : judged);
     }
     if (lane._tag === "Publish") return yield* move(t, kept, yield* publish(t, kept, lane, guard));
+    if (lane._tag === "Exam") return yield* move(t, kept, yield* writeExam(t, lane, yield* forge.issue(t.repo, t.issue), guard));
+    if (lane._tag === "ExamMerge") {
+      const done = yield* mergeExam(t, lane, guard);
+      return done === null ? { waiting: `GitHub's CI is still running on the rule changes' PR #${lane.pr}` } : yield* move(t, kept, done);
+    }
     if (lane._tag === "Tests") {
       const issue = yield* forge.issue(t.repo, t.issue);
       return yield* move(t, kept, yield* writeTests(t, lane, issue));
@@ -558,6 +576,123 @@ const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, S
 
 /** Times a refused writer form is asked again: the box's wall is strict. */
 const WRITER_ASKS = 2;
+
+/** The branch the rule changes' PR is opened from. */
+const rulesBranchOf = (t: Target): string => `${t.config.prefix}cirak-${t.issue}-rules`;
+
+/** Each file of `files` as it reads at `sha`; one gone there is left out. */
+const filesOf = (t: Target, sha: string, files: ReadonlyArray<string>) =>
+  files.flatMap((path) => {
+    const text = textAt(t.root, sha, path);
+    return text === null ? [] : [{ path, text }];
+  });
+
+/**
+ * The exam step (tea: stages/exam): the rule changes the plan lists, written whole by a lean writer that builds
+ * nothing, committed on main's tip by code, and opened as a PR of their own. A redo is committed on the PR's head with
+ * main's tip as a second parent, so the branch only moves forward and always holds main.
+ */
+const writeExam = (t: Target, lane: Extract<Lane, { _tag: "Exam" }>, issue: { title: string }, guard: Effect.Effect<void, StoreError, Store>) =>
+  Effect.gen(function* () {
+    const forge = yield* Forge;
+    const tip = yield* tryOr(() => {
+      fetchBase(t.root);
+      return baseTip(t.root);
+    });
+    const redo = lane.redo;
+    const cwd = yield* tryOr(() => workspace(t.root, t.repo, t.issue, "Exam", { _tag: "Default" }));
+    const prompt = examPrompt({
+      issue: `#${t.issue} (${issue.title})`,
+      changes: lane.changes,
+      redo: redo === null ? null : { note: redo.note, files: filesOf(t, redo.sha, lane.changes.map((c) => c.path)) },
+    });
+    const ran = yield* leanRead(t, "Exam", "plan", { cwd, tools: READ_TOOLS, prompt, form: examForm }, (form) => readExam(form, lane.changes), WRITER_ASKS);
+    if ("stuck" in ran) return ran.stuck;
+    const files = ran.value;
+    const why = lane.changes.map((c) => `- ${c.path}: ${c.change} (why: ${c.why})`).join("\n");
+    const sha = yield* tryOr(() => commitFiles(t.root, tip, files, `Rule changes for #${t.issue}\n\n${why}`, redo === null ? [tip] : [redo.sha, tip]));
+    const branch = rulesBranchOf(t);
+    yield* guard.pipe(Effect.mapError((e) => e.why));
+    yield* tryOr(() => pushTo(t.root, branch, sha));
+    const into = yield* forge.defaultBranch(t.repo).pipe(Effect.mapError((e) => e.why));
+    const look = forge.prFor(t.repo, branch).pipe(Effect.mapError((e) => e.why));
+    const body = `Rule changes for #${t.issue}, landed first: they merge before any test or code for it, once the owner says yes.\n\n${why}\n\nFor #${t.issue}\n`;
+    const pr = yield* once(
+      t.repo,
+      t.issue,
+      {
+        key: `open:${branch}:${sha}`,
+        look,
+        send: look.pipe(
+          Effect.flatMap((found) =>
+            found !== null ? Effect.succeed(found) : forge.openPr(t.repo, { title: `Rule changes for #${t.issue}: ${issue.title}`, head: branch, base: into, body }).pipe(Effect.mapError((e) => e.why)),
+          ),
+        ),
+        encode: String,
+        decode: Number,
+      },
+      guard,
+    );
+    yield* untilHeadIs(t, pr, sha);
+    const [first, ...rest] = files.map((f) => f.path);
+    return { _tag: "ExamLanded", pr, sha, files: [first!, ...rest] } satisfies Event;
+  }).pipe(Effect.catch((why: string) => Effect.succeed({ _tag: "Stuck", reason: `could not land the rule changes: ${why}` } satisfies Event)));
+
+/**
+ * The rule changes' merge, after the owner's yes (tea: `exam_merge`). Main is taken in first: a main that changed one
+ * of the rule files sends them back to their writer; else a merge commit keeps the files the owner said yes to. Then
+ * the checks and GitHub's CI, and the merge, sent once. Null: GitHub's CI still runs.
+ */
+const mergeExam = (t: Target, lane: Extract<Lane, { _tag: "ExamMerge" }>, guard: Effect.Effect<void, StoreError, Store>) =>
+  Effect.gen(function* () {
+    const forge = yield* Forge;
+    const pr = yield* forge.pr(t.repo, lane.pr).pipe(Effect.mapError((e) => e.why));
+    if (pr.state === "merged" && pr.merged !== null) return { _tag: "ExamMerged", sha: pr.merged } satisfies Event;
+    if (pr.state === "closed") return { _tag: "Stuck", reason: `the rule changes' PR #${lane.pr} was closed` } satisfies Event;
+    if (pr.head !== lane.sha)
+      return { _tag: "Stuck", reason: `the rule changes' PR #${lane.pr} is at ${short(pr.head)}, not ${short(lane.sha)} that you said yes to. Someone changed it; resume once it is back.` } satisfies Event;
+    const main = yield* tryOr(() => {
+      fetchBase(t.root);
+      return { tip: baseTip(t.root), tested: testedOn(t.root, lane.sha) };
+    });
+    if (main.tested !== main.tip) {
+      const moved = yield* tryOr(() => changedBetween(t.root, main.tested, main.tip).filter((f) => lane.files.includes(f)));
+      if (moved.length) return { _tag: "ExamRedo", note: `main changed ${moved.join(", ")} since. Write each change again on main's version.` } satisfies Event;
+      const merged = yield* tryOr(() => commitFiles(t.root, main.tip, filesOf(t, lane.sha, lane.files), `Take main into the rule changes for #${t.issue}`, [lane.sha, main.tip]));
+      yield* guard.pipe(Effect.mapError((e) => e.why));
+      yield* tryOr(() => pushTo(t.root, rulesBranchOf(t), merged));
+      yield* untilHeadIs(t, lane.pr, merged);
+      return { _tag: "ExamCaughtUp", sha: merged } satisfies Event;
+    }
+    const checked = checkAt(t.root, lane.sha, t.config);
+    if (checked._tag === "Red") return { _tag: "ExamRedo", note: `the checks failed on the rule changes:\n${checked.output}` } satisfies Event;
+    if (checked._tag === "MainRed") return { _tag: "Stuck", reason: `main is already red: ${checked.name} fails on the default branch too.\n\n${checked.output}` } satisfies Event;
+    if (checked._tag === "Broken") return { _tag: "Stuck", reason: checked.why } satisfies Event;
+    const ci = yield* watchCi(t, lane.sha).pipe(Effect.mapError((e) => e.why));
+    if (ci._tag === "Red") return { _tag: "ExamRedo", note: `GitHub's CI failed on the rule changes:\n${redText(t.root, t.repo, ci.failed)}` } satisfies Event;
+    if (ci._tag === "Pending") return null;
+    const proof = readyRules({ pr: lane.pr, sha: lane.sha, head: pr.head, ci: ci._tag, ...main });
+    if ("not" in proof) return { _tag: "Stuck", reason: `not merging the rule changes' PR #${lane.pr}: ${proof.not.join("; ")}` } satisfies Event;
+    const ready = proof.ready;
+    const sha = yield* once(
+      t.repo,
+      t.issue,
+      {
+        key: `merge:${ready.pr}:${ready.sha}`,
+        look: forge.pr(t.repo, ready.pr).pipe(
+          Effect.map((now) => (now.state === "merged" && now.head === ready.sha ? now.merged : null)),
+          Effect.mapError((e) => e.why),
+        ),
+        send: forge.merge(t.repo, ready, t.config.ship.method).pipe(Effect.mapError((e) => e.why)),
+        encode: String,
+        decode: String,
+      },
+      guard,
+    );
+    yield* tryOr(() => fetchBase(t.root));
+    return { _tag: "ExamMerged", sha } satisfies Event;
+  }).pipe(Effect.catch((why: string) => Effect.succeed({ _tag: "Stuck", reason: `could not merge the rule changes: ${why}` } satisfies Event)));
+
 
 /** Where the test writer may write at `sha`: `[tests] includes`, and the files there it covers, which exist. */
 const boxAt = (t: Target, sha: string) => {
@@ -835,6 +970,14 @@ const answer = (t: Target, kept: Kept) =>
           ask: `The review says a decision you made is wrong:\n${lane.disputes.map((d) => `- ${d}`).join("\n")}\n\nKeep your decision, or change it?`,
           say: ["approve (keep it)", "changes --note <the new decision>"],
         } satisfies Next;
+      case "AwaitExamOk":
+        return {
+          mover: "person",
+          step: lane._tag,
+          at,
+          ask: `The plan's rule changes are open as #${lane.pr}. They merge first, before any test or code:\n${lane.changes.map((c) => `- ${c.path}: ${c.change} (why: ${c.why})`).join("\n")}\n\nMerge them?`,
+          say: ["approve", "changes --note <what to change>"],
+        } satisfies Next;
       case "AwaitTestsOk":
         return {
           mover: "person",
@@ -874,6 +1017,8 @@ const answer = (t: Target, kept: Kept) =>
       case "Plan":
       case "Check":
       case "Review":
+      case "Exam":
+      case "ExamMerge":
       case "Tests":
       case "Mutate":
       case "AnswerMutants":
@@ -1119,6 +1264,8 @@ const approveAt = (lane: Lane): Event => {
       return { _tag: "ShipApproved" };
     case "AwaitDecision":
       return { _tag: "DecisionKept" };
+    case "AwaitExamOk":
+      return { _tag: "ExamApproved" };
     case "AwaitTestsOk":
       return { _tag: "TestsOk" };
     case "AwaitMutantsOk":
@@ -1133,6 +1280,8 @@ const changesAt = (lane: Lane, note: string): Event => {
   switch (lane._tag) {
     case "AwaitDecision":
       return { _tag: "DecisionChanged", note };
+    case "AwaitExamOk":
+      return { _tag: "ExamRedo", note };
     case "AwaitTestsOk":
       return { _tag: "TestsRedo", note };
     case "AwaitMutantsOk":

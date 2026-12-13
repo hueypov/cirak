@@ -67,6 +67,11 @@ export const saveLane = (root: string, home: LaneHome, sha: string): void => {
   must(root, "update-ref", laneRef(home.issue), sha);
 };
 
+/** Puts `sha` on origin's `branch`. Never forced: a branch that moved elsewhere is refused. */
+export const pushTo = (root: string, branch: string, sha: string): void => {
+  must(root, "push", "--quiet", "origin", `${sha}:refs/heads/${branch}`);
+};
+
 /** Puts the lane on origin, at `sha`, from where its PR is opened. Never forced. */
 export const publishLane = (root: string, home: LaneHome, sha: string): void => saveLane(root, { ...home, published: true }, sha);
 
@@ -80,6 +85,10 @@ export const committed = (root: string, path: string): string | null => {
 /** The files `sha` changes against the default branch as last fetched (`fetchBase`). */
 export const changedFiles = (root: string, sha: string): ReadonlyArray<string> =>
   must(root, "diff", "--name-only", `refs/cirak/base...${sha}`).split("\n").filter(Boolean);
+
+/** Every file that differs between commits `from` and `to`. */
+export const changedBetween = (root: string, from: string, to: string): ReadonlyArray<string> =>
+  must(root, "diff", "--name-only", from, to).split("\n").filter(Boolean);
 
 /** Every file `at`'s HEAD changes since commit `from`. */
 export const changedAll = (at: string, from: string): ReadonlyArray<string> =>
@@ -106,10 +115,17 @@ export const textAt = (root: string, sha: string, path: string): string | null =
 };
 
 /**
- * Commits whole files on top of `parent`, in the project's git, with no checkout: a scratch index, then `commit-tree`.
- * Moves no ref and touches no folder. Answers the new commit.
+ * Commits whole files on top of `parent`'s tree, in the project's git, with no checkout: a scratch index, then
+ * `commit-tree`. `parents`: the new commit's parents, `[parent]` unless a merge names more. Moves no ref and touches no
+ * folder. Answers the new commit.
  */
-export const commitFiles = (root: string, parent: string, files: ReadonlyArray<{ readonly path: string; readonly text: string }>, message: string): string => {
+export const commitFiles = (
+  root: string,
+  parent: string,
+  files: ReadonlyArray<{ readonly path: string; readonly text: string }>,
+  message: string,
+  parents: ReadonlyArray<string> = [parent],
+): string => {
   const at = mkdtempSync(join(tmpdir(), "cirak-index-"));
   const env = { ...process.env, GIT_INDEX_FILE: join(at, "index") };
   const run = (args: ReadonlyArray<string>, input?: string): string => {
@@ -120,7 +136,7 @@ export const commitFiles = (root: string, parent: string, files: ReadonlyArray<{
   try {
     run(["read-tree", parent]);
     for (const f of files) run(["update-index", "--add", "--cacheinfo", `100644,${run(["hash-object", "-w", "--stdin"], f.text)},${f.path}`]);
-    return run(["commit-tree", run(["write-tree"]), "-p", parent, "-m", message]);
+    return run(["commit-tree", run(["write-tree"]), ...parents.flatMap((p) => ["-p", p]), "-m", message]);
   } finally {
     rmSync(at, { recursive: true, force: true });
   }

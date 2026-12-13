@@ -268,4 +268,15 @@ describe("commitFiles", () => {
     expect(sh(project, "rev-parse", "HEAD")).toBe(head);
     expect(uncommitted(project)).toEqual(["M who"]);
   });
+
+  it("makes a merge commit: the first commit's tree with the files on it, and both as parents", () => {
+    const { project } = world();
+    const base = fetchBase(project);
+    const pr2 = sh(project, "rev-parse", "origin/lane-2");
+    const ours = commitFiles(project, base, [{ path: "rules.md", text: "v1\n" }], "rules");
+    const merged = commitFiles(project, pr2, [{ path: "rules.md", text: "v1\n" }], "take main in", [ours, pr2]);
+    expect(sh(project, "rev-list", "--parents", "-n", "1", merged).split(" ").slice(1)).toEqual([ours, pr2]);
+    expect(textAt(project, merged, "who")).toBe("pr2");
+    expect(textAt(project, merged, "rules.md")).toBe("v1\n");
+  });
 });
