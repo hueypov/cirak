@@ -2,7 +2,8 @@
 // copy. Tea's builder check (`builderCheck`, stages/build/check.ts, over
 // fabrika's shared `refusal`), for çırak's children:
 //
-//   - reads (Read, Grep, Glob) and writes (Write, Edit, NotebookEdit) stay in
+//   - reads (Read, Grep, Glob) and writes (Write, Edit, NotebookEdit, and
+//     Codex's apply_patch) stay in
 //     the copy and the temp folders; a link is followed, so one the agent
 //     made in the copy cannot lead out of it;
 //   - no command talks to GitHub or the network by name: code pushes, opens
@@ -11,11 +12,11 @@
 //     mv, cp), makes another working copy, or asks to leave a sandbox.
 //
 // Which sessions are guarded: `cirak workspace` marks the session that asked
-// for a copy (`guard`), by the id Claude Code hands every command it runs
-// (CLAUDE_CODE_SESSION_ID), the same id a hook is given. From then on each
-// tool call of that session is checked (./guard-hook.ts); a session never
-// marked is never touched. It covers Claude children only: a Codex child
-// runs under Codex's own sandbox, which no Claude hook reaches.
+// for a copy (`guard`), by the id the agent hands every command it runs
+// (Claude Code's CLAUDE_CODE_SESSION_ID, Codex's CODEX_THREAD_ID), the same
+// id its hook is given. From then on each tool call of that session is
+// checked (./guard-hook.ts, set as a PreToolUse hook in both agents' own
+// settings); a session never marked is never touched.
 //
 // A guard, not a wall: Bash can still reach what a command names in ways no
 // pattern sees. Review reads what reached the lane. Node built-ins only: the
@@ -117,14 +118,22 @@ const writtenPaths = (words: readonly string[]): string[] => {
 
 // ---------------------------------------------------------------- the check
 
+/** The files a Codex patch adds, deletes, updates or moves to. */
+export const patchedPaths = (patch: string): string[] =>
+  [...patch.matchAll(/^\*\*\* (?:Add File|Delete File|Update File|Move to): (.+)$/gm)].map((m) => (m[1] as string).trim());
+
 const READS = new Set(["Read", "Grep", "Glob"]);
 const WRITES = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
 
 const text = (value: unknown) => (typeof value === "string" && value !== "" ? value : null);
 
-/** Why one tool call of an agent working in `copy` may not run, as a sentence it can act on, or `null`. Pure but for following links. */
+/**
+ * Why one tool call of an agent working in `copy` may not run, as a sentence it can act on, or `null`. A relative
+ * path is read from `cwd`, where the agent's tool reads it, which need not be the copy. Pure but for following links.
+ */
 export const refusal = (
   copy: string,
+  cwd: string,
   temp: readonly string[],
   tool: string,
   input: Readonly<Record<string, unknown>>,
@@ -140,16 +149,21 @@ export const refusal = (
     if (pattern !== null && (pattern.startsWith("~") || pattern.split(/[\\/]/).includes("..")))
       return `The pattern ${pattern} leaves your copy. Glob only inside ${copy}, without ".." or "~".`;
     const asked = [text(input.file_path), text(input.path), pattern !== null && isAbsolute(pattern) ? fixedPart(pattern) : null];
-    const out = outside(asked.flatMap((p) => (p === null ? [] : [resolve(copy, p)])));
+    const out = outside(asked.flatMap((p) => (p === null ? [] : [resolve(cwd, p)])));
     return out === undefined ? null : `${out} is outside your copy. Read only inside ${copy}.`;
   }
 
   if (WRITES.has(tool)) {
     const raw = text(input.file_path) ?? text(input.notebook_path);
     if (raw === null) return null;
-    return outside([resolve(copy, raw)]) === undefined
+    return outside([resolve(cwd, raw)]) === undefined
       ? null
       : `${raw} is outside your copy. Write only inside ${copy}, or a report file in the temp folder.`;
+  }
+
+  if (tool === "apply_patch") {
+    const out = outside(patchedPaths(text(input.command) ?? "").map((p) => resolve(cwd, p)));
+    return out === undefined ? null : `${out} is outside your copy. Patch only files inside ${copy}.`;
   }
 
   if (tool !== "Bash") return null;

@@ -290,9 +290,9 @@ const work = Command.make(
         try: () => workspace(t.root, t.repo, issue, step, place),
         catch: (e) => new UsageError({ why: e instanceof Error ? e.message : String(e) }),
       });
-      // A Claude child is guarded in its copy from here on (./guard.ts). Codex sets no such id.
-      const session = process.env.CLAUDE_CODE_SESSION_ID;
-      if (session !== undefined) guard(session, path);
+      // The child is guarded in its copy from here on (./guard.ts), by its agent's session id.
+      for (const session of [process.env.CLAUDE_CODE_SESSION_ID, process.env.CODEX_THREAD_ID])
+        if (session !== undefined) guard(session, path);
       yield* Console.log(path);
     }).pipe(Effect.provide(live)),
 );

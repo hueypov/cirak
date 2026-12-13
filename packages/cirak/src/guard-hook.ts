@@ -1,8 +1,9 @@
-// The builder guard (./guard.ts) as a Claude Code PreToolUse command hook,
-// set once in the user's own settings, so it runs before every tool call of
-// every Claude session on this machine:
+// The builder guard (./guard.ts) as a PreToolUse command hook, set once in
+// the user's own settings of each agent (Claude Code's ~/.claude/settings.json,
+// Codex's ~/.codex/config.toml), so it runs before every tool call of every
+// session on this machine. Both send the call alike:
 //
-//   node <this file>     {"session_id": "…", "tool_name": "Read", "tool_input": {…}} on stdin
+//   node <this file>     {"session_id": "…", "cwd": "…", "tool_name": "Read", "tool_input": {…}} on stdin
 //
 // A session `cirak workspace` never marked is let through at once. A marked
 // one gets nothing for a call it may make, and a PreToolUse deny with the
@@ -26,7 +27,7 @@ const chunks: Buffer[] = [];
 for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
 
 const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-const call: { session_id?: unknown; tool_name?: unknown; tool_input?: unknown } =
+const call: { session_id?: unknown; cwd?: unknown; tool_name?: unknown; tool_input?: unknown } =
   typeof parsed === "object" && parsed !== null ? parsed : {};
 
 const copy = typeof call.session_id === "string" ? guardedCopy(call.session_id) : null;
@@ -35,7 +36,8 @@ if (copy !== null) {
   guarded = true;
   const tool = typeof call.tool_name === "string" ? call.tool_name : "unknown";
   const input = typeof call.tool_input === "object" && call.tool_input !== null ? (call.tool_input as Record<string, unknown>) : {};
-  const why = refusal(copy, temps(), tool, input);
+  const cwd = typeof call.cwd === "string" && call.cwd !== "" ? call.cwd : copy;
+  const why = refusal(copy, cwd, temps(), tool, input);
   if (why !== null)
     process.stdout.write(
       JSON.stringify({

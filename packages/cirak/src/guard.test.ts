@@ -2,12 +2,12 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { guard, guardedCopy, refusal, unguardGone } from "./guard.ts";
+import { guard, guardedCopy, patchedPaths, refusal, unguardGone } from "./guard.ts";
 
 let root: string;
 let copy: string;
 const temp = ["/scratch"];
-const why = (tool: string, input: Record<string, unknown>) => refusal(copy, temp, tool, input);
+const why = (tool: string, input: Record<string, unknown>) => refusal(copy, copy, temp, tool, input);
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "guard-"));
@@ -55,6 +55,25 @@ describe("refusal", () => {
     expect(why("Bash", { command: "echo x > /scratch/a 2>/dev/null" })).toBeNull();
     expect(why("Bash", { command: "git worktree add ../y" })).toContain("another working copy");
     expect(why("Bash", { command: "ls", dangerouslyDisableSandbox: true })).toContain("sandbox");
+  });
+
+  it("reads relative paths from where the agent is, not the copy", () => {
+    expect(refusal(copy, root, temp, "Read", { file_path: "ledger.db" })).toContain("outside your copy");
+    expect(refusal(copy, root, temp, "Read", { file_path: "work/o-r-7-build-1/a.ts" })).toBeNull();
+  });
+
+  it("checks each file of a Codex patch", () => {
+    const patch = (...lines: string[]) => ["*** Begin Patch", ...lines, "*** End Patch"].join("\n");
+    expect(patchedPaths(patch("*** Add File: a.txt", "+x", "*** Update File: b/c.ts", "*** Move to: d.ts"))).toEqual([
+      "a.txt",
+      "b/c.ts",
+      "d.ts",
+    ]);
+    expect(why("apply_patch", { command: patch("*** Add File: src/a.ts", "+x", "*** Delete File: b.ts") })).toBeNull();
+    expect(why("apply_patch", { command: patch("*** Add File: src/a.ts", "+x", `*** Update File: ${join(root, "x")}`) })).toContain(
+      "outside your copy",
+    );
+    expect(why("apply_patch", { command: patch("*** Update File: a.ts", "*** Move to: ../../ledger.db") })).toContain("outside your copy");
   });
 
   it("leaves other tools alone", () => {

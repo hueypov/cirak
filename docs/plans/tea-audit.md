@@ -53,11 +53,12 @@ Each follows tea's code, read first.
 - **Lane lock** (16): a lease with expiry and a fence, renewed while code runs.
 - **Safe retries** (17): opening the PR and merging go through an intent row, a look, and a done row.
 
-- **Builder guard** (4), for Claude children: `cirak workspace` marks the child's session
-  (`CLAUDE_CODE_SESSION_ID`); a global PreToolUse hook (`src/guard-hook.ts`, set in `~/.claude/settings.json`) checks
-  each tool call of a marked session with tea's rules: reads and writes in the copy and the temp folders, links
-  followed; no command that talks to GitHub or the network (`gh`, `git push`, `curl`…); no write outside by a
-  command's shape; no second copy. Unmarked sessions pass at once. Not covered: Codex children (Codex's own sandbox),
+- **Builder guard** (4), for Claude and Codex children: `cirak workspace` marks the child's session
+  (`CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID`); one PreToolUse hook (`src/guard-hook.ts`, set in
+  `~/.claude/settings.json` and `~/.codex/config.toml`) checks each tool call of a marked session with tea's rules:
+  reads and writes (Codex's `apply_patch` too) in the copy and the temp folders, links followed; no command that talks
+  to GitHub or the network (`gh`, `git push`, `curl`…); no write outside by a command's shape; no second copy.
+  Unmarked sessions pass at once. Codex runs a hook only once the owner trusts it (`/hooks` in Codex). Not built:
   tea's flock per copy, and killing the process tree.
 
 Left: tea's exam review (its reviewer reads the rule PR before the owner) is not built: the
