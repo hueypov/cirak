@@ -9,7 +9,7 @@
  *   cirak status --issue N                   the lane and its history (JSON)
  *   cirak check --pr N                       run the repo's checks at a PR's head, no lane
  *   cirak config                             the settings in force here, and the files they came from
- *   cirak workspace --issue N --step S       a fresh worktree for one agent step; prints its path
+ *   cirak workspace --issue N --step S       a fresh worktree for one agent step; prints its path, and guards a Claude caller there
  *   cirak built --issue N --report-file F    the builder is done: save its commits on the lane, keep Built
  *   cirak fixed --issue N --report-file F    the fixer is done: save it on the lane (push, once the PR is open), keep Fixed
  *   cirak operator --issue N                 the operator's T3 target and its fixed prompt (JSON)
@@ -27,6 +27,7 @@ import { readFileSync } from "node:fs";
 import { Console, Effect, Layer, Option, Schema } from "effect";
 import { Command, Flag } from "effect/cli";
 import { checkPr } from "./check.ts";
+import { guard } from "./guard.ts";
 import { committed, type Place, workspace } from "./local.ts";
 import { load, loadCommitted, targetOf } from "./config.ts";
 import { githubPath, readFacts } from "./facts.ts";
@@ -289,6 +290,9 @@ const work = Command.make(
         try: () => workspace(t.root, t.repo, issue, step, place),
         catch: (e) => new UsageError({ why: e instanceof Error ? e.message : String(e) }),
       });
+      // A Claude child is guarded in its copy from here on (./guard.ts). Codex sets no such id.
+      const session = process.env.CLAUDE_CODE_SESSION_ID;
+      if (session !== undefined) guard(session, path);
       yield* Console.log(path);
     }).pipe(Effect.provide(live)),
 );

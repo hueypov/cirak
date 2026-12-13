@@ -6,7 +6,6 @@
  * refused and must read again.
  */
 import { mkdirSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { EntryId, Ledger, Revision } from "@kalfa/ledger";
@@ -15,6 +14,7 @@ import { Context, Effect, Layer, Schema, Stream } from "effect";
 import { type Repo, repoText } from "./forge.ts";
 import { apply, Event, type Lane, type Rules, start } from "./lane.ts";
 import type { Lease } from "./lock.ts";
+import { home } from "./home.ts";
 import { Rating } from "./ratings.ts";
 
 /** One run's spend, kept beside the lane on `cost/<owner>/<repo>/<n>`. */
@@ -245,7 +245,7 @@ const make = Effect.gen(function* () {
 /** The store over whatever Ledger is given: the memory ledger in tests. */
 export const testLayer = Layer.effect(Store, make);
 
-export const home = () => process.env.CIRAK_HOME ?? join(homedir(), ".cirak");
+export { home } from "./home.ts";
 
 /** The store on this machine's SQLite file. The file stays open for the process. */
 export const layer = Layer.unwrap(

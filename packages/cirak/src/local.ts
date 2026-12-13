@@ -8,7 +8,8 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Repo } from "./forge.ts";
-import { home } from "./store.ts";
+import { unguardGone } from "./guard.ts";
+import { workRoot } from "./home.ts";
 
 export class GitError extends Error {
   readonly _tag = "GitError";
@@ -228,7 +229,6 @@ export type Place =
   /** The lane's head: where a split plan's later tasks, the fixers and the reviewers start. */
   | { readonly _tag: "Lane"; readonly home: LaneHome };
 
-const workRoot = () => join(home(), "work");
 const stemOf = (repo: Repo, issue: number) => `${repo.owner}-${repo.name}-${issue}-`;
 
 /** A fresh worktree for one agent step, detached at the default branch's tip or the lane's head. Answers its path. */
@@ -264,5 +264,6 @@ export const sweep = (root: string, repo: Repo, issue: number, pr: number | null
   const gone = readdirSync(workRoot()).filter((name) => name.startsWith(stemOf(repo, issue)));
   for (const name of gone) git(root, "worktree", "remove", "--force", join(workRoot(), name));
   git(root, "worktree", "prune");
+  unguardGone();
   return gone.length;
 };
