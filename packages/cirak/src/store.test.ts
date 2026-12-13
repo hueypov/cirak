@@ -3,7 +3,7 @@ import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 import type { Repo } from "./forge.ts";
 import type { Rules } from "./lane.ts";
-import { Store, testLayer } from "./store.ts";
+import { Store, testLayer, writeId } from "./store.ts";
 
 const repo: Repo = { owner: "acme", name: "web" };
 const other: Repo = { owner: "acme", name: "api" };
@@ -83,4 +83,25 @@ describe("store", () => {
       other: "op-b",
     });
   });
+});
+
+describe("writeId", () => {
+  it("keeps a plain key readable, and hashes one the ledger refuses, such as a branch with a slash", () => {
+    expect(writeId("done", "merge:7:abc")).toBe("done.merge:7:abc");
+    const slashed = writeId("done", "open:huey/cirak-18:abc");
+    expect(slashed).toMatch(/^done\.h:[0-9a-f]{64}$/);
+    expect(writeId("done", "open:huey/cirak-18:abc")).toBe(slashed);
+    expect(writeId("done", "open:huey/cirak-19:abc")).not.toBe(slashed);
+  });
+
+  it("keeps a write whose key holds a branch with a slash, once", () =>
+    run(
+      Effect.gen(function* () {
+        const store = yield* Store;
+        const row = { kind: "done", key: "open:huey/cirak-18:abc", answer: "30" } as const;
+        yield* store.wrote(repo, 18, row);
+        yield* store.wrote(repo, 18, row);
+        expect(yield* store.writes(repo, 18)).toEqual([row]);
+      }),
+    ));
 });
