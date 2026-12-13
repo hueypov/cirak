@@ -5,7 +5,7 @@
 import type { Config } from "./config.ts";
 import type { IssueInfo, Repo } from "./forge.ts";
 import { repoText } from "./forge.ts";
-import type { Lane } from "./lane.ts";
+import { buildsOf, type Lane } from "./lane.ts";
 import { REPORT_SHAPE } from "./report.ts";
 
 export type AgentLane = Extract<Lane, { _tag: "Build" | "Fix" }>;
@@ -33,6 +33,21 @@ The summary is what you fixed; deviations are where the fix left the plan (often
   \`cirak fixed --repo ${repoText(repo)} --issue ${issue} --report-file <that file>\`
 which pushes to the PR. If it refuses, do what it says and run it again.`;
 
+type BuildLane = Extract<Lane, { _tag: "Build" }>;
+
+/** Where the builder's copy starts, and what of the plan it builds. */
+const taskOf = (lane: BuildLane) => {
+  const count = buildsOf(lane.brief);
+  if (count === 1) return "Your copy is at the default branch's tip. Implement the plan. ";
+  const task = lane.brief.tasks[lane.task]!;
+  const at =
+    lane.task === 0
+      ? "Your copy is at the default branch's tip."
+      : `Your copy has tasks 1–${lane.task} built and committed by earlier builders; build on them.`;
+  const last = lane.task === count - 1 ? " This is the last task: your report's summary is the PR's, so cover the whole change." : "";
+  return `The plan is split into ${count} tasks, each built by its own builder. ${at} Build task ${lane.task + 1} only: "${task.title}" (done-when ${task.lines.join(", ") || "none"}; files: ${task.files.join(", ") || "none"}). Leave later tasks to their builders.${last}\n`;
+};
+
 const STUCK = '{"_tag":"Stuck","reason":"<one line>"}';
 
 export const briefOf = (lane: AgentLane, repo: Repo, issue: number, info: IssueInfo, config: Config): string => {
@@ -42,9 +57,9 @@ export const briefOf = (lane: AgentLane, repo: Repo, issue: number, info: IssueI
   switch (lane._tag) {
     case "Build":
       return `${head}
-Step: BUILD. Your copy is at the default branch's tip. Implement the plan, make the checks pass, and commit:
+Step: BUILD. ${taskOf(lane)}Make the checks pass, and commit:
 ${list(config.checks.map((c) => `\`${c.run.join(" ")}\``))}
-Do not push and do not open a PR: code does both. When it is committed, write a report file outside the repo (for example \`/tmp/cirak-${issue}-build.json\`):
+Do not push and do not open a PR: code does both${buildsOf(lane.brief) > 1 ? ", and starts the next task from your commits" : ""}. When it is committed, write a report file outside the repo (for example \`/tmp/cirak-${issue}-build.json\`):
   ${REPORT_SHAPE}
 ${DEVIATIONS}
 Then run
@@ -75,10 +90,17 @@ If you cannot finish, instead: ${r([])}`;
 
 type FixLane = Extract<Lane, { _tag: "Fix" }>;
 
-const problemOf = (lane: FixLane) =>
-  lane.problem.from === "checks"
-    ? `The checks failed:\n\`\`\`\n${lane.problem.output}\n\`\`\``
-    : `The review asked for these fixes:\n${list(lane.problem.findings)}`;
+const problemOf = (lane: FixLane) => {
+  const problem = lane.problem;
+  switch (problem.from) {
+    case "checks":
+      return `The checks failed:\n\`\`\`\n${problem.output}\n\`\`\``;
+    case "review":
+      return `The review asked for these fixes:\n${list(problem.findings)}`;
+    case "main":
+      return `The default branch moved, and merging it into the PR conflicts in:\n${list(problem.files)}\nRun \`git merge refs/cirak/base\`: code's copy of the default branch, as fetched when it found the conflict. Resolve only the conflicts: keep what both sides meant, change nothing else. Make the checks pass, and commit the merge.`;
+  }
+};
 
 /**
  * A fix sent into the builder's own chat: it already knows the code and its folder. Only

@@ -7,7 +7,9 @@ description: Hand an issue to çırak and carry it to a merged PR — triage, pl
 
 You are the owner's chat. You file the issue, start the operator, and relay what only the owner can answer. You never
 build, review or merge yourself: `cirak` decides every step. Triage, plan, checks and review run inside `cirak next` as
-lean runs; build and fix run as T3 children on their own models.
+lean runs; build and fix run as T3 children on their own models. A big plan may split into up to 4 tasks, each
+built by a fresh child, one after another; the owner still approves the plan once. Before the checks, code merges the
+default branch into the PR; a conflict becomes a fix round.
 
 ## Before anything
 

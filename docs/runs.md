@@ -94,3 +94,13 @@ Lean triage (Haiku) and the new plan form (Opus), run by a script, nothing kept.
 - Found: triage wrote a done-when line about the branch and PR, and the plan said to rebase and push the owner's old
   local branch. Both prompts now say code does branches, pushes, the PR and the checks.
 
+## Catch-up, duplicates, tasks trial (2026-12-13)
+
+Lean triage and plan with the new forms, run by a script, nothing kept.
+
+- IngredientScanner #10: triage held it ($0.003): the issue waits on "who are the target users?". It looked at #11
+  as a possible duplicate and said no.
+- IngredientScanner #9: triage $0.003, plan $0.22. The plan passed every check on the first ask and stayed one task.
+- Catch-up is tested with real git (clean merge pushed forward, conflicts push nothing). A real catch-up waits for
+  two lanes at once.
+

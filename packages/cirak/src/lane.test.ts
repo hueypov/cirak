@@ -13,6 +13,44 @@ const toBuild: ReadonlyArray<Event> = [
 const toReview: ReadonlyArray<Event> = [...toBuild, { _tag: "Built", pr: 7 }, { _tag: "ChecksPassed", sha: A }];
 
 describe("lane", () => {
+  it("builds a split plan one task at a time, then opens the PR once", () => {
+    const tasks = [
+      { title: "a", lines: [1], files: ["a.ts"] },
+      { title: "b", lines: [1], files: ["b.ts"] },
+    ];
+    const split: ReadonlyArray<Event> = [
+      { _tag: "Triaged", doneWhen: ["x"] },
+      { _tag: "Planned", plan: "p", tasks },
+      { _tag: "PlanApproved" },
+    ];
+    const first = fold(split, rules);
+    expect(first).toMatchObject({ _tag: "Build", task: 0, brief: { tasks } });
+    expect(() => apply(first, { _tag: "Built", pr: 7 }, rules)).toThrow(Refused);
+    const second = apply(first, { _tag: "TaskBuilt", deviations: ["one"] }, rules);
+    expect(second).toMatchObject({ _tag: "Build", task: 1 });
+    expect(() => apply(second, { _tag: "TaskBuilt" }, rules)).toThrow(Refused);
+    expect(apply(second, { _tag: "Built", pr: 7, deviations: ["two"] }, rules)).toMatchObject({
+      _tag: "Check",
+      brief: { deviations: ["one", "two"] },
+    });
+  });
+
+  it("stays at Check after a clean catch-up, and sends conflicts with main to a fix round", () => {
+    const checking = fold([...toBuild, { _tag: "Built", pr: 7 }], rules);
+    expect(apply(checking, { _tag: "CaughtUp", sha: A }, rules)).toEqual(checking);
+    expect(apply(checking, { _tag: "MainConflicts", files: ["a.ts"] }, rules)).toMatchObject({
+      _tag: "Fix",
+      round: 1,
+      problem: { from: "main", files: ["a.ts"] },
+    });
+  });
+
+  it("goes back to Check from Ship when the default branch moved", () => {
+    const shipping = fold([...toReview, { _tag: "ReviewPassed", sha: A }], rules);
+    expect(shipping._tag).toBe("Ship");
+    expect(apply(shipping, { _tag: "MainMoved" }, rules)).toMatchObject({ _tag: "Check" });
+  });
+
   it("keeps the builder's deviations, and adds each fixer's", () => {
     const built = fold([...toBuild, { _tag: "Built", pr: 7, deviations: ["a"] }, { _tag: "ChecksFailed", sha: A, output: "red" }], rules);
     expect(built).toMatchObject({ _tag: "Fix", brief: { deviations: ["a"] } });

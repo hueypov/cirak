@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { aheadOfBase, committed, contains, headOf, pushHead, sweep, uncommitted, workspace } from "./local.ts";
+import { aheadOfBase, catchUp, committed, contains, headOf, prHasMain, pushHead, sweep, uncommitted, workspace } from "./local.ts";
 
 const made: Array<string> = [];
 const sh = (cwd: string, ...args: ReadonlyArray<string>) =>
@@ -104,5 +104,78 @@ describe("pushing a step's work", () => {
     const two = workspace(project, repo, 2, "Fix", { _tag: "Pr", pr: 2 });
     expect(contains(one, pr1)).toBe(true);
     expect(contains(two, pr1)).toBe(false);
+  });
+});
+
+/** An origin whose main and PR #1 (branch `feat`) both start from one commit; the project folder is a clone. */
+const forked = () => {
+  const dir = mkdtempSync(join(tmpdir(), "cirak-catchup-test-"));
+  made.push(dir);
+  const origin = join(dir, "origin.git");
+  const work = join(dir, "work");
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
+  execFileSync("git", ["init", "-q", "-b", "main", work]);
+  const commit = (file: string, text: string) => {
+    writeFileSync(join(work, file), text);
+    sh(work, "add", "-A");
+    sh(work, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", `${file}: ${text}`);
+  };
+  commit("a", "base");
+  sh(work, "push", "-q", origin, "main");
+  sh(work, "switch", "-q", "-c", "feat");
+  commit("a", "feat");
+  const pushPr = () => {
+    sh(work, "push", "-q", "-f", origin, "HEAD:refs/heads/feat");
+    sh(work, "push", "-q", "-f", origin, "HEAD:refs/pull/1/head");
+  };
+  pushPr();
+  const onMain = (file: string, text: string) => {
+    sh(work, "switch", "-q", "main");
+    commit(file, text);
+    sh(work, "push", "-q", origin, "main");
+    sh(work, "switch", "-q", "feat");
+  };
+  const project = join(dir, "project");
+  execFileSync("git", ["clone", "-q", origin, project]);
+  sh(project, "config", "user.email", "t@t");
+  sh(project, "config", "user.name", "t");
+  return { origin, project, onMain };
+};
+
+describe("catchUp", () => {
+  it("does nothing when the default branch is already in the PR", () => {
+    const { project } = forked();
+    expect(catchUp(project, 1, "feat")._tag).toBe("Current");
+    expect(prHasMain(project, 1)).toBe(true);
+  });
+
+  it("merges a moved default branch cleanly and pushes it forward to the PR's branch", () => {
+    const { origin, project, onMain } = forked();
+    onMain("b", "new on main");
+    expect(prHasMain(project, 1)).toBe(false);
+    const caught = catchUp(project, 1, "feat");
+    expect(caught._tag).toBe("Merged");
+    const pushed = sh(origin, "rev-parse", "refs/heads/feat");
+    expect(caught).toEqual({ _tag: "Merged", sha: pushed });
+    expect(sh(origin, "show", `${pushed}:a`)).toBe("feat");
+    expect(sh(origin, "show", `${pushed}:b`)).toBe("new on main");
+    expect(sh(origin, "rev-list", "--parents", "-n", "1", pushed).split(" ")).toHaveLength(3);
+  });
+
+  it("starts a later task's copy from the lane's branch, and sweep drops its ref", () => {
+    const { project } = forked();
+    const at = workspace(project, repo, 1, "Build", { _tag: "Lane", branch: "feat" });
+    expect(readFileSync(join(at, "a"), "utf8")).toBe("feat");
+    sweep(project, repo, 1, null);
+    expect(sh(project, "for-each-ref", "refs/cirak/lane")).toBe("");
+  });
+
+  it("names the conflicting files and pushes nothing", () => {
+    const { origin, project, onMain } = forked();
+    const before = sh(origin, "rev-parse", "refs/heads/feat");
+    onMain("a", "main's own change");
+    expect(catchUp(project, 1, "feat")).toEqual({ _tag: "Conflicts", files: ["a"] });
+    expect(sh(origin, "rev-parse", "refs/heads/feat")).toBe(before);
+    expect(sh(project, "worktree", "list").split("\n")).toHaveLength(1);
   });
 });

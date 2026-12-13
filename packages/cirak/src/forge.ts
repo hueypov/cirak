@@ -13,6 +13,9 @@ import { FetchHttpClient } from "effect/http";
 export type Repo = { readonly owner: string; readonly name: string };
 export const repoText = (repo: Repo) => `${repo.owner}/${repo.name}`;
 
+/** One issue in a list: enough to tell if another is the same. */
+export type IssueLine = { readonly number: number; readonly title: string; readonly open: boolean };
+
 export type IssueInfo = { readonly title: string; readonly body: string; readonly url: string; readonly open: boolean };
 export type PrInfo = {
   readonly url: string;
@@ -42,6 +45,8 @@ export class Forge extends Context.Service<
       pr: { readonly title: string; readonly head: string; readonly base: string; readonly body: string },
     ) => Effect.Effect<number, ForgeError>;
     readonly issue: (repo: Repo, n: number) => Effect.Effect<IssueInfo, ForgeError>;
+    /** The newest `max` issues, open and closed, newest first. Pull requests are left out. */
+    readonly issues: (repo: Repo, max: number) => Effect.Effect<ReadonlyArray<IssueLine>, ForgeError>;
     readonly comment: (repo: Repo, n: number, body: string) => Effect.Effect<void, ForgeError>;
     /** Closes the issue as done. Closing one that is already closed changes nothing. */
     readonly closeIssue: (repo: Repo, n: number) => Effect.Effect<void, ForgeError>;
@@ -64,6 +69,17 @@ const GetRepo = GitHub.route("GET /repos/{owner}/{repo}", {
 const CreatePull = GitHub.route("POST /repos/{owner}/{repo}/pulls", {
   payload: Schema.Struct({ title: Schema.String, head: Schema.String, base: Schema.String, body: Schema.String }),
   success: Schema.Struct({ number: Schema.Int }),
+});
+const ListIssues = GitHub.route("GET /repos/{owner}/{repo}/issues", {
+  query: { state: Schema.Literal("all"), per_page: Schema.Int, page: Schema.Int },
+  success: Schema.Array(
+    Schema.Struct({
+      number: Schema.Int,
+      title: Schema.String,
+      state: Schema.String,
+      pull_request: Schema.optionalKey(Schema.Unknown),
+    }),
+  ),
 });
 const GetIssue = GitHub.route("GET /repos/{owner}/{repo}/issues/{issue_number}", {
   success: Schema.Struct({
@@ -138,6 +154,16 @@ const make = Effect.gen(function* () {
       run(GitHub.call(GetIssue, { params: { ...params(repo), issue_number: n } })).pipe(
         Effect.map((issue) => ({ title: issue.title, body: issue.body ?? "", url: issue.html_url, open: issue.state === "open" })),
       ),
+    issues: (repo, max) =>
+      Effect.gen(function* () {
+        const found: Array<IssueLine> = [];
+        for (let page = 1; found.length < max; page++) {
+          const got = yield* run(GitHub.call(ListIssues, { params: params(repo), query: { state: "all", per_page: 100, page } }));
+          for (const i of got) if (i.pull_request === undefined) found.push({ number: i.number, title: i.title, open: i.state === "open" });
+          if (got.length < 100) break;
+        }
+        return found.slice(0, max);
+      }),
     comment: (repo, n, body) =>
       run(GitHub.call(AddComment, { params: { ...params(repo), issue_number: n }, payload: { body } })).pipe(Effect.asVoid),
     closeIssue: (repo, n) =>

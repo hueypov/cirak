@@ -147,6 +147,7 @@ Copied from tea's `deliver`:
 2. ✅ Operator + skills wired to T3 subagents. `sub-test#1` ran end to end and merged (see [docs/runs.md](docs/runs.md)).
 3. Measure: tokens and dollars per issue. First run: IngredientScanner#3, about $3.10 at API prices (see [docs/runs.md](docs/runs.md)).
 4. ✅ Lean steps, like tea: reading steps as lean `claude -p` runs, code-packed context, forms, budgets, cost per step. See [docs/plans/lean-steps.md](docs/plans/lean-steps.md).
+4b. ✅ More from tea: code checks the plan, builders report where they left it ([docs/plans/plan-check.md](docs/plans/plan-check.md)); catch up with main, duplicate check in triage, big plans split into tasks ([docs/plans/catchup-dupes-tasks.md](docs/plans/catchup-dupes-tasks.md)).
 5. Clean up: docs, install steps, defaults.
 
 ## Not in scope (for now)

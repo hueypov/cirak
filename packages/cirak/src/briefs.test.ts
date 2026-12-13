@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { followUpOf } from "./briefs.ts";
+import { briefOf, followUpOf } from "./briefs.ts";
 import { type Config, defaults } from "./config.ts";
 
 const repo = { owner: "o", name: "r" };
-const brief = { doneWhen: ["it works"], plan: "do it", deviations: [] };
+const brief = { doneWhen: ["it works"], plan: "do it", tasks: [], deviations: [] };
 const fix = { _tag: "Fix", brief, pr: 7, round: 1, problem: { from: "review", findings: ["a.ts:1 — x — y"] } } as const;
 const same: Config = {
   ...defaults,
@@ -21,6 +21,36 @@ describe("followUpOf", () => {
   it("starts a new child when the models differ, or the step is not a fix", () => {
     const differ: Config = { ...same, agents: { ...same.agents, fix: { ...same.agents.fix, model: "codex:gpt-6-luna" } } };
     expect(followUpOf(fix, repo, 3, differ)).toEqual({});
-    expect(followUpOf({ _tag: "Build", brief }, repo, 3, same)).toEqual({});
+    expect(followUpOf({ _tag: "Build", brief, task: 0 }, repo, 3, same)).toEqual({});
+  });
+});
+
+describe("briefOf", () => {
+  const info = { title: "Names", body: "", url: "https://github.com/o/r/issues/3", open: true };
+  const tasks = [
+    { title: "Model", lines: [1], files: ["a.ts"] },
+    { title: "Screen", lines: [2], files: ["b.ts"] },
+  ];
+  const split = { doneWhen: ["one", "two"], plan: "plan", tasks, deviations: [] };
+
+  it("gives a whole plan to one builder", () => {
+    const text = briefOf({ _tag: "Build", brief, task: 0 }, repo, 3, info, same);
+    expect(text).toContain("Step: BUILD. Your copy is at the default branch's tip. Implement the plan.");
+    expect(text).not.toContain("task");
+  });
+
+  it("gives each task of a split plan its own builder, building on the last", () => {
+    const first = briefOf({ _tag: "Build", brief: split, task: 0 }, repo, 3, info, same);
+    expect(first).toContain('Build task 1 only: "Model"');
+    expect(first).toContain("starts the next task from your commits");
+    const second = briefOf({ _tag: "Build", brief: split, task: 1 }, repo, 3, info, same);
+    expect(second).toContain("tasks 1–1 built and committed");
+    expect(second).toContain("This is the last task");
+  });
+
+  it("tells a fixer how to take a moved default branch in", () => {
+    const text = briefOf({ ...fix, problem: { from: "main", files: ["a.ts"] } }, repo, 3, info, same);
+    expect(text).toContain("git merge refs/cirak/base");
+    expect(text).toContain("- a.ts");
   });
 });
