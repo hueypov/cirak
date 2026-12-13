@@ -29,7 +29,6 @@ import { Console, Effect, Layer, Option, Schema } from "effect";
 import { Command, Flag } from "effect/cli";
 import { checkPr } from "./check.ts";
 import { committed, type Place, workspace } from "./local.ts";
-import { RUBRIC_FILE } from "./rubric.ts";
 import { load, loadCommitted, targetOf } from "./config.ts";
 import { githubPath, readFacts } from "./facts.ts";
 import * as ForgeLive from "./forge.ts";
@@ -246,7 +245,7 @@ const rate = Command.make(
 
 const rules = Command.make("rules", { repo: repoFlag }, ({ repo }) =>
   target(repo, 0).pipe(
-    Effect.flatMap((t) => Work.rubricRules(t, committed(t.root, RUBRIC_FILE))),
+    Effect.flatMap((t) => Work.rubricRules(t, (file) => committed(t.root, file))),
     Effect.flatMap(json),
     Effect.provide(live),
   ),

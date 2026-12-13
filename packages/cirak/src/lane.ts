@@ -6,6 +6,8 @@
  *
  *   Triage → Plan → AwaitPlanOk → (Tests → ProveTests →) Build → Check ⇄ Fix ⇄ Review → Publish → Ship (→ AwaitShipOk) → Done
  *
+ * A review that says one of the owner's decisions is wrong waits on the owner first (AwaitDecision).
+ *
  * Tests first: when the plan names tests and the repo has a test check, a test writer commits them before any build,
  * and code proves they fail now. The builder starts from that commit.
  *
@@ -19,7 +21,7 @@
  * Any step can end Parked (a person must look) or Closed (triage found nothing to do).
  */
 import { Schema } from "effect";
-import { type Criteria, Criterion, CriterionId, criteriaOf, type Judged } from "./criteria.ts";
+import { type Criteria, Criterion, CriterionId, criteriaOf, type Judged, withFound } from "./criteria.ts";
 
 const Sha = Schema.String.pipe(Schema.check(Schema.isPattern(/^[0-9a-f]{40}$/)));
 const Text = Schema.NonEmptyString;
@@ -94,8 +96,28 @@ export const Event = Schema.Union([
     judged: Schema.optionalKey(Schema.Array(Schema.Struct({ id: CriterionId, version: Schema.Int }))),
     /** Findings under rules the owner's ratings made advice only: shown, never blocking. */
     advice: Schema.optionalKey(Schema.Array(Text)),
+    /** Findings that say one of the owner's decisions is wrong, both sides: the owner says which stands. */
+    disputes: Schema.optionalKey(Schema.NonEmptyArray(Text)),
+    /** What the reviewer did not look at, and why. */
+    skipped: Schema.optionalKey(Schema.Array(Text)),
   }),
-  Schema.TaggedStruct("ReviewFailed", { sha: Sha, findings: Schema.NonEmptyArray(Text) }),
+  /**
+   * `findings`: what must change. `rows`: the review's grade on each line it could see, every verdict kept. `found`:
+   * what has to be true for each finding no line covers: each becomes a line of its own (criteria.ts, `withFound`).
+   */
+  Schema.TaggedStruct("ReviewFailed", {
+    sha: Sha,
+    findings: Schema.NonEmptyArray(Text),
+    rows: Schema.optionalKey(Schema.Array(Schema.Struct({ id: CriterionId, version: Schema.Int, grade: Schema.Literals(["pass", "fail"]) }))),
+    found: Schema.optionalKey(Schema.Array(Text)),
+    advice: Schema.optionalKey(Schema.Array(Text)),
+    disputes: Schema.optionalKey(Schema.NonEmptyArray(Text)),
+    skipped: Schema.optionalKey(Schema.Array(Text)),
+  }),
+  /** The owner kept the decisions a review questioned: the review's own outcome goes on. */
+  Schema.TaggedStruct("DecisionKept", {}),
+  /** The owner sided with the review against a decision: `note` is the new decision, and the work is fixed to it. */
+  Schema.TaggedStruct("DecisionChanged", { note: Text }),
   Schema.TaggedStruct("Fixed", { summary: Schema.optionalKey(Text), deviations: Schema.optionalKey(Schema.Array(Text)) }),
   Schema.TaggedStruct("HeadMoved", { sha: Sha }),
   /**
@@ -197,6 +219,18 @@ export type Lane =
   | ({ readonly _tag: "Ship"; readonly approved: boolean } & Shipping)
   /** `reasons`: why this merge needs the owner; empty when the repo asks before every merge. */
   | ({ readonly _tag: "AwaitShipOk"; readonly reasons: ReadonlyArray<string> } & Shipping)
+  /**
+   * A review says one of the owner's decisions is wrong (tea: the review's end waits on the owner's answer). `then`:
+   * where the review's own verdict takes the lane if the decision stands. `review` and `findings`: the review round, to
+   * fix from if the owner sides with the review.
+   */
+  | {
+      readonly _tag: "AwaitDecision";
+      readonly disputes: ReadonlyArray<string>;
+      readonly then: Lane;
+      readonly review: Looping;
+      readonly findings: ReadonlyArray<string>;
+    }
   | { readonly _tag: "Done"; readonly pr: number; readonly sha: string }
   | { readonly _tag: "Closed"; readonly reason: string }
   | { readonly _tag: "Parked"; readonly reason: string; readonly from: Resumable };
@@ -334,16 +368,28 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
       if (event._tag === "CaughtUp") return lane;
       if (event._tag === "MainConflicts") return fix(lane, { from: "main", files: event.files }, rules);
       return refuse();
-    case "Review":
-      if (event._tag === "ReviewPassed") {
+    case "Review": {
+      if (event._tag === "HeadMoved") return checkAgain(lane);
+      if (event._tag !== "ReviewPassed" && event._tag !== "ReviewFailed") return refuse();
+      const after = (lane: Extract<Lane, { _tag: "Review" }>): Lane => {
+        if (event._tag === "ReviewFailed") return fix(lane, { from: "review", findings: event.findings }, rules);
         if (event.sha !== lane.sha) return checkAgain(lane);
         const judged = event.judged ?? [];
         if (lane.pr === null)
           return { _tag: "Publish", brief: lane.brief, round: lane.round, opens: lane.opens, sha: lane.sha, judged };
         return toShip({ ...lane, pr: lane.pr, judged }, rules);
-      }
-      if (event._tag === "ReviewFailed") return fix(lane, { from: "review", findings: event.findings }, rules);
-      if (event._tag === "HeadMoved") return checkAgain(lane);
+      };
+      const found = event._tag === "ReviewFailed" ? (event.found ?? []) : [];
+      const reviewed = found.length ? { ...lane, brief: { ...lane.brief, criteria: withFound(lane.brief.criteria, found) } } : lane;
+      const then = after(reviewed);
+      if (!event.disputes) return then;
+      const findings = event._tag === "ReviewFailed" ? event.findings : [];
+      return { _tag: "AwaitDecision", disputes: event.disputes, then, review: reviewed, findings };
+    }
+    case "AwaitDecision":
+      if (event._tag === "DecisionKept") return lane.then;
+      if (event._tag === "DecisionChanged")
+        return fix(lane.review, { from: "review", findings: [...lane.findings, `The owner changed a decision the review questioned: ${event.note}`] }, rules);
       return refuse();
     case "Fix":
       return event._tag === "Fixed"
@@ -405,6 +451,7 @@ export const moverOf = (lane: Lane): Mover => {
     case "AwaitAnswer":
     case "AwaitPlanOk":
     case "AwaitShipOk":
+    case "AwaitDecision":
     case "Parked":
       return "person";
     case "Done":
@@ -426,5 +473,6 @@ export const personEvents = {
   AwaitAnswer: ["Answered"],
   AwaitPlanOk: ["PlanApproved", "PlanChangesAsked"],
   AwaitShipOk: ["ShipApproved"],
+  AwaitDecision: ["DecisionKept", "DecisionChanged"],
   Parked: ["Resumed"],
 } as const satisfies Partial<Record<Step, ReadonlyArray<EventTag>>>;

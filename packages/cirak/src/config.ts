@@ -54,9 +54,6 @@ const File = Schema.Struct({
     }),
   ),
   fix: Schema.optionalKey(Schema.Struct({ rounds: Schema.optionalKey(Schema.Int.pipe(Schema.check(Schema.isBetween({ minimum: 0, maximum: 20 })))) })),
-  review: Schema.optionalKey(
-    Schema.Struct({ focus_from: Schema.optionalKey(Schema.Int.pipe(Schema.check(Schema.isGreaterThan(0)))) }),
-  ),
   exam: Schema.optionalKey(Schema.Struct({ paths: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)) })),
   mutation: Schema.optionalKey(
     Schema.Struct({
@@ -97,8 +94,6 @@ export type Config = {
   readonly within: number;
   readonly ship: { readonly ask: boolean; readonly method: "merge" | "squash" | "rebase" };
   readonly rounds: number;
-  /** A change that adds more lines than this gets several reviewers, each with its own focus. */
-  readonly focusFrom: number;
   /** More files that judge the work, beyond çırak's own list (exam.ts): changing one waits on the owner. */
   readonly exam: ReadonlyArray<string>;
   /**
@@ -129,7 +124,6 @@ export const defaults: Config = {
   within: 1200,
   ship: { ask: false, method: "squash" },
   rounds: 10,
-  focusFrom: 400,
   exam: [],
   mutation: { on: true, lines: 60 },
   testCheck: null,
@@ -167,7 +161,6 @@ export const layer = (config: Config, file: File, path: string): Config => ({
   within: file.checks?.within ?? config.within,
   ship: { ask: file.ship?.ask ?? config.ship.ask, method: file.ship?.method ?? config.ship.method },
   rounds: file.fix?.rounds ?? config.rounds,
-  focusFrom: file.review?.focus_from ?? config.focusFrom,
   exam: file.exam?.paths ?? config.exam,
   mutation: { on: file.mutation?.on ?? config.mutation.on, lines: file.mutation?.lines ?? config.mutation.lines },
   testCheck: file.checks?.tests ?? config.testCheck,

@@ -44,9 +44,9 @@ import {
 } from "./local.ts";
 import { deviationsText, prBodyOf, type Report } from "./report.ts";
 import { eventOfPlan, eventOfTriage, MAX_OTHERS, packIntake, planForm, planPrompt, triageForm, triagePrompt } from "./intake.ts";
-import { FOCUSES, gateReview, joinSheets, packReview, readSheet, reviewForm, reviewPrompt, ruleOf, verdictOf } from "./review.ts";
+import { briefOf as reviewBriefOf, decisionsOf, gateReview, packReview, readSheet, reviewForm, reviewPrompt, ruleOf, verdictOf } from "./review.ts";
 import { adviseOf, modeOf, type RatingWord, talliesOf } from "./ratings.ts";
-import { chooseRubric, RUBRIC_FILE } from "./rubric.ts";
+import { KINDS, rubricFor } from "./rubric.ts";
 import { type AgentStep, type Config, rulesOf, type Target as T3Target, targetOf, testCheckOf } from "./config.ts";
 import { Forge, type Repo } from "./forge.ts";
 import { agentEvents, buildsOf, type Event, type Lane, moverOf, personEvents, type Step } from "./lane.ts";
@@ -66,6 +66,7 @@ const labelOf = (lane: Lane): string => {
     case "AwaitAnswer":
     case "AwaitPlanOk":
     case "AwaitShipOk":
+    case "AwaitDecision":
     case "Parked":
       return `${LABEL_PREFIX}needs-you`;
     default:
@@ -74,7 +75,11 @@ const labelOf = (lane: Lane): string => {
 };
 
 const short = (sha: string) => sha.slice(0, 7);
-const numbered = (lines: ReadonlyArray<string>) => lines.map((line, i) => `${i + 1}. ${line}`).join("\n");
+const numbered = (lines: ReadonlyArray<string>, from = 0) => lines.map((line, i) => `${from + i + 1}. ${line}`).join("\n");
+
+/** What a review's comment ends with: what it questions of the owner's decisions, and what it did not look at. */
+const reviewTail = (event: { readonly disputes?: ReadonlyArray<string>; readonly skipped?: ReadonlyArray<string> }) =>
+  `${event.disputes?.length ? `\n\nThe review questions a decision you made. Say in your chat which stands:\n${event.disputes.map((d) => `- ${d}`).join("\n")}` : ""}${event.skipped?.length ? `\n\nNot looked at:\n${event.skipped.map((s) => `- ${s}`).join("\n")}` : ""}`;
 
 /** The one comment each event leaves on the issue, so its history stays there. */
 const commentOf = (event: Event, lane: Lane): string => {
@@ -120,9 +125,13 @@ const commentOf = (event: Event, lane: Lane): string => {
         return `Checks failed at ${short(event.sha)}.\n\n<details><summary>output</summary>\n\n\`\`\`\n${event.output}\n\`\`\`\n</details>`;
       case "ReviewPassed":
         if (event.carried) return `Review carried from ${short(event.carried)} to ${short(event.sha)}: only main moved under it, and the reviewed diff replays to exactly this head.`;
-        return `Review passed at ${short(event.sha)}.${event.advice?.length ? `\n\nAdvice, not blocking (rate one with "<number> is noise" or "<number> is right"):\n${numbered(event.advice)}` : ""}`;
+        return `Review passed at ${short(event.sha)}.${event.advice?.length ? `\n\nAdvice, not blocking (rate one with "<number> is noise" or "<number> is right"):\n${numbered(event.advice)}` : ""}${reviewTail(event)}`;
       case "ReviewFailed":
-        return `Review failed at ${short(event.sha)} (rate a finding with "<number> is noise" or "<number> is right"):\n${numbered(event.findings)}`;
+        return `Review failed at ${short(event.sha)} (rate a finding with "<number> is noise" or "<number> is right"):\n${numbered(event.findings)}${event.advice?.length ? `\n\nAdvice, not blocking:\n${numbered(event.advice, event.findings.length)}` : ""}${event.found?.length ? `\n\nNew done-when lines from findings no line covered:\n${event.found.map((f) => `- ${f}`).join("\n")}` : ""}${reviewTail(event)}`;
+      case "DecisionKept":
+        return "The owner keeps their decision. Going on with the review's outcome.";
+      case "DecisionChanged":
+        return `The owner changed a decision the review questioned: ${event.note}`;
       case "Fixed":
         return `Fix saved. Checking again.${event.summary ? `\n\n${event.summary}` : ""}${event.deviations?.length ? `\n\nWhere it left the plan:\n${deviationsText(event.deviations)}` : ""}`;
       case "HeadMoved":
@@ -242,7 +251,7 @@ const runLean = (
 
 const tryOr = <A>(f: () => A) => Effect.try({ try: f, catch: (e) => (e instanceof Error ? e.message : String(e)) });
 
-/** The review, run lean: pack, gate, one reviewer, its form as the lane's event. */
+/** The review, run lean: pack, gate, one reviewer (tea runs one; a focus is only an option there), its form as the lane's event. */
 const review = (t: Target, lane: Extract<Lane, { _tag: "Review" }>, issue: { title: string; body: string }, events: ReadonlyArray<Event>) =>
   Effect.gen(function* () {
     const pack = yield* tryOr(() =>
@@ -253,6 +262,7 @@ const review = (t: Target, lane: Extract<Lane, { _tag: "Review" }>, issue: { tit
         criteria: lane.brief.criteria,
         plan: lane.brief.plan,
         deviations: lane.brief.deviations,
+        decisions: decisionsOf(events),
         checks: t.config.checks.map((c) => c.name),
         mutants: lastMutants(events, lane.sha),
       }),
@@ -261,28 +271,18 @@ const review = (t: Target, lane: Extract<Lane, { _tag: "Review" }>, issue: { tit
     if (stop !== null) return { _tag: "Stuck", reason: stop } satisfies Event;
     const store = yield* Store;
     const advise = adviseOf(yield* store.ratings(t.repo).pipe(Effect.mapError((e) => e.why)));
-    const added = pack.files.reduce((sum, f) => sum + f.added, 0);
-    const focuses: ReadonlyArray<string | null> = added > t.config.focusFrom ? FOCUSES : [null];
-    const runs = yield* Effect.forEach(
-      focuses,
-      (focus) =>
-        Effect.gen(function* () {
-          const cwd = yield* tryOr(() => workspace(t.root, t.repo, t.issue, "Review", { _tag: "Lane", home: homeOf(t, lane.pr) }));
-          return yield* leanRead(
-            t,
-            "Review",
-            "review",
-            { cwd, tools: READ_TOOLS, prompt: reviewPrompt(pack, focus), form: reviewForm },
-            (form) => readSheet(form, lane.brief.criteria, pack.rubric),
-            REVIEW_ASKS,
-          );
-        }),
-      { concurrency: "unbounded" },
+    const brief = reviewBriefOf(pack);
+    const cwd = yield* tryOr(() => workspace(t.root, t.repo, t.issue, "Review", { _tag: "Lane", home: homeOf(t, lane.pr) }));
+    const ran = yield* leanRead(
+      t,
+      "Review",
+      "review",
+      { cwd, tools: READ_TOOLS, prompt: reviewPrompt(pack), form: reviewForm },
+      (form) => readSheet(form, brief),
+      REVIEW_ASKS,
     );
-    const sheets = runs.flatMap((ran) => ("value" in ran ? [ran.value] : []));
-    const failed = runs.flatMap((ran) => ("stuck" in ran ? [ran.stuck] : []));
-    if (failed.length) return failed[0]!;
-    return verdictOf(joinSheets(sheets), lane.sha, lane.brief.criteria, advise);
+    if ("stuck" in ran) return ran.stuck;
+    return verdictOf(ran.value, lane.sha, brief, advise);
   }).pipe(Effect.catch((why: string) => Effect.succeed({ _tag: "Stuck", reason: `could not review: ${why}` } satisfies Event)));
 
 /** Times a refused review sheet is asked again: its checks are strict too. */
@@ -639,6 +639,14 @@ const answer = (t: Target, kept: Kept) =>
           ask: `Checks and review passed on #${lane.pr}.${lane.reasons.length ? ` It needs your yes because ${lane.reasons.join("; and ")}.` : ""} Merge it?`,
           say: ["approve"],
         } satisfies Next;
+      case "AwaitDecision":
+        return {
+          mover: "person",
+          step: lane._tag,
+          at,
+          ask: `The review says a decision you made is wrong:\n${lane.disputes.map((d) => `- ${d}`).join("\n")}\n\nKeep your decision, or change it?`,
+          say: ["approve (keep it)", "changes --note <the new decision>"],
+        } satisfies Next;
       case "Parked":
         return { mover: "person", step: lane._tag, at, ask: `Stopped: ${lane.reason}`, say: ["resume"] } satisfies Next;
       case "AwaitAnswer":
@@ -834,29 +842,33 @@ export const rate = (t: Target, finding: number, as: RatingWord) =>
     const at = kept.events.findLastIndex((e) => e._tag === "ReviewFailed" || (e._tag === "ReviewPassed" && (e.advice?.length ?? 0) > 0));
     const review = kept.events[at];
     if (!review) return yield* refuse(`issue #${t.issue} has no review finding to rate`);
-    const findings = review._tag === "ReviewFailed" ? review.findings : review._tag === "ReviewPassed" ? (review.advice ?? []) : [];
+    const findings =
+      review._tag === "ReviewFailed" ? [...review.findings, ...(review.advice ?? [])] : review._tag === "ReviewPassed" ? (review.advice ?? []) : [];
     const text = findings[finding - 1];
     if (text === undefined) return yield* refuse(`the last review has ${findings.length} findings, not ${finding}`);
     const rule = ruleOf(text);
-    if (rule === null) return yield* refuse(`finding ${finding} is a done-when line that was not met, not a rule's finding: it is not rated`);
+    if (rule === null) return yield* refuse(`finding ${finding} is not under a rubric check (a done-when line, a deviation, a repo rule or a decision): it is not rated`);
     yield* store.rate(t.repo, { issue: t.issue, at: at + 1, finding, rule, as });
     const tally = talliesOf(yield* store.ratings(t.repo)).get(rule) ?? { fix: 0, noise: 0 };
     return { rule, ...tally, mode: modeOf(tally) };
   });
 
-/** Every rubric rule the repo's reviews use, with the owner's ratings and whether it blocks. */
-export const rubricRules = (t: Target, own: string | null) =>
+/** Every rubric check the repo's reviews use, by kind of file, with the owner's ratings and whether it blocks. */
+export const rubricRules = (t: Target, read: (file: string) => string | null) =>
   Effect.gen(function* () {
     const store = yield* Store;
     const tallies = talliesOf(yield* store.ratings(t.repo));
-    const rubric = chooseRubric(own);
-    return {
-      rubric: own && rubric.ids.length ? RUBRIC_FILE : "çırak's default",
-      rules: rubric.ids.map((rule) => {
-        const tally = tallies.get(rule) ?? { fix: 0, noise: 0 };
-        return { rule, ...tally, mode: modeOf(tally) };
-      }),
-    };
+    return KINDS.map((kind) => {
+      const rubric = rubricFor(kind, read);
+      return {
+        kind,
+        rubric: rubric.own ?? "çırak's default",
+        rules: rubric.ids.map((rule) => {
+          const tally = tallies.get(rule) ?? { fix: 0, noise: 0 };
+          return { rule, ...tally, mode: modeOf(tally) };
+        }),
+      };
+    });
   });
 
 /** What a person says. `approve` is the plan's or the merge's, whichever the lane waits on. */
@@ -872,10 +884,14 @@ export const say = (t: Target, words: "approve" | "resume" | "recheck" | { reado
           : words === "approve"
             ? kept.lane._tag === "AwaitShipOk"
               ? { _tag: "ShipApproved" }
-              : { _tag: "PlanApproved" }
+              : kept.lane._tag === "AwaitDecision"
+                ? { _tag: "DecisionKept" }
+                : { _tag: "PlanApproved" }
             : "answer" in words
               ? { _tag: "Answered", answer: words.answer }
-              : { _tag: "PlanChangesAsked", note: words.changes };
+              : kept.lane._tag === "AwaitDecision"
+                ? { _tag: "DecisionChanged", note: words.changes }
+                : { _tag: "PlanChangesAsked", note: words.changes };
     const allowed: ReadonlyArray<string> | undefined = (personEvents as Record<string, ReadonlyArray<string>>)[
       kept.lane._tag
     ];

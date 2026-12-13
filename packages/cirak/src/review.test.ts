@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { criteriaOf } from "./criteria.ts";
-import { eventOfReview, FOCUSES, gateReview, joinSheets, MAX_DIFF, type ReviewPack, reviewPrompt, ruleOf, type Sheet, verdictOf } from "./review.ts";
-import { chooseRubric, DEFAULT_RUBRIC, rubricOf } from "./rubric.ts";
+import { criteriaOf, withFound } from "./criteria.ts";
+import { type Brief, decisionsOf, eventOfReview, gateReview, MAX_DIFF, type ReviewPack, reviewPrompt, ruleOf } from "./review.ts";
+import { checksOf, DEFAULT_RUBRICS, kindOf, kindsOf, rubricFor } from "./rubric.ts";
 
 const sha = "a".repeat(40);
+const none = () => null;
 const pack: ReviewPack = {
   issue: { number: 3, title: "Clean up OCR text", body: "body" },
   change: "PR #13",
@@ -11,12 +12,13 @@ const pack: ReviewPack = {
   criteria: criteriaOf(["E160B stays a letter"]),
   plan: "the plan",
   deviations: ["used a regex, not a parser: simpler"],
+  decisions: [{ id: "q1", ask: "Keep the old format?", answer: "No, drop it." }],
   checks: ["build"],
   mutants: [],
-  files: [{ path: "a.swift", added: 3, removed: 1 }],
+  files: [{ path: "a.swift", added: 3, removed: 1, kind: "code" }],
   diff: "+let x = 1\n",
   rules: [{ file: "AGENTS.md", text: "Use ``` fences ```" }],
-  rubric: chooseRubric(null),
+  rubrics: [rubricFor("code", none)],
 };
 
 describe("gateReview", () => {
@@ -42,98 +44,153 @@ describe("reviewPrompt", () => {
 
   it("hands over everything code read, and nothing in a file can close its fence", () => {
     const text = reviewPrompt(pack);
-    for (const part of ["E160B stays a letter", "the plan", "a.swift (+3 -1)", "+let x = 1", "### AGENTS.md"]) expect(text).toContain(part);
+    for (const part of ["E160B stays a letter", "the plan", "a.swift (+3 -1, code)", "+let x = 1", "### AGENTS.md", "q1: Keep the old format?"])
+      expect(text).toContain(part);
     expect(text).toContain("````\nUse ``` fences ```\n````");
+  });
+
+  it("gives one rubric per kind of file the change touches", () => {
+    const text = reviewPrompt({ ...pack, rubrics: [rubricFor("code", none), rubricFor("doc", none)] });
+    expect(text).toContain("## Rubric for code files (checks: bug, tests-prove-it");
+    expect(text).toContain("## Rubric for doc files (checks: says-what-the-code-does");
+    expect(text).not.toContain("Rubric for skill files");
   });
 });
 
 describe("eventOfReview", () => {
   const criteria = criteriaOf(["E160B stays a letter", "tests cover it"]);
-  const rubric = rubricOf(DEFAULT_RUBRIC);
-  const pass = (id: string) => ({ id, grade: "pass", where: ["a.swift:4"], test: "keepsE160B", says: "the regex keeps it", limit: null });
-  const finding = { rule: "bug", path: "a.swift", line: 4, what: "eats B", why: "wrong code" };
-  const review = (form: object) => eventOfReview(form, sha, criteria, rubric);
+  const brief: Brief = { criteria, decisions: pack.decisions, rubrics: [rubricFor("code", none)], ruleFiles: ["AGENTS.md"] };
+  const place = { file: "a.swift", first: 4, last: 4 };
+  const pass = (id: string) => ({ id, grade: "pass", where: [place], says: "the regex keeps it; test keepsE160B", limit: null });
+  const found = (source: string, ref: string, more: object = {}) => ({
+    kind: "code",
+    source,
+    ref,
+    file: null,
+    fault: "eats B",
+    at: place,
+    proof: "ran it on E160B",
+    wants: "E160B keeps its B",
+    seen: "ran",
+    ...more,
+  });
+  const review = (form: object) => eventOfReview(form, sha, brief);
+  const refused = (form: object) => {
+    const answer = review({ findings: [], skipped: [], ...form });
+    return "refused" in answer ? answer.refused : "";
+  };
 
   it("passes when every row passes and nothing is found, at each line's version", () => {
-    expect(review({ rows: [pass("c1"), pass("c2")], findings: [] })).toEqual({
+    expect(review({ rows: [pass("c1"), pass("c2")], findings: [], skipped: [] })).toEqual({
       event: { _tag: "ReviewPassed", sha, judged: [{ id: "c1", version: 1 }, { id: "c2", version: 1 }] },
     });
   });
 
-  it("fails on a failed row or any finding, and says which", () => {
-    expect(review({ rows: [pass("c1"), { ...pass("c2"), grade: "fail", where: [], says: "no test" }], findings: [finding, { ...finding, line: null }] })).toEqual({
-      event: { _tag: "ReviewFailed", sha, findings: ["c2 not met — no test", "[bug] a.swift:4 — eats B — wrong code", "[bug] a.swift — eats B — wrong code"] },
+  it("fails on a failed row, keeps every row's grade, and makes each finding no line covers a line of its own", () => {
+    const answer = review({
+      rows: [pass("c1"), { ...pass("c2"), grade: "fail", where: [] }],
+      findings: [found("criterion", "c2", { at: null, fault: "no test", wants: "a test fails without the change" }), found("check", "bug")],
+      skipped: [{ what: "the iPad layout", why: "no simulator" }],
+    });
+    expect(answer).toEqual({
+      event: {
+        _tag: "ReviewFailed",
+        sha,
+        findings: [
+          "c2 not met — no test — shows: ran it on E160B (ran) — wants: a test fails without the change",
+          "[bug] a.swift:4 — eats B — shows: ran it on E160B (ran) — wants: E160B keeps its B",
+        ],
+        rows: [
+          { id: "c1", version: 1, grade: "pass" },
+          { id: "c2", version: 1, grade: "fail" },
+        ],
+        found: ["E160B keeps its B"],
+        skipped: ["the iPad layout — no simulator"],
+      },
     });
   });
 
   it("stops for the owner when a row could not be seen and nothing else is wrong", () => {
-    expect(review({ rows: [pass("c1"), { ...pass("c2"), grade: "unseen", where: [], says: "needs a device" }], findings: [] })).toMatchObject({
+    expect(review({ rows: [pass("c1"), { ...pass("c2"), grade: "unseen", where: [], says: "needs a device" }], findings: [], skipped: [] })).toMatchObject({
       event: { _tag: "Stuck" },
     });
   });
 
-  it("refuses a sheet with a missing, unknown or doubled row, a pass with no lines or a limit, or an unknown rule", () => {
-    const text = (form: object) => {
-      const answer = review(form);
-      return "refused" in answer ? answer.refused : "";
-    };
-    expect(text({ rows: [pass("c1")], findings: [] })).toContain("c2 has no row");
-    expect(text({ rows: [pass("c1"), pass("c2"), pass("c7")], findings: [] })).toContain("c7 is not a done-when id");
-    expect(text({ rows: [pass("c1"), pass("c1"), pass("c2")], findings: [] })).toContain("more than one row");
-    expect(text({ rows: [pass("c1"), { ...pass("c2"), where: [] }], findings: [] })).toContain("nothing in where");
-    expect(text({ rows: [pass("c1"), { ...pass("c2"), limit: "except iPad" }], findings: [] })).toContain("a limit is not a pass");
-    expect(text({ rows: [pass("c1"), pass("c2")], findings: [{ ...finding, rule: "style" }] })).toContain('rule "style"');
-    expect(text({ pass: true })).toContain("does not fit");
-  });
-});
-
-describe("rubric", () => {
-  it("reads rule ids, and falls back to çırak's when a repo's names none", () => {
-    expect(rubricOf(DEFAULT_RUBRIC).ids).toEqual(["bug", "tests-prove-it", "no-silent-catch", "no-guess-on-unknown", "smallest-change", "no-secret", "repo-rules"]);
-    expect(chooseRubric("# ours\n\n- **no-force-unwrap**: no `!` on optionals\n").ids).toEqual(["no-force-unwrap"]);
-    expect(chooseRubric("just prose").ids).toContain("bug");
+  it("fails nothing on a finding against a decision, and hands the owner both sides", () => {
+    const answer = review({ rows: [pass("c1"), pass("c2")], findings: [found("decision", "q1", { at: null })], skipped: [] });
+    expect(answer).toMatchObject({ event: { _tag: "ReviewPassed", disputes: [expect.stringContaining("You decided (q1): Keep the old format? → No, drop it.")] } });
   });
 
-  it("puts the rubric in the prompt", () => {
-    expect(reviewPrompt(pack)).toContain("rule ids: bug, tests-prove-it");
-    expect(reviewPrompt(pack)).toContain("`c1 v1` E160B stays a letter");
-  });
-});
-
-describe("several reviewers and advice", () => {
-  const criteria = criteriaOf(["one", "two"]);
-  const row = (id: string, grade: "pass" | "fail" | "unseen") => ({ id, grade, where: ["a.ts:1"], test: null, says: grade, limit: null });
-  const finding = (rule: string, line: number) => ({ rule, path: "a.ts", line, what: "w", why: "y" });
-
-  it("joins sheets: a row passes only if all passed, and a finding at one place counts once", () => {
-    const a: Sheet = { rows: [row("c1", "pass"), row("c2", "unseen")], findings: [finding("bug", 3)] };
-    const b: Sheet = { rows: [row("c1", "fail"), row("c2", "pass")], findings: [finding("bug", 3), finding("no-secret", 9)] };
-    const joined = joinSheets([a, b]);
-    expect(joined.rows.map((r) => [r.id, r.grade])).toEqual([["c1", "fail"], ["c2", "unseen"]]);
-    expect(joined.findings.map((f) => f.rule)).toEqual(["bug", "no-secret"]);
-  });
-
-  it("passes with advice when every finding is under a rule that only advises", () => {
-    const sheet: Sheet = { rows: [row("c1", "pass"), row("c2", "pass")], findings: [finding("smallest-change", 4)] };
-    expect(verdictOf(sheet, sha, criteria)).toMatchObject({ _tag: "ReviewFailed" });
-    expect(verdictOf(sheet, sha, criteria, new Set(["smallest-change"]))).toEqual({
-      _tag: "ReviewPassed",
-      sha,
-      judged: [{ id: "c1", version: 1 }, { id: "c2", version: 1 }],
-      advice: ["[smallest-change] a.ts:4 — w — y"],
+  it("passes with advice when every finding is under a check that only advises", () => {
+    const form = { rows: [pass("c1"), pass("c2")], findings: [found("check", "smallest-change")], skipped: [] };
+    expect(eventOfReview(form, sha, brief)).toMatchObject({ event: { _tag: "ReviewFailed" } });
+    expect(eventOfReview(form, sha, brief, new Set(["smallest-change"]))).toMatchObject({
+      event: { _tag: "ReviewPassed", advice: [expect.stringMatching(/^\[smallest-change\] a\.swift:4/)] },
     });
   });
 
-  it("reads a finding's rule back, and none from an unmet row", () => {
-    expect(ruleOf("[no-silent-catch] a.ts:4 — w — y")).toBe("no-silent-catch");
-    expect(ruleOf("c2 not met — no test")).toBeNull();
-  });
-
-  it("gives a focused reviewer its focus, and still asks for the whole sheet", () => {
-    const text = reviewPrompt(pack, FOCUSES[1]);
-    expect(text).toContain("spend most of your reading on: tests");
-    expect(text).toContain("every done-when id gets a row");
-    expect(reviewPrompt(pack)).not.toContain("Your focus");
+  it("refuses a form that does not hold together", () => {
+    expect(refused({ rows: [pass("c1")] })).toContain("c2 has no row");
+    expect(refused({ rows: [pass("c1"), pass("c2"), pass("c7")] })).toContain("c7 is not a done-when id");
+    expect(refused({ rows: [pass("c1"), pass("c1"), pass("c2")] })).toContain("c1 has 2 rows");
+    expect(refused({ rows: [pass("c1"), { ...pass("c2"), where: [] }] })).toContain("nothing in where");
+    expect(refused({ rows: [pass("c1"), { ...pass("c2"), limit: "except iPad" }] })).toContain("A limit is never a pass");
+    expect(refused({ rows: [pass("c1"), { ...pass("c2"), grade: "fail" }] })).toContain("no finding from it says what has to change");
+    expect(refused({ rows: [pass("c1"), pass("c2")], findings: [found("criterion", "c2")] })).toContain("graded pass, and a finding comes from it");
+    expect(refused({ rows: [pass("c1"), pass("c2")], findings: [found("check", "style")] })).toContain('check "style"');
+    expect(refused({ rows: [pass("c1"), pass("c2")], findings: [found("check", "plain-words", { kind: "doc" })] })).toContain("owes only code");
+    expect(refused({ rows: [pass("c1"), pass("c2")], findings: [found("rule", "no x", { file: "CLAUDE.md" })] })).toContain("not one of the repo's rule files");
+    expect(refused({ rows: [pass("c1"), pass("c2")], findings: [found("decision", "q9")] })).toContain('decision "q9"');
+    expect(refused({ rows: [pass("c1"), { ...pass("c2"), where: [{ file: "a", first: 5, last: 2 }] }] })).toContain("not lines");
+    expect(refused({ pass: true })).toContain("does not fit");
   });
 });
 
+describe("review-made criteria", () => {
+  it("adds what a finding wants as a line of its own, under the next id, and never twice", () => {
+    const criteria = criteriaOf(["one"]);
+    const once = withFound(criteria, ["E160B keeps its B."]);
+    expect(once).toEqual([...criteria, { id: "c2", version: 1, text: "E160B keeps its B", by: "review" }]);
+    expect(withFound(once, ["E160B  keeps its B", "no crash on empty"]).map((c) => c.id)).toEqual(["c1", "c2", "c3"]);
+  });
+});
+
+describe("rubrics", () => {
+  it("reads each file's kind as tea does", () => {
+    expect(kindOf("src/a.ts")).toBe("code");
+    expect(kindOf("docs/runs.md")).toBe("doc");
+    expect(kindOf("skills/cirak/SKILL.md")).toBe("skill");
+    expect(kindOf(".claude/agents/x.md")).toBe("skill");
+    expect(kindsOf(["README.md", "a.ts"])).toEqual(["code", "doc"]);
+  });
+
+  it("uses the repo's own rubric when it names a check, else çırak's", () => {
+    expect(checksOf(DEFAULT_RUBRICS.code)).toEqual(["bug", "tests-prove-it", "no-silent-catch", "no-guess-on-unknown", "smallest-change", "no-secret"]);
+    const own = (file: string) => (file === ".cirak/rubric.md" ? "# ours\n\n- **no-force-unwrap**: no `!`\n" : null);
+    expect(rubricFor("code", own)).toMatchObject({ ids: ["no-force-unwrap"], own: ".cirak/rubric.md" });
+    expect(rubricFor("code", () => "just prose")).toMatchObject({ ids: expect.arrayContaining(["bug"]), own: null });
+    expect(rubricFor("skill", none).ids).toEqual(["one-reading", "says-when", "no-hidden-power", "no-secret"]);
+  });
+
+  it("reads a finding's check back, and none from any other kind of finding", () => {
+    expect(ruleOf("[no-silent-catch] a.ts:4 — w — shows: p — wants: y")).toBe("no-silent-catch");
+    expect(ruleOf("c2 not met — no test")).toBeNull();
+    expect(ruleOf("deviation (regex) — w")).toBeNull();
+  });
+});
+
+describe("decisionsOf", () => {
+  it("numbers the owner's answers in the order asked", () => {
+    expect(
+      decisionsOf([
+        { _tag: "Asked", question: "A or B?" },
+        { _tag: "Answered", answer: "A" },
+        { _tag: "Asked", question: "Now?" },
+        { _tag: "Answered", answer: "later" },
+      ]),
+    ).toEqual([
+      { id: "q1", ask: "A or B?", answer: "A" },
+      { id: "q2", ask: "Now?", answer: "later" },
+    ]);
+  });
+});

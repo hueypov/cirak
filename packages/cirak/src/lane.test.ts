@@ -125,6 +125,28 @@ describe("lane", () => {
     expect(capped).toMatchObject({ _tag: "Parked", reason: "3 fix rounds used and it still fails" });
   });
 
+  it("makes what a review found that no line covers a line of its own, which merge then needs", () => {
+    const lane = fold([...toReview, { _tag: "ReviewFailed", sha: A, findings: ["[bug] x — y"], found: ["empty input gives an empty list"] }], rules);
+    expect(lane._tag === "Fix" && lane.brief.criteria).toEqual([
+      { id: "c1", version: 1, text: "README has a Scripts section" },
+      { id: "c2", version: 1, text: "empty input gives an empty list", by: "review" },
+    ]);
+  });
+
+  it("waits on the owner when a review questions their decision, then goes on as they say", () => {
+    const disputes = ["You decided (q1): A → B. The review says: wrong"] as const;
+    const asked = fold([...toReview, { _tag: "ReviewPassed", sha: A, judged: [{ id: "c1", version: 1 }], disputes }], rules);
+    expect(asked).toMatchObject({ _tag: "AwaitDecision", disputes, then: { _tag: "Ship" } });
+    expect(moverOf(asked)).toBe("person");
+    expect(apply(asked, { _tag: "DecisionKept" }, rules)).toMatchObject({ _tag: "Ship", pr: 7, sha: A });
+    expect(apply(asked, { _tag: "DecisionChanged", note: "use C" }, rules)).toMatchObject({
+      _tag: "Fix",
+      round: 1,
+      problem: { from: "review", findings: ["The owner changed a decision the review questioned: use C"] },
+    });
+    expect(() => apply(asked, { _tag: "ShipApproved" }, rules)).toThrow(Refused);
+  });
+
   it("resumes into a fresh check when the person fixed what was outside the PR", () => {
     const parked = fold(
       [
