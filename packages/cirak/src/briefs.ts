@@ -2,14 +2,14 @@
  * The prompt each agent step gets: short, and only what that step needs. Every brief ends by telling the agent the one
  * `cirak record` line that finishes its step, so the agent records its own result and the operator only relays.
  */
-import type { Config } from "./config.ts";
+import { type Config, testCheckOf } from "./config.ts";
 import type { IssueInfo, Repo } from "./forge.ts";
 import { repoText } from "./forge.ts";
 import { listOf } from "./criteria.ts";
 import { buildsOf, type Lane } from "./lane.ts";
 import { REPORT_SHAPE } from "./report.ts";
 
-export type AgentLane = Extract<Lane, { _tag: "Build" | "Fix" }>;
+export type AgentLane = Extract<Lane, { _tag: "Tests" | "Build" | "Fix" }>;
 
 const list = (lines: ReadonlyArray<string>) => lines.map((line) => `- ${line}`).join("\n");
 
@@ -32,21 +32,29 @@ const fixedLine = (repo: Repo, issue: number) =>
   ${REPORT_SHAPE}
 The summary is what you fixed; deviations are where the fix left the plan (often none). Then run
   \`cirak fixed --repo ${repoText(repo)} --issue ${issue} --report-file <that file>\`
-which pushes to the PR. If it refuses, do what it says and run it again.`;
+which saves it on the lane (and pushes it, once the PR is open). If it refuses, do what it says and run it again.`;
 
 type BuildLane = Extract<Lane, { _tag: "Build" }>;
+
+/** The tests a builder must make pass: written first, and failing now. Empty when the plan has none. */
+const testsOf = (lane: BuildLane) => {
+  const tests = lane.brief.tests;
+  if (tests._tag !== "Proven") return "";
+  return `Tests come first: the lane starts with a commit that adds tests which fail now (${tests.files.join(", ")}). Make them pass. Do not change them; if you truly must, list each changed test file in deviations with why, or code refuses your build.\n`;
+};
 
 /** Where the builder's copy starts, and what of the plan it builds. */
 const taskOf = (lane: BuildLane) => {
   const count = buildsOf(lane.brief);
-  if (count === 1) return "Your copy is at the default branch's tip. Implement the plan. ";
+  const start = lane.brief.tests._tag === "Proven" ? "Your copy is at the tests' commit, on top of the default branch." : "Your copy is at the default branch's tip.";
+  if (count === 1) return `${start} Implement the plan. ${testsOf(lane)}`;
   const task = lane.brief.tasks[lane.task]!;
   const at =
     lane.task === 0
-      ? "Your copy is at the default branch's tip."
+      ? start
       : `Your copy has tasks 1–${lane.task} built and committed by earlier builders; build on them.`;
   const last = lane.task === count - 1 ? " This is the last task: your report's summary is the PR's, so cover the whole change." : "";
-  return `The plan is split into ${count} tasks, each built by its own builder. ${at} Build task ${lane.task + 1} only: "${task.title}" (done-when ${task.criteria.join(", ") || "none"}; files: ${task.files.join(", ") || "none"}). Leave later tasks to their builders.${last}\n`;
+  return `The plan is split into ${count} tasks, each built by its own builder. ${at} Build task ${lane.task + 1} only: "${task.title}" (done-when ${task.criteria.join(", ") || "none"}; files: ${task.files.join(", ") || "none"}). Leave later tasks to their builders.${last}\n${testsOf(lane)}`;
 };
 
 const STUCK = '{"_tag":"Stuck","reason":"<one line>"}';
@@ -56,6 +64,26 @@ export const briefOf = (lane: AgentLane, repo: Repo, issue: number, info: IssueI
   const r = (events: ReadonlyArray<string>) => record(repo, issue, lane._tag, [...events, STUCK]);
 
   switch (lane._tag) {
+    case "Tests": {
+      const what = lane.brief.tests._tag === "None" ? [] : lane.brief.tests.what;
+      const check = testCheckOf(config);
+      return `${head}
+Step: TESTS, before any build. Write the tests below, and commit them. Change only test files: code refuses any other. Each test must fail now, since the change is not built yet, and pass once the plan is built. Code then runs the test check${check ? ` (\`${check.run.join(" ")}\`)` : ""} at your commit and sends the tests back if they already pass.
+${lane.note ? `Your last tests were sent back: ${lane.note}\n` : ""}Tests to write:
+${list(what)}
+Done when (what the change must do):
+${listOf(lane.brief.criteria)}
+Plan (for you to read; do not build it):
+${lane.brief.plan}
+
+Do not push. When the tests are committed, run
+  \`cirak tested --repo ${repoText(repo)} --issue ${issue}\`
+It saves your commit on the lane. If it refuses, do what it says and run it again.
+
+${COMMON}
+
+If you cannot finish, instead: ${r([])}`;
+    }
     case "Build":
       return `${head}
 Step: BUILD. ${taskOf(lane)}Make the checks pass, and commit:

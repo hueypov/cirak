@@ -10,8 +10,9 @@
  *   cirak check --pr N                       run the repo's checks at a PR's head, no lane
  *   cirak config                             the settings in force here, and the files they came from
  *   cirak workspace --issue N --step S       a fresh worktree for one agent step; prints its path
- *   cirak built --issue N --report-file F    the builder is done: push, open the PR, keep Built
- *   cirak fixed --issue N --report-file F    the fixer is done: push to the PR, keep Fixed
+ *   cirak tested --issue N                   the test writer is done: save its commit on the lane, keep TestsWritten
+ *   cirak built --issue N --report-file F    the builder is done: save its commits on the lane, keep Built
+ *   cirak fixed --issue N --report-file F    the fixer is done: save it on the lane (push, once the PR is open), keep Fixed
  *   cirak operator --issue N                 the operator's T3 target and its fixed prompt (JSON)
  *   cirak rate --issue N --finding K --as W  the owner's word on a finding of the last review: fix or noise
  *   cirak rules                              the rubric's rules, the owner's ratings, and which only advise
@@ -157,7 +158,15 @@ const built = Command.make("built", { repo: repoFlag, issue: issueFlag, report: 
   Effect.gen(function* () {
     const t = yield* target(repo, issue);
     const lane = yield* Work.built(t, here(), yield* readReport(report));
-    yield* Console.log(`pushed and opened the PR; the lane is at ${lane._tag}`);
+    yield* Console.log(`saved your commits; the lane is at ${lane._tag}`);
+  }).pipe(Effect.provide(live)),
+);
+
+const tested = Command.make("tested", { repo: repoFlag, issue: issueFlag }, ({ repo, issue }) =>
+  Effect.gen(function* () {
+    const t = yield* target(repo, issue);
+    const lane = yield* Work.tested(t, here());
+    yield* Console.log(`saved your tests; the lane is at ${lane._tag}`);
   }).pipe(Effect.provide(live)),
 );
 
@@ -165,7 +174,7 @@ const fixed = Command.make("fixed", { repo: repoFlag, issue: issueFlag, report: 
   Effect.gen(function* () {
     const t = yield* target(repo, issue);
     const lane = yield* Work.fixed(t, here(), yield* readReport(report));
-    yield* Console.log(`pushed to the PR; the lane is at ${lane._tag}`);
+    yield* Console.log(`saved your fix; the lane is at ${lane._tag}`);
   }).pipe(Effect.provide(live)),
 );
 
@@ -282,7 +291,7 @@ const work = Command.make(
       const place: Place =
         lane._tag === "Fix"
           ? { _tag: "Lane", home: { ...home, published: lane.pr !== null } }
-          : lane._tag === "Build" && lane.task > 0
+          : lane._tag === "Build" && (lane.task > 0 || lane.brief.tests._tag === "Proven")
             ? { _tag: "Lane", home: { ...home, published: false } }
             : { _tag: "Default" };
       const path = yield* Effect.try({
@@ -317,6 +326,7 @@ export const command = Command.make("cirak").pipe(
     init,
     next,
     record,
+    tested,
     built,
     fixed,
     rate,

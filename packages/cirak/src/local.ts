@@ -80,6 +80,10 @@ export const committed = (root: string, path: string): string | null => {
 export const changedFiles = (root: string, sha: string): ReadonlyArray<string> =>
   must(root, "diff", "--name-only", `refs/cirak/base...${sha}`).split("\n").filter(Boolean);
 
+/** Which of `paths` `at`'s HEAD changes since commit `from`. */
+export const changedSince = (at: string, from: string, paths: ReadonlyArray<string>): ReadonlyArray<string> =>
+  paths.length === 0 ? [] : must(at, "diff", "--name-only", from, "HEAD", "--", ...paths).split("\n").filter(Boolean);
+
 /** What `sha` changes against the default branch as last fetched, as a diff with no context lines. */
 export const diffOf = (root: string, sha: string): string => {
   const done = spawnSync("git", ["-C", root, "diff", "-U0", "--no-color", `refs/cirak/base...${sha}`], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });

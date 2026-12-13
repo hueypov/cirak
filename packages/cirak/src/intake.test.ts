@@ -108,6 +108,8 @@ describe("eventOfPlan", () => {
   it("needs a test, or a reason for none", () => {
     expect(problems({ ...good, tests: [] })).toContain("tests is empty");
     expect(plan({ ...good, tests: [], noTestsWhy: "docs only" })).toHaveProperty("event");
+    expect(plan(good)).toMatchObject({ event: { tests: ["E160B parses as a code"] } });
+    expect(plan({ ...good, tests: [], noTestsWhy: "docs only" })).not.toHaveProperty("event.tests");
   });
 
   it("changes the done-when list only when the owner asked, keeping ids and bumping versions", () => {

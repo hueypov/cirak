@@ -4,7 +4,8 @@
  */
 import { Effect } from "effect";
 import { type AgentLane, briefOf, followUpOf } from "./briefs.ts";
-import { checkAt } from "./check.ts";
+import { checkAt, runCheck } from "./check.ts";
+import { isTestPath, silentTestChanges } from "./tests.ts";
 import { type Ci, ciOf, redText } from "./ci.ts";
 import { CODEOWNERS_FILES, ownedOf, ownerRulesOf } from "./codeowners.ts";
 import { examReasons } from "./exam.ts";
@@ -16,6 +17,7 @@ import {
   aheadOfBase,
   catchUp,
   changedFiles,
+  changedSince,
   committed,
   diffOf,
   contains,
@@ -39,7 +41,7 @@ import { eventOfPlan, eventOfTriage, MAX_OTHERS, packIntake, planForm, planPromp
 import { FOCUSES, gateReview, joinSheets, packReview, readSheet, reviewForm, reviewPrompt, ruleOf, verdictOf } from "./review.ts";
 import { adviseOf, modeOf, type RatingWord, talliesOf } from "./ratings.ts";
 import { chooseRubric, RUBRIC_FILE } from "./rubric.ts";
-import { type AgentStep, type Config, rulesOf, type Target as T3Target, targetOf } from "./config.ts";
+import { type AgentStep, type Config, rulesOf, type Target as T3Target, targetOf, testCheckOf } from "./config.ts";
 import { Forge, type Repo } from "./forge.ts";
 import { agentEvents, buildsOf, type Event, type Lane, moverOf, personEvents, type Step } from "./lane.ts";
 import { type Kept, Store, StoreError } from "./store.ts";
@@ -83,7 +85,13 @@ const commentOf = (event: Event, lane: Lane): string => {
       case "Planned":
         return `Plan ready. Say **ok** in your chat (or \`cirak approve\`) to build it.\n\n${event.plan}`;
       case "PlanApproved":
-        return "Plan approved. Building.";
+        return lane._tag === "Tests" ? "Plan approved. Writing the tests first." : "Plan approved. Building.";
+      case "TestsWritten":
+        return `Tests written at ${short(event.sha)}:\n${event.files.map((f) => `- ${f}`).join("\n")}\n\nChecking that they fail before the change.`;
+      case "TestsProven":
+        return `The tests fail before the change, as they should. Building.\n\n<details><summary>how they fail</summary>\n\n\`\`\`\n${event.failing}\n\`\`\`\n</details>`;
+      case "TestsWeak":
+        return `Tests sent back: ${event.why}`;
       case "PlanChangesAsked":
         return `Plan changes asked: ${event.note}`;
       case "TaskBuilt":
@@ -416,6 +424,7 @@ const runCode = (t: Target, kept: Kept): Effect.Effect<CodeRan, unknown, Store |
       return yield* move(t, kept, yield* review(t, lane, issue));
     }
     if (lane._tag === "Publish") return yield* move(t, kept, yield* publish(t, kept, lane));
+    if (lane._tag === "ProveTests") return yield* move(t, kept, yield* proveTests(t, lane));
     if (lane._tag === "Ship") {
       const pr = yield* forge.pr(t.repo, lane.pr);
       if (pr.state === "closed") return yield* move(t, kept, { _tag: "Stuck", reason: `PR #${lane.pr} was closed` });
@@ -449,6 +458,27 @@ const runCode = (t: Target, kept: Kept): Effect.Effect<CodeRan, unknown, Store |
     }
     return kept;
   });
+
+/** Runs the test check at the tests' commit: it must fail, since nothing is built yet. A pass sends the tests back. */
+const proveTests = (t: Target, lane: Extract<Lane, { _tag: "ProveTests" }>) =>
+  Effect.gen(function* () {
+    const check = testCheckOf(t.config);
+    if (check === null) return { _tag: "Stuck", reason: "the repo has no test check now ([checks] tests in .cirak.toml)" } satisfies Event;
+    const head = yield* tryOr(() => tipOf(t.root, homeOf(t, null)));
+    if (head !== lane.sha) return { _tag: "Stuck", reason: `the lane moved to ${short(head)} after the tests at ${short(lane.sha)}` } satisfies Event;
+    const ran = runCheck(t.root, lane.sha, check, t.config);
+    switch (ran._tag) {
+      case "Failed":
+        return { _tag: "TestsProven", failing: ran.output } satisfies Event;
+      case "Passed":
+        return {
+          _tag: "TestsWeak",
+          why: `${check.name} already passes with the new tests, before any build: they do not test the change (or it is already done). Write tests that fail until the plan is built.`,
+        } satisfies Event;
+      case "Broken":
+        return { _tag: "Stuck", reason: `could not run ${check.name}: ${ran.why}` } satisfies Event;
+    }
+  }).pipe(Effect.catch((why: string) => Effect.succeed({ _tag: "Stuck", reason: `could not prove the tests: ${why}` } satisfies Event)));
 
 /**
  * Puts the reviewed lane on origin and opens its PR, with the builder's summary and every deviation. A PR already open
@@ -506,7 +536,9 @@ export type Next =
   /** Code waits on GitHub (CI): run `next` again. */
   | { readonly mover: "wait"; readonly step: Step; readonly at: number; readonly why: string };
 
+/** The test writer runs on the builder's settings: it reads the plan as closely. */
 const stepModel: Record<AgentLane["_tag"], AgentStep> = {
+  Tests: "build",
   Build: "build",
   Fix: "fix",
 };
@@ -517,6 +549,7 @@ const answer = (t: Target, kept: Kept) =>
     const lane = kept.lane;
     const at = kept.events.length;
     switch (lane._tag) {
+      case "Tests":
       case "Build":
       case "Fix": {
         const info = yield* forge.issue(t.repo, t.issue);
@@ -564,6 +597,7 @@ const answer = (t: Target, kept: Kept) =>
       case "Plan":
       case "Check":
       case "Review":
+      case "ProveTests":
       case "Publish":
       case "Ship":
         return yield* Effect.die(`next stopped at the code step ${lane._tag}`);
@@ -663,18 +697,49 @@ export const built = (t: Target, at: string, report: Report) =>
     if (lane._tag !== "Build") return yield* refuse(`the lane is at ${lane._tag}, not Build`);
     const dirty = yield* gitOr(() => uncommitted(at));
     if (dirty.length > 0) return yield* refuse(`commit your changes first:\n${dirty.join("\n")}`);
-    if (lane.task === 0) {
+    const tests = lane.brief.tests;
+    if (lane.task === 0 && tests._tag !== "Proven") {
       if ((yield* gitOr(() => aheadOfBase(at))) === 0) return yield* refuse("nothing is committed on top of the default branch");
     } else {
       const tip = yield* gitOr(() => tipOf(t.root, homeOf(t, null)));
-      if (!(yield* gitOr(() => contains(at, tip))))
-        return yield* refuse(`your copy does not have the last task's commits (${short(tip)}): start from \`cirak workspace\``);
-      if ((yield* gitOr(() => headOf(at))) === tip) return yield* refuse("nothing is committed on top of the last task");
+      const what = lane.task === 0 ? "the tests' commit" : "the last task's commits";
+      if (!(yield* gitOr(() => contains(at, tip)))) return yield* refuse(`your copy does not have ${what} (${short(tip)}): start from \`cirak workspace\``);
+      if ((yield* gitOr(() => headOf(at))) === tip) return yield* refuse(`nothing is committed on top of ${what}`);
+    }
+    if (tests._tag === "Proven") {
+      const changed = yield* gitOr(() => changedSince(at, tests.sha, tests.files));
+      const silent = silentTestChanges(changed, [...lane.brief.deviations, ...report.deviations]);
+      if (silent.length)
+        return yield* refuse(
+          `you changed the tests written first: ${silent.join(", ")}. Undo that, or, if it is truly needed, add a deviation that names each file and says why.`,
+        );
     }
     yield* saveFrom(t, at, null);
     const deviations = report.deviations.length ? { deviations: report.deviations } : {};
     if (lane.task < buildsOf(lane.brief) - 1) return (yield* move(t, kept, { _tag: "TaskBuilt", ...deviations })).lane;
     return (yield* move(t, kept, { _tag: "Built", summary: report.summary, ...deviations })).lane;
+  });
+
+/** The test writer is done: code saves its commit on the lane and keeps TestsWritten. Refused for a commit that changes anything but tests. */
+export const tested = (t: Target, at: string) =>
+  Effect.gen(function* () {
+    const store = yield* Store;
+    const kept = yield* store.read(t.repo, t.issue, rulesOf(t.config));
+    const lane = kept.lane;
+    if (lane._tag !== "Tests") return yield* refuse(`the lane is at ${lane._tag}, not Tests`);
+    const dirty = yield* gitOr(() => uncommitted(at));
+    if (dirty.length > 0) return yield* refuse(`commit your changes first:\n${dirty.join("\n")}`);
+    if ((yield* gitOr(() => aheadOfBase(at))) === 0) return yield* refuse("nothing is committed on top of the default branch");
+    const head = yield* gitOr(() => headOf(at));
+    if (!(yield* gitOr(() => inProject(t.root, head))))
+      return yield* refuse(`your copy's commit ${short(head)} is not in the project's git: work in the copy \`cirak workspace\` gives`);
+    const files = yield* gitOr(() => changedFiles(t.root, head));
+    const other = files.filter((f) => !isTestPath(f));
+    if (other.length) return yield* refuse(`a test writer changes only test files, and this changes: ${other.join(", ")}. Undo those, then again.`);
+    const [first, ...rest] = files;
+    if (first === undefined) return yield* refuse("the commit changes no file");
+    yield* saveFrom(t, at, null);
+    return (yield* move(t, kept, { _tag: "TestsWritten", sha: head, files: [first, ...rest] })).lane;
   });
 
 /** The fixer is done: code saves its copy on the lane (and pushes it, once the PR is open) and keeps Fixed. Refused if the copy is behind the lane. */

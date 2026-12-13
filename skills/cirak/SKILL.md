@@ -8,7 +8,8 @@ description: Hand an issue to çırak and carry it to a merged PR — triage, pl
 You are the owner's chat. You file the issue, start the operator, and relay what only the owner can answer. You never
 build, review or merge yourself: `cirak` decides every step. Triage, plan, checks and review run inside `cirak next` as
 lean runs; build and fix run as T3 children on their own models. A big plan may split into up to 4 tasks, each
-built by a fresh child, one after another; the owner still approves the plan once. The work stays on this machine
+built by a fresh child, one after another; the owner still approves the plan once. When the plan names tests and
+the repo has a test check, a child writes the tests first and code proves they fail before any build. The work stays on this machine
 until checks and review pass; only then does code push it and open the PR. Before the checks, code merges the default
 branch into the work; a conflict becomes a fix round.
 

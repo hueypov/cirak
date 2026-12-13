@@ -42,6 +42,8 @@ const File = Schema.Struct({
     Schema.Struct({
       install: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
       within: Schema.optionalKey(Schema.Int.pipe(Schema.check(Schema.isGreaterThan(0)))),
+      /** The name of the check that runs the tests, when no single check's name says "test". */
+      tests: Schema.optionalKey(Schema.NonEmptyString),
       run: Schema.optionalKey(Schema.Array(Schema.Struct({ name: Schema.NonEmptyString, run: Command }))),
     }),
   ),
@@ -93,6 +95,8 @@ export type Config = {
   readonly focusFrom: number;
   /** More files that judge the work, beyond çırak's own list (exam.ts): changing one waits on the owner. */
   readonly exam: ReadonlyArray<string>;
+  /** `[checks] tests`: the check that runs the tests, by name; null to find it by name (testCheckOf). */
+  readonly testCheck: string | null;
   /** Where each value came from, for `cirak config`. */
   readonly files: ReadonlyArray<string>;
 };
@@ -116,6 +120,7 @@ export const defaults: Config = {
   rounds: 10,
   focusFrom: 400,
   exam: [],
+  testCheck: null,
   files: [],
 };
 
@@ -152,6 +157,7 @@ export const layer = (config: Config, file: File, path: string): Config => ({
   rounds: file.fix?.rounds ?? config.rounds,
   focusFrom: file.review?.focus_from ?? config.focusFrom,
   exam: file.exam?.paths ?? config.exam,
+  testCheck: file.checks?.tests ?? config.testCheck,
   files: [...config.files, path],
 });
 
@@ -170,4 +176,15 @@ export const load = (root: string): Config => {
 export const loadCommitted = (text: string | null, label: string): Config =>
   text === null ? withUser() : layer(withUser(), decodeText(text, label), label);
 
-export const rulesOf = (config: Config): Rules => ({ rounds: config.rounds, askBeforeShip: config.ship.ask });
+/** The check that runs the tests: the one `[checks] tests` names, else the only check whose name says "test"; else none. */
+export const testCheckOf = (config: Config): Config["checks"][number] | null => {
+  if (config.testCheck !== null) return config.checks.find((c) => c.name === config.testCheck) ?? null;
+  const named = config.checks.filter((c) => /test/i.test(c.name));
+  return named.length === 1 ? named[0]! : null;
+};
+
+export const rulesOf = (config: Config): Rules => ({
+  rounds: config.rounds,
+  askBeforeShip: config.ship.ask,
+  testsFirst: testCheckOf(config) !== null,
+});

@@ -45,7 +45,7 @@ const run = (cwd: string, command: ReadonlyArray<string>, seconds: number) => {
   return { ok: done.status === 0, timedOut: false, output };
 };
 
-type Run =
+export type Run =
   | { readonly _tag: "Passed" }
   | { readonly _tag: "Failed"; readonly check: Check; readonly output: string }
   | { readonly _tag: "Broken"; readonly why: string };
@@ -72,6 +72,9 @@ const runAt = (root: string, commit: string, checks: ReadonlyArray<Check>, confi
     rmSync(at, { recursive: true, force: true });
   }
 };
+
+/** Runs one check at `sha`, a commit in the project's git, with the repo's install first. */
+export const runCheck = (root: string, sha: string, check: Check, config: Config): Run => runAt(root, sha, [check], config);
 
 /** Fetches PR `pr`'s head from `origin` and runs the checks there. `sha` is the head the caller expects. */
 export const checkPr = (root: string, pr: number, sha: string, config: Config): CheckResult => {
