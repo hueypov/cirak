@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { guard, guardedCopy, patchedPaths, refusal, unguardGone } from "./guard.ts";
+import { guard, guardedCopy, newerCopy, patchedPaths, refusal, unguardGone } from "./guard.ts";
 
 let root: string;
 let copy: string;
@@ -92,5 +92,16 @@ describe("marks", () => {
     rmSync(copy, { recursive: true });
     unguardGone();
     expect(guardedCopy("s-1")).toBeNull();
+  });
+});
+
+describe("newerCopy", () => {
+  it("names the newest copy of the same step, and nothing for the newest or another step", () => {
+    const work = join(root, "work");
+    for (const name of ["o-r-7-build-2", "o-r-7-build-10", "o-r-7-fix-3", "o-r-70-build-5", "o-r-7-build-x"]) mkdirSync(join(work, name));
+    expect(newerCopy(copy)).toBe(join(work, "o-r-7-build-10"));
+    expect(newerCopy(join(work, "o-r-7-build-10"))).toBeNull();
+    expect(newerCopy(join(work, "o-r-7-fix-3"))).toBeNull();
+    expect(newerCopy("/elsewhere/o-r-7-build-1")).toBeNull();
   });
 });

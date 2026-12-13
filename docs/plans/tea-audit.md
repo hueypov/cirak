@@ -58,11 +58,19 @@ Each follows tea's code, read first.
   `~/.claude/settings.json` and `~/.codex/config.toml`) checks each tool call of a marked session with tea's rules:
   reads and writes (Codex's `apply_patch` too) in the copy and the temp folders, links followed; no command that talks
   to GitHub or the network (`gh`, `git push`, `curl`…); no write outside by a command's shape; no second copy.
-  Unmarked sessions pass at once. Codex runs a hook only once the owner trusts it (`/hooks` in Codex). Not built:
-  tea's flock per copy, and killing the process tree.
+  Unmarked sessions pass at once. Codex runs a hook only once the owner trusts it (`/hooks` in Codex).
+  - One child per step (tea: a flock per copy): T3 starts our children, and the operator starts a new one only once the
+    last ended, so the newest copy for a step owns it. The guard refuses every call of a child whose step went to a
+    newer copy, and `cirak built` / `cirak fixed` refuse to save from it.
+  - Stray processes (tea: its guard stops the builder's whole tree): code stops every process whose folder is in a copy,
+    and what runs under it, once that copy's work is over: after `cirak built` / `cirak fixed`, for older copies when a
+    newer one is made, and when a lane's copies are swept (`src/strays.ts`).
 
-Left: tea's exam review (its reviewer reads the rule PR before the owner) is not built: the
-owner reads it.
+- **Exam review** (19, tea's `exam_review`): after the rule changes' PR lands, code runs the checks at its head (red
+  goes back to the writer), then one lean review against a line per change (`examCriteria`), judged by main's rules. A
+  finding goes back to the writer; only a pass reaches the owner.
+
+Nothing from the audit is left unbuilt.
 
 Choices that differ from tea, for the owner:
 
@@ -71,4 +79,3 @@ Choices that differ from tea, for the owner:
 - A mutant the owner lets live is not marked in the code: the lane remembers it. Tea's way is a `Stryker disable`
   comment the owner approves.
 - Mutation spans are the added lines only. Tea adds the lines of each existing property's code.
-- Tea also sends review findings that need a test to the test writer. Not built.

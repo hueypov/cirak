@@ -27,7 +27,8 @@ import { readFileSync } from "node:fs";
 import { Console, Effect, Layer, Option, Schema } from "effect";
 import { Command, Flag } from "effect/cli";
 import { checkPr } from "./check.ts";
-import { guard } from "./guard.ts";
+import { guard, handedOn, newerCopy } from "./guard.ts";
+import { stopLeftIn } from "./strays.ts";
 import { committed, type Place, workspace } from "./local.ts";
 import { load, loadCommitted, targetOf } from "./config.ts";
 import { githubPath, readFacts } from "./facts.ts";
@@ -154,18 +155,29 @@ const readReport = (file: string) =>
     return "report" in read ? read.report : yield* Effect.fail(new UsageError({ why: `${read.refused}. Fix the file, then run this again.` }));
   });
 
+/** A child whose step went to a newer copy saves nothing (./guard.ts, `newerCopy`). */
+const ownStep = Effect.suspend(() => {
+  const newer = newerCopy(here());
+  return newer === null ? Effect.void : Effect.fail(new UsageError({ why: handedOn(newer) }));
+});
+
 const built = Command.make("built", { repo: repoFlag, issue: issueFlag, report: reportFlag }, ({ repo, issue, report }) =>
   Effect.gen(function* () {
+    yield* ownStep;
     const t = yield* target(repo, issue);
     const lane = yield* Work.built(t, here(), yield* readReport(report));
+    // The copy's work is saved: what the child left running there stops.
+    stopLeftIn([here()]);
     yield* Console.log(`saved your commits; the lane is at ${lane._tag}`);
   }).pipe(Effect.provide(live)),
 );
 
 const fixed = Command.make("fixed", { repo: repoFlag, issue: issueFlag, report: reportFlag }, ({ repo, issue, report }) =>
   Effect.gen(function* () {
+    yield* ownStep;
     const t = yield* target(repo, issue);
     const lane = yield* Work.fixed(t, here(), yield* readReport(report));
+    stopLeftIn([here()]);
     yield* Console.log(`saved your fix; the lane is at ${lane._tag}`);
   }).pipe(Effect.provide(live)),
 );

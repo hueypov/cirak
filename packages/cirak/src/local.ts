@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Repo } from "./forge.ts";
 import { unguardGone } from "./guard.ts";
+import { stopLeftIn } from "./strays.ts";
 import { workRoot } from "./home.ts";
 
 export class GitError extends Error {
@@ -227,19 +228,23 @@ export const catchUp = (root: string, home: LaneHome): CatchUp => {
 export type Place =
   | { readonly _tag: "Default" }
   /** The lane's head: where a split plan's later tasks, the fixers and the reviewers start. */
-  | { readonly _tag: "Lane"; readonly home: LaneHome };
+  | { readonly _tag: "Lane"; readonly home: LaneHome }
+  /** One commit the project has: where the rule changes' PR is reviewed. */
+  | { readonly _tag: "At"; readonly sha: string };
 
 const stemOf = (repo: Repo, issue: number) => `${repo.owner}-${repo.name}-${issue}-`;
 
-/** A fresh worktree for one agent step, detached at the default branch's tip or the lane's head. Answers its path. */
+/** A fresh worktree for one agent step, detached at the default branch's tip, the lane's head, or one commit. Answers its path. */
 export const workspace = (root: string, repo: Repo, issue: number, step: string, place: Place): string => {
   mkdirSync(workRoot(), { recursive: true });
   const stem = `${stemOf(repo, issue)}${step.toLowerCase()}-`;
   const n = readdirSync(workRoot()).filter((name) => name.startsWith(stem)).length + 1;
   const at = join(workRoot(), `${stem}${n}`);
-  const commit = place._tag === "Lane" ? tipOf(root, place.home) : fetchBase(root);
+  const commit = place._tag === "Lane" ? tipOf(root, place.home) : place._tag === "At" ? place.sha : fetchBase(root);
   must(root, "worktree", "add", "--detach", "--quiet", at, commit);
   guard(root, at);
+  // The step is this copy's now: what still runs in its older copies is a child that was handed on.
+  stopLeftIn(Array.from({ length: n - 1 }, (_, i) => join(workRoot(), `${stem}${i + 1}`)));
   return at;
 };
 
@@ -262,6 +267,7 @@ export const sweep = (root: string, repo: Repo, issue: number, pr: number | null
   git(root, "update-ref", "-d", `refs/cirak/lane/${issue}`);
   if (!existsSync(workRoot())) return 0;
   const gone = readdirSync(workRoot()).filter((name) => name.startsWith(stemOf(repo, issue)));
+  stopLeftIn(gone.map((name) => join(workRoot(), name)));
   for (const name of gone) git(root, "worktree", "remove", "--force", join(workRoot(), name));
   git(root, "worktree", "prune");
   unguardGone();

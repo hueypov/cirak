@@ -15,7 +15,7 @@ import { overviewOf } from "./overview.ts";
 import { addedLines } from "./exam.ts";
 import { type Ci, ciOf, redText } from "./ci.ts";
 import { approvalOf, CODEOWNERS_FILES, ownerRulesOf } from "./codeowners.ts";
-import { examForm, examPrompt, examReasons, isRuleOf, readExam } from "./exam.ts";
+import { examCriteria, examForm, examPrompt, examReasons, isRuleOf, readExam } from "./exam.ts";
 import { criteriaOf, listOf } from "./criteria.ts";
 import { readyRules, readyToMerge } from "./ready.ts";
 import { Lean, type LeanAsk, type LeanError, READ_TOOLS } from "./lean.ts";
@@ -110,7 +110,9 @@ const commentOf = (event: Event, lane: Lane): string => {
       case "PlanApproved":
         return lane._tag === "Tests" ? "Plan approved. Writing a test for each property first." : "Plan approved. Building.";
       case "ExamLanded":
-        return `Rule changes written and opened as #${event.pr}:\n${event.files.map((f) => `- ${f}`).join("\n")}\n\nThey merge first, before any test or code. Read #${event.pr}, then say **ok** in your chat, or ask for **changes**.`;
+        return `Rule changes written and opened as #${event.pr}:\n${event.files.map((f) => `- ${f}`).join("\n")}\n\nThey merge first, before any test or code. Checking and reviewing them before you read them.`;
+      case "ExamReviewed":
+        return `The checks and a review passed on the rule changes at ${short(event.sha)}. Read #${lane._tag === "AwaitExamOk" ? lane.pr : "?"}, then say **ok** in your chat, or ask for **changes**.`;
       case "ExamApproved":
         return "Rule changes approved. Checking and merging them.";
       case "ExamRedo":
@@ -500,6 +502,7 @@ const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, S
     }
     if (lane._tag === "Publish") return yield* move(t, kept, yield* publish(t, kept, lane, guard));
     if (lane._tag === "Exam") return yield* move(t, kept, yield* writeExam(t, lane, yield* forge.issue(t.repo, t.issue), guard));
+    if (lane._tag === "ExamReview") return yield* move(t, kept, yield* reviewExam(t, lane, yield* forge.issue(t.repo, t.issue), kept.events));
     if (lane._tag === "ExamMerge") {
       const done = yield* mergeExam(t, lane, guard);
       return done === null ? { waiting: `GitHub's CI is still running on the rule changes' PR #${lane.pr}` } : yield* move(t, kept, done);
@@ -643,6 +646,58 @@ const writeExam = (t: Target, lane: Extract<Lane, { _tag: "Exam" }>, issue: { ti
  * of the rule files sends them back to their writer; else a merge commit keeps the files the owner said yes to. Then
  * the checks and GitHub's CI, and the merge, sent once. Null: GitHub's CI still runs.
  */
+/**
+ * The rule changes' PR, checked and reviewed by code before the owner reads it (tea: stages/pipeline/exam-pull.ts,
+ * `exam_review`): the checks at its head, red back to the writer; then one review against a line per change the plan
+ * lists, judged by the rules on main. A finding sends them back to the writer with it.
+ */
+const reviewExam = (t: Target, lane: Extract<Lane, { _tag: "ExamReview" }>, issue: { title: string; body: string }, events: ReadonlyArray<Event>) =>
+  Effect.gen(function* () {
+    const forge = yield* Forge;
+    const pr = yield* forge.pr(t.repo, lane.pr).pipe(Effect.mapError((e) => e.why));
+    if (pr.state !== "open") return { _tag: "Stuck", reason: `the rule changes' PR #${lane.pr} is ${pr.state}` } satisfies Event;
+    if (pr.head !== lane.sha)
+      return { _tag: "Stuck", reason: `the rule changes' PR #${lane.pr} is at ${short(pr.head)}, not ${short(lane.sha)} where the writer left it. Someone changed it; resume once it is back.` } satisfies Event;
+    const checked = checkAt(t.root, lane.sha, t.config);
+    if (checked._tag === "Red") return { _tag: "ExamRedo", note: `the checks failed on the rule changes:\n${checked.output}` } satisfies Event;
+    if (checked._tag === "MainRed") return { _tag: "Stuck", reason: `main is already red: ${checked.name} fails on the default branch too.\n\n${checked.output}` } satisfies Event;
+    if (checked._tag === "Broken") return { _tag: "Stuck", reason: checked.why } satisfies Event;
+    const pack = yield* tryOr(() =>
+      packReview(t.root, {
+        issue: { number: t.issue, title: issue.title, body: issue.body },
+        change: `the rule changes' own PR #${lane.pr}: the plan lists them, and they land before any of the issue's own work. Judge each line below against them`,
+        head: lane.sha,
+        criteria: examCriteria(lane.changes),
+        plan: lane.brief.plan,
+        deviations: [],
+        decisions: decisionsOf(events),
+        checks: t.config.checks.map((c) => c.name),
+      }),
+    );
+    const stop = gateReview(pack);
+    if (stop !== null) return { _tag: "Stuck", reason: stop } satisfies Event;
+    const brief = reviewBriefOf(pack);
+    const cwd = yield* tryOr(() => workspace(t.root, t.repo, t.issue, "ExamReview", { _tag: "At", sha: lane.sha }));
+    const ran = yield* leanRead(
+      t,
+      "ExamReview",
+      "review",
+      { cwd, tools: READ_TOOLS, prompt: reviewPrompt(pack), form: reviewForm },
+      (form) => readSheet(form, brief),
+      REVIEW_ASKS,
+    );
+    if ("stuck" in ran) return ran.stuck;
+    const verdict = verdictOf(ran.value, lane.sha, brief);
+    switch (verdict._tag) {
+      case "ReviewPassed":
+        return { _tag: "ExamReviewed", sha: lane.sha } satisfies Event;
+      case "ReviewFailed":
+        return { _tag: "ExamRedo", note: `a review of the rule changes found:\n${verdict.findings.map((f) => `- ${f}`).join("\n")}` } satisfies Event;
+      default:
+        return verdict;
+    }
+  }).pipe(Effect.catch((why: string) => Effect.succeed({ _tag: "Stuck", reason: `could not review the rule changes: ${why}` } satisfies Event)));
+
 const mergeExam = (t: Target, lane: Extract<Lane, { _tag: "ExamMerge" }>, guard: Effect.Effect<void, StoreError, Store>) =>
   Effect.gen(function* () {
     const forge = yield* Forge;
@@ -1018,6 +1073,7 @@ const answer = (t: Target, kept: Kept) =>
       case "Check":
       case "Review":
       case "Exam":
+      case "ExamReview":
       case "ExamMerge":
       case "Tests":
       case "Mutate":

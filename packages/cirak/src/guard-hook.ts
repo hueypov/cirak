@@ -8,11 +8,12 @@
 // A session `cirak workspace` never marked is let through at once. A marked
 // one gets nothing for a call it may make, and a PreToolUse deny with the
 // reason for one it may not, which the model reads (tea's check-hook.ts).
+// Once a newer copy was made for its step, a marked one may make no call.
 //
 // Exit 2 is the CLI's "block this call"; any other failure of a hook lets the
 // call through. So once the session is known to be guarded, every way this
 // script can fail ends in exit 2: it fails closed there, and only there.
-import { guardedCopy, refusal, temps } from "./guard.ts";
+import { guardedCopy, handedOn, newerCopy, refusal, temps } from "./guard.ts";
 
 let guarded = false;
 
@@ -37,7 +38,8 @@ if (copy !== null) {
   const tool = typeof call.tool_name === "string" ? call.tool_name : "unknown";
   const input = typeof call.tool_input === "object" && call.tool_input !== null ? (call.tool_input as Record<string, unknown>) : {};
   const cwd = typeof call.cwd === "string" && call.cwd !== "" ? call.cwd : copy;
-  const why = refusal(copy, cwd, temps(), tool, input);
+  const newer = newerCopy(copy);
+  const why = newer !== null ? handedOn(newer) : refusal(copy, cwd, temps(), tool, input);
   if (why !== null)
     process.stdout.write(
       JSON.stringify({

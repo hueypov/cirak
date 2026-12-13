@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addedLines, examReasons, readExam } from "./exam.ts";
+import { addedLines, examCriteria, examReasons, readExam } from "./exam.ts";
 
 const diff = `diff --git a/src/a.ts b/src/a.ts
 --- a/src/a.ts
@@ -53,5 +53,19 @@ describe("readExam", () => {
   it("refuses a file not listed, one written twice, and one left out", () => {
     const got = readExam({ files: [{ path: "AGENTS.md", text: "a" }, { path: "AGENTS.md", text: "b" }, { path: "src/a.ts", text: "c" }] }, changes);
     expect("refused" in got && got.refused).toMatch(/src\/a\.ts` is not a change[\s\S]*AGENTS\.md` is written twice[\s\S]*\.cirak\.toml` is listed/);
+  });
+});
+
+describe("examCriteria", () => {
+  it("makes one line per change, in the plan's order, as c1, c2…", () => {
+    const got = examCriteria([
+      { path: "AGENTS.md", change: "ask for a changeset", why: "releases need one" },
+      { path: ".oxlintrc.json", change: "turn on no-floating-promises", why: "lost errors" },
+    ]);
+    expect(got.map((c) => [c.id, c.version])).toEqual([
+      ["c1", 1],
+      ["c2", 1],
+    ]);
+    expect(got[0]!.text).toBe("When a reviewer reads `AGENTS.md` on this PR, it does this: ask for a changeset, because releases need one");
   });
 });

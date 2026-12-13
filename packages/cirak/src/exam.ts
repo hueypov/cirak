@@ -5,6 +5,7 @@
  */
 import { Schema } from "effect";
 import { patternOf } from "./codeowners.ts";
+import { type Criteria, criteriaOf } from "./criteria.ts";
 
 /** CODEOWNERS-style patterns; a repo adds its own with `[exam] paths`. */
 export const EXAM_PATHS = [
@@ -116,3 +117,10 @@ export const examPrompt = (ask: {
   ]
     .filter(Boolean)
     .join("\n\n");
+
+/**
+ * The rule changes' PR's own lines to judge it by, one per change, in the plan's order, made by code (tea:
+ * `examCriteria`, stages/pipeline/exam-pull.ts). Pure.
+ */
+export const examCriteria = (changes: ReadonlyArray<ExamChange>): Criteria =>
+  criteriaOf(changes.map((c) => `When a reviewer reads \`${c.path}\` on this PR, it does this: ${c.change}, because ${c.why}`));

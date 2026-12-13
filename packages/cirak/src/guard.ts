@@ -24,7 +24,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { home } from "./home.ts";
+import { home, workRoot } from "./home.ts";
 
 // ---------------------------------------------------------------- which sessions
 
@@ -57,6 +57,31 @@ export const unguardGone = (): void => {
     if (!existsSync(guardedCopy(session) ?? "")) rmSync(join(marks(), session), { force: true });
   }
 };
+
+// ---------------------------------------------------------------- whose step
+
+/**
+ * The newest copy made for the same step as `copy`, when that is not `copy`: the step was handed to a newer child,
+ * and this one must stop (tea holds one builder per copy with a lock; here the operator starts a new child only once
+ * the last one ended, so the newest one owns the step). Copies are named `<repo>-<issue>-<step>-<n>`, n from 1
+ * (`workspace`, ./local.ts). `null` for the newest copy, or a folder that is no copy.
+ */
+export const newerCopy = (copy: string): string | null => {
+  const name = /^(.+-)(\d+)$/.exec(basename(copy));
+  if (name === null || resolve(dirname(copy)) !== resolve(workRoot())) return null;
+  const [, stem, n] = name as unknown as [string, string, string];
+  let newest: { n: number; name: string } | null = null;
+  for (const other of readdirSync(dirname(copy))) {
+    const rest = other.startsWith(stem) ? other.slice(stem.length) : "";
+    if (!/^\d+$/.test(rest) || Number(rest) <= Number(n)) continue;
+    if (newest === null || Number(rest) > newest.n) newest = { n: Number(rest), name: other };
+  }
+  return newest === null ? null : join(dirname(copy), newest.name);
+};
+
+/** What a child is told once its step went to a newer one. */
+export const handedOn = (newer: string) =>
+  `This step was handed to a newer child, in ${newer}. Stop now: do nothing more, and end your turn.`;
 
 // ---------------------------------------------------------------- paths
 
