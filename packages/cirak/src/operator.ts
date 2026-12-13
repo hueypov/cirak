@@ -17,9 +17,15 @@ Loop:
    - isolation: "shared" (the brief makes its own copy with \`cirak workspace\`); mode: "async"; title: "cirak #${issue} <step>";
    - task: the JSON's \`brief\`, byte for byte. Add nothing to it.
    Then end your turn. Do not poll, sleep or check on it: you are woken when it finishes.
+   Keep each child's threadId, by step.
+
+   Exception: if the JSON has \`followUp\` and you started the \`followUp.chatOf\` child yourself in this task, do not
+   start a new child. Send \`followUp.message\`, byte for byte, to that child's thread with \`t3_thread_send\`
+   (mode: "auto"), then end your turn the same way.
 
    When it finishes, run \`cirak next ${r}\` again.
    - If \`at\` grew, the child recorded its result: go on from step 2 with this new answer.
+   - If \`at\` did not grow after a follow-up: start a new child with \`delegate_task\` as in step 2 (target, brief).
    - If \`at\` did not grow and you have not used the backup for this step: start the same child again with the JSON's \`backup\` as target, then end your turn as above.
    - If the backup did not record either: run
      \`cirak record ${r} --step <step> --event '{"_tag":"Stuck","reason":"the <step> agent ended twice without recording"}'\`

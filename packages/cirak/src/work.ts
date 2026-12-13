@@ -3,7 +3,7 @@
  * `next` runs every code step (checks, merge) itself and stops only where an agent or a person must act.
  */
 import { Effect } from "effect";
-import { type AgentLane, briefOf } from "./briefs.ts";
+import { type AgentLane, briefOf, followUpOf } from "./briefs.ts";
 import { checkPr } from "./check.ts";
 import { sweep } from "./local.ts";
 import { type AgentStep, type Config, rulesOf, type Target as T3Target, targetOf } from "./config.ts";
@@ -136,6 +136,11 @@ export type Next =
       readonly target: T3Target;
       readonly backup: T3Target;
       readonly brief: string;
+      /**
+       * Set when this step may run as a follow-up in the chat of an earlier step, on the same model, so it skips the
+       * startup cost and keeps what that chat already read. The operator uses it only for a child it started itself.
+       */
+      readonly followUp?: { readonly chatOf: Step; readonly message: string };
     }
   | {
       readonly mover: "person";
@@ -174,6 +179,7 @@ const answer = (t: Target, kept: Kept) =>
           target: targetOf(model.model),
           backup: targetOf(model.backup),
           brief: briefOf(lane, t.repo, t.issue, info, t.config),
+          ...followUpOf(lane, t.repo, t.issue, t.config),
         } satisfies Next;
       }
       case "AwaitPlanOk":
