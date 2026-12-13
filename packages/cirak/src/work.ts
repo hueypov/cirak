@@ -4,6 +4,7 @@
  */
 import { Effect, Fiber } from "effect";
 import { CODE_TTL, claimOf, holds, WAIT_TTL } from "./lock.ts";
+import { once } from "./writes.ts";
 import { type AgentLane, briefOf, followUpOf } from "./briefs.ts";
 import { checkAt, runCheck } from "./check.ts";
 import { isTestPath, silentTestChanges } from "./tests.ts";
@@ -49,7 +50,7 @@ import { briefOf as reviewBriefOf, decisionsOf, gateReview, packReview, readShee
 import { foundOf, type Found, mergedOf, modeOf, NONE, type RatingWord, talliesOf } from "./ratings.ts";
 import { KINDS, rubricFor } from "./rubric.ts";
 import { type AgentStep, type Config, rulesOf, type Target as T3Target, targetOf, testCheckOf } from "./config.ts";
-import { Forge, type Repo } from "./forge.ts";
+import { Forge, ForgeError, type Repo } from "./forge.ts";
 import { agentEvents, buildsOf, type Event, judgedIds, type Lane, moverOf, personEvents, type Step } from "./lane.ts";
 import { type Kept, Store, StoreError } from "./store.ts";
 
@@ -429,7 +430,8 @@ const approvalAt = (t: Target, pr: number, sha: string, mine: boolean) =>
 /** What one code step left: the lane, or that it waits on GitHub and `next` must be run again. */
 type CodeRan = Kept | { readonly waiting: string };
 
-const runCode = (t: Target, kept: Kept): Effect.Effect<CodeRan, unknown, Store | Forge | Lean> =>
+/** `guard`: refused once this operator no longer holds the lane; checked just before a write that leaves the machine. */
+const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, Store>): Effect.Effect<CodeRan, unknown, Store | Forge | Lean> =>
   Effect.gen(function* () {
     const forge = yield* Forge;
     const lane = kept.lane;
@@ -488,7 +490,7 @@ const runCode = (t: Target, kept: Kept): Effect.Effect<CodeRan, unknown, Store |
       const base = yield* tryOr(() => testedOn(t.root, lane.sha)).pipe(Effect.orElseSucceed(() => null));
       return yield* move(t, kept, judged._tag === "ReviewPassed" && base !== null ? { ...judged, base } : judged);
     }
-    if (lane._tag === "Publish") return yield* move(t, kept, yield* publish(t, kept, lane));
+    if (lane._tag === "Publish") return yield* move(t, kept, yield* publish(t, kept, lane, guard));
     if (lane._tag === "ProveTests") return yield* move(t, kept, yield* proveTests(t, lane));
     if (lane._tag === "Ship") {
       const pr = yield* forge.pr(t.repo, lane.pr);
@@ -516,7 +518,23 @@ const runCode = (t: Target, kept: Kept): Effect.Effect<CodeRan, unknown, Store |
       const proof = readyToMerge({ pr: lane.pr, sha: lane.sha, criteria: lane.brief.criteria, judged: lane.judged, head: pr.head, ci: ci._tag, ...main });
       if ("not" in proof)
         return yield* move(t, kept, { _tag: "Stuck", reason: `not merging PR #${lane.pr}: ${proof.not.join("; ")}. Resume with --recheck to check and review it again.` });
-      return yield* forge.merge(t.repo, proof.ready, t.config.ship.method).pipe(
+      const ready = proof.ready;
+      const merging = once(
+        t.repo,
+        t.issue,
+        {
+          key: `merge:${ready.pr}:${ready.sha}`,
+          look: forge.pr(t.repo, ready.pr).pipe(
+            Effect.map((now) => (now.state === "merged" && now.head === ready.sha ? now.merged : null)),
+            Effect.mapError((e) => e.why),
+          ),
+          send: forge.merge(t.repo, ready, t.config.ship.method).pipe(Effect.mapError((e) => e.why)),
+          encode: String,
+          decode: String,
+        },
+        guard,
+      ).pipe(Effect.mapError((why) => new ForgeError({ operation: "merge", why })));
+      return yield* merging.pipe(
         Effect.flatMap((sha) => move(t, kept, { _tag: "Merged", sha })),
         // The PR's closing line is the builder's to write, and a builder can get it wrong: close the issue here too.
         Effect.tap(() =>
@@ -558,7 +576,7 @@ const proveTests = (t: Target, lane: Extract<Lane, { _tag: "ProveTests" }>) =>
  * Puts the reviewed lane on origin and opens its PR, with the builder's summary and every deviation. A PR already open
  * from the branch (a retried Publish) is taken, not opened twice.
  */
-const publish = (t: Target, kept: Kept, lane: Extract<Lane, { _tag: "Publish" }>) =>
+const publish = (t: Target, kept: Kept, lane: Extract<Lane, { _tag: "Publish" }>, guard: Effect.Effect<void, StoreError, Store>) =>
   Effect.gen(function* () {
     const forge = yield* Forge;
     const home = homeOf(t, null);
@@ -569,12 +587,27 @@ const publish = (t: Target, kept: Kept, lane: Extract<Lane, { _tag: "Publish" }>
     const summary = built?._tag === "Built" ? (built.summary ?? "") : "";
     const issue = yield* forge.issue(t.repo, t.issue).pipe(Effect.mapError((e) => e.why));
     const into = yield* forge.defaultBranch(t.repo).pipe(Effect.mapError((e) => e.why));
-    const found = yield* forge.prFor(t.repo, home.branch).pipe(Effect.mapError((e) => e.why));
-    const pr =
-      found ??
-      (yield* forge
-        .openPr(t.repo, { title: issue.title, head: home.branch, base: into, body: prBodyOf({ summary, deviations: lane.brief.deviations }, t.issue, lastMutants(kept.events, lane.sha)) })
-        .pipe(Effect.mapError((e) => e.why)));
+    const look = forge.prFor(t.repo, home.branch).pipe(Effect.mapError((e) => e.why));
+    const pr = yield* once(
+      t.repo,
+      t.issue,
+      {
+        key: `open:${home.branch}:${lane.sha}`,
+        look,
+        send: look.pipe(
+          Effect.flatMap((found) =>
+            found !== null
+              ? Effect.succeed(found)
+              : forge
+                  .openPr(t.repo, { title: issue.title, head: home.branch, base: into, body: prBodyOf({ summary, deviations: lane.brief.deviations }, t.issue, lastMutants(kept.events, lane.sha)) })
+                  .pipe(Effect.mapError((e) => e.why)),
+          ),
+        ),
+        encode: String,
+        decode: Number,
+      },
+      guard,
+    );
     yield* untilHeadIs(t, pr, lane.sha);
     return { _tag: "Published", pr } satisfies Event;
   }).pipe(
@@ -761,7 +794,7 @@ export const next = (t: Target, operator: string | null = null) =>
     let waiting: string | null = null;
     while (moverOf(kept.lane) === "code") {
       yield* guard;
-      const ran = yield* runCode(t, kept);
+      const ran = yield* runCode(t, kept, guard);
       if ("waiting" in ran) {
         waiting = ran.waiting;
         break;

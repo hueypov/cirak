@@ -25,6 +25,8 @@ export type PrInfo = {
   readonly head: string;
   readonly branch: string;
   readonly state: "open" | "closed" | "merged";
+  /** The merge's commit, once merged. */
+  readonly merged: string | null;
 };
 
 export class ForgeError extends Schema.TaggedError<ForgeError>()("ForgeError", {
@@ -145,6 +147,7 @@ const GetPull = GitHub.route("GET /repos/{owner}/{repo}/pulls/{pull_number}", {
     html_url: Schema.String,
     state: Schema.Literals(["open", "closed"]),
     merged: Schema.Boolean,
+    merge_commit_sha: Schema.NullOr(Schema.String),
     head: Schema.Struct({ sha: Schema.String, ref: Schema.String }),
   }),
 });
@@ -237,6 +240,7 @@ const make = Effect.gen(function* () {
           head: p.head.sha,
           branch: p.head.ref,
           state: p.merged ? ("merged" as const) : p.state === "open" ? ("open" as const) : ("closed" as const),
+          merged: p.merged ? p.merge_commit_sha : null,
         })),
       ),
     merge: (repo, ready, method) =>

@@ -59,6 +59,10 @@ export class Store extends Context.Service<
     readonly history: (repo: Repo, issue: number) => Effect.Effect<ReadonlyArray<Event>, StoreError>;
     /** The lease on the issue's lane (lock.ts), and the revision it was read at. */
     readonly lease: (repo: Repo, issue: number) => Effect.Effect<{ readonly lease: Lease | null; readonly rev: number }, StoreError>;
+    /** The rows of the lane's outside writes (writes.ts), oldest first. */
+    readonly writes: (repo: Repo, issue: number) => Effect.Effect<ReadonlyArray<WriteRow>, StoreError>;
+    /** Keeps one row of an outside write. The same row kept twice is kept once. */
+    readonly wrote: (repo: Repo, issue: number, row: WriteRow) => Effect.Effect<void, StoreError>;
     /** Keeps a new lease, only if the lease is still at `rev`: two claims never both win. */
     readonly hold: (repo: Repo, issue: number, lease: Lease, rev: number) => Effect.Effect<void, StoreError>;
   }
@@ -71,6 +75,16 @@ const decodeSpend = Schema.decodeUnknownSync(Spend);
 const ratingsOf = (repo: Repo) => `ratings/${repoText(repo)}`;
 const decodeRating = Schema.decodeUnknownSync(Rating);
 const lockOf = (repo: Repo, issue: number) => `lock/${repoText(repo)}/${issue}`;
+const writesOf = (repo: Repo, issue: number) => `writes/${repoText(repo)}/${issue}`;
+/** One row of an outside write: its intent, or that it is done and what it answered. */
+export const WriteRow = Schema.Struct({
+  kind: Schema.Literals(["intent", "done"]),
+  key: Schema.String,
+  answer: Schema.optionalKey(Schema.String),
+});
+export type WriteRow = typeof WriteRow.Type;
+const decodeWriteRow = Schema.decodeUnknownSync(WriteRow);
+
 /** `until` and `fence` are missing on holds from before leases: those never bind (until 0). */
 const Hold = Schema.Struct({
   holder: Schema.NullOr(Schema.String),
@@ -210,6 +224,13 @@ const make = Effect.gen(function* () {
         }),
       ),
     );
+  const writes: Store["Service"]["writes"] = (repo, issue) => all(writesOf(repo, issue), decodeWriteRow, "writes");
+  const wrote: Store["Service"]["wrote"] = (repo, issue, row) =>
+    ledger.append(writesOf(repo, issue), EntryId.make(`${row.kind}.${row.key}`), { type: "Write", body: row }).pipe(
+      Effect.asVoid,
+      Effect.catchTag("IdReused", () => Effect.void),
+      Effect.mapError((e) => new StoreError({ why: `could not keep the write: ${e._tag}` })),
+    );
   const hold: Store["Service"]["hold"] = (repo, issue, next, rev) =>
     ledger
       .append(lockOf(repo, issue), EntryId.make(`${rev + 1}-hold`), { type: "Hold", body: next }, { expectedRevision: Revision.make(rev) })
@@ -218,7 +239,7 @@ const make = Effect.gen(function* () {
         Effect.mapError((e) => new StoreError({ why: e._tag === "RevisionConflict" || e._tag === "IdReused" ? "another operator took the lane at the same moment" : `could not keep the lock: ${e._tag}` })),
       );
 
-  return Store.of({ read, append, spend, spent, rate, ratings, lanes, history, lease, hold });
+  return Store.of({ read, append, spend, spent, rate, ratings, lanes, history, writes, wrote, lease, hold });
 });
 
 /** The store over whatever Ledger is given: the memory ledger in tests. */
