@@ -70,9 +70,9 @@ It is a record, not a plan.
 **Same.**
 
 - A brand only one file can put on: no object literal is a `ReadyToMerge`. Tea: `stages/ship/ready.ts:109-131`. Ours: `ready.ts:11-13`.
-- Every criterion needs a pass at its current version, at the head that will land. Tea: `stages/ship/ready.ts:86-104` (`rowFor`). Ours: `ready.ts:33-35`, `:53-57`.
-- Checks green at that head. Tea: `stages/ship/ready.ts:36-41`, `stages/ship/gate.ts:56-61`. Ours: `ready.ts:38`.
-- A straight merge lands only a head tested on main as main is now. Tea: `stages/ship/ready.ts:133-142` (`OnMain`), `:232`. Ours: `ready.ts:36-37`.
+- Every criterion needs a pass at its current version, at the head that will land. Tea: `stages/ship/ready.ts:86-104` (`rowFor`). Ours: `ready.ts:36`, `:53-57`.
+- Checks green at that head. Tea: `stages/ship/ready.ts:36-41`, `stages/ship/gate.ts:56-61`. Ours: `ready.ts:39`.
+- A straight merge lands only a head tested on main as main is now. Tea: `stages/ship/ready.ts:133-142` (`OnMain`), `:232`. Ours: `ready.ts:37-38`.
 - The merge write takes only the proof. Tea: `services.ts:101`, `:111`. Ours: `forge.ts:70`, unchanged: `merge(repo, ready: ReadyToMerge, method)`.
 
 **Fixed in this PR.**
