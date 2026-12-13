@@ -124,3 +124,13 @@ Lean triage (Haiku) with yes / no (one of the bar's six rules) / ask:
   speakers who live elsewhere?" Before, it closed the issue as not actionable.
 - IngredientScanner #7 ($0.002): ask, for the real contact email, bundle ID and team ID. Only the owner has them.
 
+
+## Mutation step on çırak's own diff (2026-12-13)
+
+`mutate` at `huey/tea-e` (Parts A–E against main), 60 lines sampled with seed 14 (58 ranges), pnpm, vitest:
+40 seconds in all (install, add Stryker, run). 54 survivors. Most are prompt text in `briefs.ts` (a
+`StringLiteral` blanked, no test notices). Real ones too: `lane.pr === null` flipped in the fix brief, `[check]`
+emptied in `runCheck`, and `tests._tag !== "Proven"` forced true. A fix round gets the first 25.
+
+Stryker cannot run from `npx -p` (it cannot see the repo's TypeScript or vitest). It must be added to the copy with
+the repo's own package manager, and named with `--plugins` under pnpm.

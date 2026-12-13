@@ -118,7 +118,19 @@ Built as planned, with these changes:
 - If any match, Ship asks the owner first, naming the files and their owners: GitHub needs their approval, and no
   agent ever approves.
 
-## Part E: tests and rules
+## Part E: tests and rules ✅
+
+Built, with these changes:
+- 3: the test check is the one `[checks] tests` names, else the only check whose name says "test"; with none, there
+  is no tests step. Only the test check must fail at the tests' commit: in a typed repo the other checks cannot pass
+  against code that does not exist yet. The writer runs on the builder's model. Two weak tries park the lane.
+- 15: Stryker cannot cap mutants, so it caps lines: 60 added lines a round (`[mutation] lines`), sampled with the
+  issue number as seed, about 150 mutants. On by default; it runs only on TS/JS lines in a package with vitest. A
+  fix round gets 25 survivors at most, and may change only test files.
+- 19 and 11 share one ask before merge, `MergeAsked`, with every reason listed.
+- 4: a hook in the copy's `.claude/settings.json` does not load (the child's session starts in the project folder).
+  The guard is git's: each agent copy gets a push URL that fails, in its own per-worktree config. Writing outside
+  the copy is not walled off; the brief forbids it and review sees the lane.
 
 ### 3. Tests first
 
@@ -165,7 +177,7 @@ tests, then one real lane before the next part.
 
 ## Unresolved questions
 
-- Guard (4): which hook works in a T3 child? Research first.
+- None for Part E.
 
 Settled by the owner: stall cap 10 rounds; advise when noise > fix and ≥ 2 noise; focused reviewers from 400 added
 lines; tests first unless the plan says `noTestsWhy`.

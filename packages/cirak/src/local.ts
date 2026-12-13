@@ -168,7 +168,21 @@ export const workspace = (root: string, repo: Repo, issue: number, step: string,
   const at = join(workRoot(), `${stem}${n}`);
   const commit = place._tag === "Lane" ? tipOf(root, place.home) : fetchBase(root);
   must(root, "worktree", "add", "--detach", "--quiet", at, commit);
+  guard(root, at);
   return at;
+};
+
+/** Where an agent's copy pushes: nowhere. The error names what to do instead. */
+export const NO_PUSH = "/cirak-agents-never-push--code-saves-your-commits--run-cirak-built-fixed-or-tested";
+
+/**
+ * Agents never push: code saves their commits. Each agent copy gets its own push URL, one that fails, set in the
+ * copy's own config (git's per-worktree config), so the project folder and code's own pushes are untouched. A guard,
+ * not a wall: an agent that unsets it can still push, and review sees what reached the lane.
+ */
+const guard = (root: string, at: string): void => {
+  must(root, "config", "extensions.worktreeConfig", "true");
+  must(at, "config", "--worktree", "remote.origin.pushurl", NO_PUSH);
 };
 
 /** Removes every step worktree of one issue, and its PR's ref. Run when its lane is finished. */
