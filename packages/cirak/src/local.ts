@@ -80,6 +80,21 @@ export const committed = (root: string, path: string): string | null => {
 export const changedFiles = (root: string, sha: string): ReadonlyArray<string> =>
   must(root, "diff", "--name-only", `refs/cirak/base...${sha}`).split("\n").filter(Boolean);
 
+/** Every file `at`'s HEAD changes since commit `from`. */
+export const changedAll = (at: string, from: string): ReadonlyArray<string> =>
+  must(at, "diff", "--name-only", from, "HEAD").split("\n").filter(Boolean);
+
+/** Which of `paths` `at`'s HEAD changes since commit `from`. */
+export const changedSince = (at: string, from: string, paths: ReadonlyArray<string>): ReadonlyArray<string> =>
+  paths.length === 0 ? [] : must(at, "diff", "--name-only", from, "HEAD", "--", ...paths).split("\n").filter(Boolean);
+
+/** What `sha` changes against the default branch as last fetched, as a diff with no context lines. */
+export const diffOf = (root: string, sha: string): string => {
+  const done = spawnSync("git", ["-C", root, "diff", "-U0", "--no-color", `refs/cirak/base...${sha}`], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+  if (done.status !== 0) throw new GitError(`git diff failed: ${lastLine(done.stderr)}`);
+  return done.stdout;
+};
+
 /** Whether `path` is on the default branch as last fetched (`fetchBase`). Does not fetch: cheap enough to ask per path. */
 export const onBase = (root: string, path: string): boolean => git(root, "cat-file", "-e", `refs/cirak/base:${path}`).status === 0;
 
@@ -153,7 +168,21 @@ export const workspace = (root: string, repo: Repo, issue: number, step: string,
   const at = join(workRoot(), `${stem}${n}`);
   const commit = place._tag === "Lane" ? tipOf(root, place.home) : fetchBase(root);
   must(root, "worktree", "add", "--detach", "--quiet", at, commit);
+  guard(root, at);
   return at;
+};
+
+/** Where an agent's copy pushes: nowhere. The error names what to do instead. */
+export const NO_PUSH = "/cirak-agents-never-push--code-saves-your-commits--run-cirak-built-fixed-or-tested";
+
+/**
+ * Agents never push: code saves their commits. Each agent copy gets its own push URL, one that fails, set in the
+ * copy's own config (git's per-worktree config), so the project folder and code's own pushes are untouched. A guard,
+ * not a wall: an agent that unsets it can still push, and review sees what reached the lane.
+ */
+const guard = (root: string, at: string): void => {
+  must(root, "config", "extensions.worktreeConfig", "true");
+  must(at, "config", "--worktree", "remote.origin.pushurl", NO_PUSH);
 };
 
 /** Removes every step worktree of one issue, and its PR's ref. Run when its lane is finished. */

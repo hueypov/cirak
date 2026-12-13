@@ -13,6 +13,11 @@ describe("reportOf", () => {
 });
 
 describe("prBodyOf", () => {
+  it("lists mutants no test caught as advice, only when there are some", () => {
+    expect(prBodyOf({ summary: "s", deviations: [] }, 4, ["a.ts:3 EqualityOperator: `>` → `>=`"])).toContain("## Mutants no test caught (advice)\n\n- a.ts:3");
+    expect(prBodyOf({ summary: "s", deviations: [] }, 4)).not.toContain("Mutants");
+  });
+
   it("has the summary, the deviations and the closing line", () => {
     const body = prBodyOf({ summary: "did it", deviations: ["skipped X"] }, 4);
     expect(body).toContain("did it");

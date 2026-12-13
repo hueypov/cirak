@@ -8,7 +8,8 @@ description: Hand an issue to çırak and carry it to a merged PR — triage, pl
 You are the owner's chat. You file the issue, start the operator, and relay what only the owner can answer. You never
 build, review or merge yourself: `cirak` decides every step. Triage, plan, checks and review run inside `cirak next` as
 lean runs; build and fix run as T3 children on their own models. A big plan may split into up to 4 tasks, each
-built by a fresh child, one after another; the owner still approves the plan once. The work stays on this machine
+built by a fresh child, one after another; the owner still approves the plan once. When the plan names tests and
+the repo has a test check, a child writes the tests first and code proves they fail before any build. The work stays on this machine
 until checks and review pass; only then does code push it and open the PR. Before the checks, code merges the default
 branch into the work; a conflict becomes a fix round.
 
@@ -47,8 +48,9 @@ Its answer is one line of JSON from `cirak next` (or `cirak failed: …`). Act o
 - **person, step AwaitPlanOk** — show the plan (`ask`) to the owner, short, and ask: "Build this?" On their yes, run
   `cirak approve --issue <N>`; on changes, `cirak changes --issue <N> --note "<their words>"`. Then continue the
   operator.
-- **person, step AwaitShipOk** — ask "Merge #<pr>?" If `ask` names CODEOWNERS files and owners, say them: those
-  people may need to approve on GitHub too. On yes, `cirak approve --issue <N>`, then continue the operator.
+- **person, step AwaitShipOk** — ask "Merge #<pr>?" If `ask` says why it needs their yes (files CODEOWNERS gives to
+  others, or changes to what judges the work: AGENTS.md, CLAUDE.md, `.cirak.toml`, the rubric, CI, Stryker), say that
+  in one line. On yes, `cirak approve --issue <N>`, then continue the operator.
 - **person, step Parked** — say why it stopped (`ask`) in one line and what would unblock it. A stall ("fixing has
   stalled") means the fixes stopped making progress: resume gives it one more round. When the owner says
   resume (after fixing what they needed to), run `cirak resume --issue <N>` and continue the operator. If what

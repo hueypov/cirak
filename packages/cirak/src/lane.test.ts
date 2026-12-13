@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { apply, type Event, fold, moverOf, Refused, type Rules, stalled, start } from "./lane.ts";
 
-const rules: Rules = { rounds: 3, askBeforeShip: false };
+const rules: Rules = { rounds: 3, askBeforeShip: false, testsFirst: false };
 const A = "a".repeat(40);
 const B = "b".repeat(40);
 
@@ -172,16 +172,46 @@ describe("lane", () => {
     expect(apply(shipping, { _tag: "CiFailed", sha: B, output: "x" }, rules)).toMatchObject({ _tag: "Check" });
   });
 
-  it("waits for the owner when CODEOWNERS gives changed files to others, once per head", () => {
+  it("waits for the owner when the merge needs their yes, once per head", () => {
     const shipping = fold([...toReview, { _tag: "ReviewPassed", sha: A }], rules);
-    const asked = apply(shipping, { _tag: "OwnersAsked", files: ["infra/main.tf"], owners: ["@acme/ops"] }, rules);
-    expect(asked).toMatchObject({ _tag: "AwaitShipOk", owned: { owners: ["@acme/ops"] } });
+    const asked = apply(shipping, { _tag: "MergeAsked", reasons: ["it changes AGENTS.md"] }, rules);
+    expect(asked).toMatchObject({ _tag: "AwaitShipOk", reasons: ["it changes AGENTS.md"] });
     const approved = apply(asked, { _tag: "ShipApproved" }, rules);
     expect(approved).toMatchObject({ _tag: "Ship", approved: true });
-    expect(approved).not.toHaveProperty("owned");
-    expect(() => apply(approved, { _tag: "OwnersAsked", files: ["x"], owners: ["@y"] }, rules)).toThrow(Refused);
+    expect(approved).not.toHaveProperty("reasons");
+    expect(() => apply(approved, { _tag: "MergeAsked", reasons: ["x"] }, rules)).toThrow(Refused);
     const moved = apply(approved, { _tag: "MainMoved" }, rules);
     expect(moved).not.toHaveProperty("approved");
+  });
+
+  it("writes and proves the plan's tests before the build, when the repo has a test check", () => {
+    const first = { ...rules, testsFirst: true };
+    const planned: ReadonlyArray<Event> = [
+      { _tag: "Triaged", doneWhen: ["x"] },
+      { _tag: "Planned", plan: "p", tests: ["x is parsed"] },
+      { _tag: "PlanApproved" },
+    ];
+    const writing = fold(planned, first);
+    expect(writing).toMatchObject({ _tag: "Tests", tries: 0, brief: { tests: { _tag: "Wanted", what: ["x is parsed"] } } });
+    expect(moverOf(writing)).toBe("agent");
+    const proving = apply(writing, { _tag: "TestsWritten", sha: A, files: ["a.test.ts"] }, first);
+    expect(moverOf(proving)).toBe("code");
+    expect(apply(proving, { _tag: "TestsProven", failing: "1 failed" }, first)).toMatchObject({
+      _tag: "Build",
+      task: 0,
+      brief: { tests: { _tag: "Proven", sha: A, files: ["a.test.ts"], failing: "1 failed" } },
+    });
+    const weak = apply(proving, { _tag: "TestsWeak", why: "already passes" }, first);
+    expect(weak).toMatchObject({ _tag: "Tests", tries: 1, note: "already passes" });
+    const twice = apply(apply(weak, { _tag: "TestsWritten", sha: B, files: ["a.test.ts"] }, first), { _tag: "TestsWeak", why: "still" }, first);
+    expect(twice).toMatchObject({ _tag: "Parked", from: { _tag: "Tests", tries: 2 } });
+  });
+
+  it("skips tests first with no test check, no tests in the plan, or an old plan", () => {
+    const first = { ...rules, testsFirst: true };
+    const tested: ReadonlyArray<Event> = [{ _tag: "Triaged", doneWhen: ["x"] }, { _tag: "Planned", plan: "p", tests: ["t"] }, { _tag: "PlanApproved" }];
+    expect(fold(tested, rules)).toMatchObject({ _tag: "Build", brief: { tests: { _tag: "None" } } });
+    expect(fold(toBuild, first)).toMatchObject({ _tag: "Build" });
   });
 
   it("asks before shipping when the repo says so", () => {

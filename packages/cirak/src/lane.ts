@@ -4,7 +4,10 @@
  * A lane is a fold of its events, oldest first, over `start`. `apply` is the only way a lane moves, and it refuses an
  * event the lane's current step does not take, so no state can be reached by a path the flow does not have.
  *
- *   Triage → Plan → AwaitPlanOk → Build → Check ⇄ Fix ⇄ Review → Publish → Ship (→ AwaitShipOk) → Done
+ *   Triage → Plan → AwaitPlanOk → (Tests → ProveTests →) Build → Check ⇄ Fix ⇄ Review → Publish → Ship (→ AwaitShipOk) → Done
+ *
+ * Tests first: when the plan names tests and the repo has a test check, a test writer commits them before any build,
+ * and code proves they fail now. The builder starts from that commit.
  *
  * Until Publish the lane's commits stay on this machine: checks and review run there, and the PR is opened only for
  * work that passed both. A lane whose PR is open (`pr` set) skips Publish on later rounds.
@@ -16,7 +19,6 @@
  * Any step can end Parked (a person must look) or Closed (triage found nothing to do).
  */
 import { Schema } from "effect";
-import type { Owned } from "./codeowners.ts";
 import { type Criteria, Criterion, CriterionId, criteriaOf, type Judged } from "./criteria.ts";
 
 const Sha = Schema.String.pipe(Schema.check(Schema.isPattern(/^[0-9a-f]{40}$/)));
@@ -45,10 +47,18 @@ export const Event = Schema.Union([
    */
   Schema.TaggedStruct("Planned", {
     plan: Text,
+    /** What each test the plan wants proves; missing when the plan says why it needs none. */
+    tests: Schema.optionalKey(Schema.NonEmptyArray(Text)),
     tasks: Schema.optionalKey(Schema.Array(Task)),
     criteria: Schema.optionalKey(Schema.NonEmptyArray(Criterion)),
   }),
   Schema.TaggedStruct("PlanApproved", {}),
+  /** The test writer's commit, saved on the lane, and the test files it changes. */
+  Schema.TaggedStruct("TestsWritten", { sha: Sha, files: Schema.NonEmptyArray(Text) }),
+  /** The test check fails at the tests' commit, as it must before the change: `failing` is its output. */
+  Schema.TaggedStruct("TestsProven", { failing: Text }),
+  /** The tests do not prove anything yet (they already pass): back to the writer. */
+  Schema.TaggedStruct("TestsWeak", { why: Text }),
   Schema.TaggedStruct("PlanChangesAsked", { note: Text }),
   /** One task of a split plan is built and pushed to the lane's branch; the next task's builder starts from it. */
   Schema.TaggedStruct("TaskBuilt", { deviations: Schema.optionalKey(Schema.Array(Text)) }),
@@ -69,7 +79,8 @@ export const Event = Schema.Union([
   Schema.TaggedStruct("MainConflicts", { files: Schema.NonEmptyArray(Text) }),
   /** GitHub would not merge, and the default branch is not in the PR: catch up and check again. */
   Schema.TaggedStruct("MainMoved", {}),
-  Schema.TaggedStruct("ChecksPassed", { sha: Sha }),
+  /** `mutants`: mutants of the added lines no test caught (mutation.ts). Advice only: shown to the review and in the PR. */
+  Schema.TaggedStruct("ChecksPassed", { sha: Sha, mutants: Schema.optionalKey(Schema.Array(Text)) }),
   Schema.TaggedStruct("ChecksFailed", { sha: Sha, output: Text }),
   /** GitHub's CI failed on the PR at `sha`; `output` is the failed jobs' log ends. */
   Schema.TaggedStruct("CiFailed", { sha: Sha, output: Text }),
@@ -83,8 +94,11 @@ export const Event = Schema.Union([
   Schema.TaggedStruct("ReviewFailed", { sha: Sha, findings: Schema.NonEmptyArray(Text) }),
   Schema.TaggedStruct("Fixed", { summary: Schema.optionalKey(Text), deviations: Schema.optionalKey(Schema.Array(Text)) }),
   Schema.TaggedStruct("HeadMoved", { sha: Sha }),
-  /** The change touches files CODEOWNERS gives to others: the owner says yes before it merges. */
-  Schema.TaggedStruct("OwnersAsked", { files: Schema.NonEmptyArray(Text), owners: Schema.NonEmptyArray(Text) }),
+  /**
+   * The owner must say yes before this merges, for these reasons: it touches files CODEOWNERS gives to others, or files
+   * that judge the work (exam.ts).
+   */
+  Schema.TaggedStruct("MergeAsked", { reasons: Schema.NonEmptyArray(Text) }),
   Schema.TaggedStruct("ShipApproved", {}),
   Schema.TaggedStruct("Merged", { sha: Sha }),
   Schema.TaggedStruct("Stuck", { reason: Text }),
@@ -103,7 +117,23 @@ export type Brief = {
   readonly plan: string;
   readonly tasks: ReadonlyArray<Task>;
   readonly deviations: ReadonlyArray<string>;
+  readonly tests: TestsPlan;
 };
+
+/** The tests the plan wants before the build: none, wanted, or written and proven to fail at `sha`. */
+export type TestsPlan =
+  | { readonly _tag: "None" }
+  | { readonly _tag: "Wanted"; readonly what: ReadonlyArray<string> }
+  | {
+      readonly _tag: "Proven";
+      readonly what: ReadonlyArray<string>;
+      readonly sha: string;
+      readonly files: ReadonlyArray<string>;
+      readonly failing: string;
+    };
+
+/** Times the tests may come back too weak before a person looks. */
+export const TEST_TRIES = 2;
 
 /** How many builds the plan takes: one per task, or one for the whole plan. */
 export const buildsOf = (brief: Brief): number => Math.max(1, brief.tasks.length);
@@ -146,7 +176,11 @@ export type Lane =
   | { readonly _tag: "Triage"; readonly answers: ReadonlyArray<QA> }
   | { readonly _tag: "AwaitAnswer"; readonly question: string; readonly answers: ReadonlyArray<QA> }
   | { readonly _tag: "Plan"; readonly criteria: Criteria; readonly note: string | null }
-  | { readonly _tag: "AwaitPlanOk"; readonly criteria: Criteria; readonly plan: string; readonly tasks: ReadonlyArray<Task> }
+  /** `tests`: what the plan's tests prove; empty when it needs none. */
+  | { readonly _tag: "AwaitPlanOk"; readonly criteria: Criteria; readonly plan: string; readonly tasks: ReadonlyArray<Task>; readonly tests: ReadonlyArray<string> }
+  /** `note`: why code sent the last tests back, if it did. */
+  | { readonly _tag: "Tests"; readonly brief: Brief; readonly tries: number; readonly note: string | null }
+  | { readonly _tag: "ProveTests"; readonly brief: Brief; readonly tries: number; readonly sha: string; readonly files: ReadonlyArray<string> }
   /** `task`: which build this is, from 0, below `buildsOf(brief)`. */
   | { readonly _tag: "Build"; readonly brief: Brief; readonly task: number }
   /** `pr`: null until Publish opens it. */
@@ -157,8 +191,8 @@ export type Lane =
   | { readonly _tag: "Publish"; readonly brief: Brief; readonly round: number; readonly opens: Opens; readonly sha: string; readonly judged: ReadonlyArray<Judged> }
   /** `judged`: what the passing review graded, at `sha`. `approved`: the owner said yes to merging this head. */
   | ({ readonly _tag: "Ship"; readonly approved: boolean } & Shipping)
-  /** `owned`: why it asks, when CODEOWNERS gives changed files to others; null when the repo asks before every merge. */
-  | ({ readonly _tag: "AwaitShipOk"; readonly owned: Owned | null } & Shipping)
+  /** `reasons`: why this merge needs the owner; empty when the repo asks before every merge. */
+  | ({ readonly _tag: "AwaitShipOk"; readonly reasons: ReadonlyArray<string> } & Shipping)
   | { readonly _tag: "Done"; readonly pr: number; readonly sha: string }
   | { readonly _tag: "Closed"; readonly reason: string }
   | { readonly _tag: "Parked"; readonly reason: string; readonly from: Resumable };
@@ -176,7 +210,7 @@ type Shipping = {
 /** To the merge: straight to Ship, or through the owner's yes when the repo asks before every merge. */
 const toShip = (s: Shipping, rules: Rules): Lane => {
   const shipping: Shipping = { brief: s.brief, pr: s.pr, round: s.round, opens: s.opens, sha: s.sha, judged: s.judged };
-  return rules.askBeforeShip ? { _tag: "AwaitShipOk", ...shipping, owned: null } : { _tag: "Ship", ...shipping, approved: false };
+  return rules.askBeforeShip ? { _tag: "AwaitShipOk", ...shipping, reasons: [] } : { _tag: "Ship", ...shipping, approved: false };
 };
 
 /** A lane a person can send back to work: any step that is not finished or already parked. */
@@ -190,6 +224,8 @@ export type Rules = {
   readonly rounds: number;
   /** Ask a person before merging, even when checks and review pass. */
   readonly askBeforeShip: boolean;
+  /** The repo has a test check, so a plan's tests are written and proven before the build. */
+  readonly testsFirst: boolean;
 };
 
 export class Refused extends Error {
@@ -249,13 +285,38 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
         : refuse();
     case "Plan":
       return event._tag === "Planned"
-        ? { _tag: "AwaitPlanOk", criteria: event.criteria ?? lane.criteria, plan: event.plan, tasks: event.tasks ?? [] }
+        ? { _tag: "AwaitPlanOk", criteria: event.criteria ?? lane.criteria, plan: event.plan, tasks: event.tasks ?? [], tests: event.tests ?? [] }
         : refuse();
     case "AwaitPlanOk":
-      if (event._tag === "PlanApproved")
-        return { _tag: "Build", brief: { criteria: lane.criteria, plan: lane.plan, tasks: lane.tasks, deviations: [] }, task: 0 };
+      if (event._tag === "PlanApproved") {
+        const wanted = rules.testsFirst && lane.tests.length > 0;
+        const brief: Brief = {
+          criteria: lane.criteria,
+          plan: lane.plan,
+          tasks: lane.tasks,
+          deviations: [],
+          tests: wanted ? { _tag: "Wanted", what: lane.tests } : { _tag: "None" },
+        };
+        return wanted ? { _tag: "Tests", brief, tries: 0, note: null } : { _tag: "Build", brief, task: 0 };
+      }
       if (event._tag === "PlanChangesAsked") return { _tag: "Plan", criteria: lane.criteria, note: event.note };
       return refuse();
+    case "Tests":
+      return event._tag === "TestsWritten"
+        ? { _tag: "ProveTests", brief: lane.brief, tries: lane.tries, sha: event.sha, files: event.files }
+        : refuse();
+    case "ProveTests": {
+      if (event._tag === "TestsProven") {
+        const what = lane.brief.tests._tag === "None" ? [] : lane.brief.tests.what;
+        const tests: TestsPlan = { _tag: "Proven", what, sha: lane.sha, files: lane.files, failing: event.failing };
+        return { _tag: "Build", brief: { ...lane.brief, tests }, task: 0 };
+      }
+      if (event._tag !== "TestsWeak") return refuse();
+      const again: Resumable = { _tag: "Tests", brief: lane.brief, tries: lane.tries + 1, note: event.why };
+      return again.tries >= TEST_TRIES
+        ? { _tag: "Parked", reason: `the tests came back too weak ${again.tries} times: ${event.why}`, from: again }
+        : again;
+    }
     case "Build": {
       const last = lane.task === buildsOf(lane.brief) - 1;
       const brief = { ...lane.brief, deviations: [...lane.brief.deviations, ...("deviations" in event ? (event.deviations ?? []) : [])] };
@@ -288,7 +349,7 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
       return event._tag === "Published" ? toShip({ ...lane, pr: event.pr }, rules) : refuse();
     case "AwaitShipOk":
       if (event._tag === "ShipApproved") {
-        const { owned: _, ...shipping } = lane;
+        const { reasons: _, ...shipping } = lane;
         return { ...shipping, _tag: "Ship", approved: true };
       }
       if (event._tag === "HeadMoved") return checkAgain(lane);
@@ -297,9 +358,9 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
       if (event._tag === "Merged") return { _tag: "Done", pr: lane.pr, sha: event.sha };
       if (event._tag === "HeadMoved" || event._tag === "MainMoved") return checkAgain(lane);
       if (event._tag === "CiFailed") return event.sha === lane.sha ? fix(lane, { from: "ci", output: event.output }, rules) : checkAgain(lane);
-      if (event._tag === "OwnersAsked" && !lane.approved) {
+      if (event._tag === "MergeAsked" && !lane.approved) {
         const { approved: _, ...shipping } = lane;
-        return { ...shipping, _tag: "AwaitShipOk", owned: { files: event.files, owners: event.owners } };
+        return { ...shipping, _tag: "AwaitShipOk", reasons: event.reasons };
       }
       return refuse();
     case "Parked": {
@@ -325,6 +386,7 @@ export type Mover = "agent" | "code" | "person" | "nobody";
 
 export const moverOf = (lane: Lane): Mover => {
   switch (lane._tag) {
+    case "Tests":
     case "Build":
     case "Fix":
       return "agent";
@@ -332,6 +394,7 @@ export const moverOf = (lane: Lane): Mover => {
     case "Plan":
     case "Check":
     case "Review":
+    case "ProveTests":
     case "Publish":
     case "Ship":
       return "code";
@@ -349,6 +412,7 @@ export const moverOf = (lane: Lane): Mover => {
 /** The events an agent may record at each agent step (Triage, Plan and Review are run by code, lean, and answer a form instead). Anything else is refused before it reaches the ledger. */
 export const agentEvents = {
   // Built and Fixed come from `cirak built` / `cirak fixed`: code saves the commits on the lane and keeps the event.
+  Tests: ["Stuck"],
   Build: ["Stuck"],
   Fix: ["Stuck"],
 } as const satisfies Partial<Record<Step, ReadonlyArray<EventTag>>>;

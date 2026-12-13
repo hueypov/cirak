@@ -118,6 +118,17 @@ describe("saving a step's work", () => {
     expect(tipOf(project, { ...home, published: true })).toBe(headOf(at));
   });
 
+  it("refuses a push from an agent's copy, and leaves code's own pushes alone", () => {
+    const { project } = world();
+    const at = workspace(project, repo, 5, "Build", { _tag: "Default" });
+    writeFileSync(join(at, "who"), "built");
+    sh(at, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qam", "build");
+    expect(() => sh(at, "push", "-q", "origin", "HEAD:refs/heads/sneaky")).toThrow();
+    expect(sh(project, "ls-remote", "origin", "refs/heads/sneaky")).toBe("");
+    publishLane(project, { issue: 5, branch: "lane-5", published: false }, headOf(at));
+    expect(sh(project, "ls-remote", "origin", "refs/heads/lane-5").split("\t")[0]).toBe(headOf(at));
+  });
+
   it("knows whether a copy has a lane's head", () => {
     const { project } = world();
     const one = workspace(project, repo, 1, "Fix", onLane(1));

@@ -42,6 +42,8 @@ const File = Schema.Struct({
     Schema.Struct({
       install: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
       within: Schema.optionalKey(Schema.Int.pipe(Schema.check(Schema.isGreaterThan(0)))),
+      /** The name of the check that runs the tests, when no single check's name says "test". */
+      tests: Schema.optionalKey(Schema.NonEmptyString),
       run: Schema.optionalKey(Schema.Array(Schema.Struct({ name: Schema.NonEmptyString, run: Command }))),
     }),
   ),
@@ -54,6 +56,13 @@ const File = Schema.Struct({
   fix: Schema.optionalKey(Schema.Struct({ rounds: Schema.optionalKey(Schema.Int.pipe(Schema.check(Schema.isBetween({ minimum: 0, maximum: 20 })))) })),
   review: Schema.optionalKey(
     Schema.Struct({ focus_from: Schema.optionalKey(Schema.Int.pipe(Schema.check(Schema.isGreaterThan(0)))) }),
+  ),
+  exam: Schema.optionalKey(Schema.Struct({ paths: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)) })),
+  mutation: Schema.optionalKey(
+    Schema.Struct({
+      on: Schema.optionalKey(Schema.Boolean),
+      lines: Schema.optionalKey(Schema.Int.pipe(Schema.check(Schema.isBetween({ minimum: 1, maximum: 500 })))),
+    }),
   ),
 });
 type File = typeof File.Type;
@@ -90,6 +99,15 @@ export type Config = {
   readonly rounds: number;
   /** A change that adds more lines than this gets several reviewers, each with its own focus. */
   readonly focusFrom: number;
+  /** More files that judge the work, beyond çırak's own list (exam.ts): changing one waits on the owner. */
+  readonly exam: ReadonlyArray<string>;
+  /**
+   * `[mutation]`: run Stryker on the added source lines after the checks pass (mutation.ts). It runs only where there is
+   * something to mutate: TS or JS lines in a package tested with vitest. `lines`: the most lines one round mutates.
+   */
+  readonly mutation: { readonly on: boolean; readonly lines: number };
+  /** `[checks] tests`: the check that runs the tests, by name; null to find it by name (testCheckOf). */
+  readonly testCheck: string | null;
   /** Where each value came from, for `cirak config`. */
   readonly files: ReadonlyArray<string>;
 };
@@ -112,6 +130,9 @@ export const defaults: Config = {
   ship: { ask: false, method: "squash" },
   rounds: 10,
   focusFrom: 400,
+  exam: [],
+  mutation: { on: true, lines: 60 },
+  testCheck: null,
   files: [],
 };
 
@@ -147,6 +168,9 @@ export const layer = (config: Config, file: File, path: string): Config => ({
   ship: { ask: file.ship?.ask ?? config.ship.ask, method: file.ship?.method ?? config.ship.method },
   rounds: file.fix?.rounds ?? config.rounds,
   focusFrom: file.review?.focus_from ?? config.focusFrom,
+  exam: file.exam?.paths ?? config.exam,
+  mutation: { on: file.mutation?.on ?? config.mutation.on, lines: file.mutation?.lines ?? config.mutation.lines },
+  testCheck: file.checks?.tests ?? config.testCheck,
   files: [...config.files, path],
 });
 
@@ -165,4 +189,15 @@ export const load = (root: string): Config => {
 export const loadCommitted = (text: string | null, label: string): Config =>
   text === null ? withUser() : layer(withUser(), decodeText(text, label), label);
 
-export const rulesOf = (config: Config): Rules => ({ rounds: config.rounds, askBeforeShip: config.ship.ask });
+/** The check that runs the tests: the one `[checks] tests` names, else the only check whose name says "test"; else none. */
+export const testCheckOf = (config: Config): Config["checks"][number] | null => {
+  if (config.testCheck !== null) return config.checks.find((c) => c.name === config.testCheck) ?? null;
+  const named = config.checks.filter((c) => /test/i.test(c.name));
+  return named.length === 1 ? named[0]! : null;
+};
+
+export const rulesOf = (config: Config): Rules => ({
+  rounds: config.rounds,
+  askBeforeShip: config.ship.ask,
+  testsFirst: testCheckOf(config) !== null,
+});

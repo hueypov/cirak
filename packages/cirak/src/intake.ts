@@ -290,6 +290,12 @@ export const planTextOf = (form: PlanForm, criteria: Criteria): string => {
   return `${form.plan.trim()}\n\n**Covers**\n\n${covers.join("\n")}${tasks}`;
 };
 
+/** What the plan's tests prove, as the lane keeps them; nothing when it says why it needs none. Pure. */
+const testsOf = (form: PlanForm): { readonly tests?: readonly [string, ...string[]] } => {
+  const [first, ...rest] = form.tests.map((t) => t.trim()).filter(Boolean);
+  return first !== undefined && !form.noTestsWhy?.trim() ? { tests: [first, ...rest] } : {};
+};
+
 /** The form's tasks as the lane keeps them: trimmed, paths cleaned. Pure. */
 const tasksOf = (form: PlanForm): ReadonlyArray<Task> =>
   form.tasks.map((t) => ({ title: t.title.trim(), criteria: t.criteria, files: t.files.map(pathOf) }));
@@ -315,6 +321,7 @@ export const eventOfPlan = (form: unknown, now: Criteria, ownerAsked: boolean, e
     event: {
       _tag: "Planned",
       plan: planTextOf(read, criteria),
+      ...testsOf(read),
       ...(read.tasks.length > 1 ? { tasks: tasksOf(read) } : {}),
       ...(criteria !== now ? { criteria: [first!, ...rest] } : {}),
     },

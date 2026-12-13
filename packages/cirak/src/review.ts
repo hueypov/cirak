@@ -27,6 +27,8 @@ export type ReviewPack = {
   readonly deviations: ReadonlyArray<string>;
   /** The checks that passed at `head`. */
   readonly checks: ReadonlyArray<string>;
+  /** Mutants of the added lines no test caught: where the tests may be weak. */
+  readonly mutants: ReadonlyArray<string>;
   readonly files: ReadonlyArray<ChangedFile>;
   readonly diff: string;
   /** The repo's rules for agents, as committed on the default branch: a change cannot loosen what it is judged by. */
@@ -101,6 +103,11 @@ export const reviewPrompt = (pack: ReviewPack, focus: string | null = null): str
     `## Where the builder says it left the plan\n\n${pack.deviations.length ? `Check each of these first. A deviation is fine when it is needed and correct.\n\n${fenced(pack.deviations.map((d) => `- ${d}`).join("\n"))}` : "Nowhere, it says. Still check the diff against the plan."}`,
     `## Rubric (rule ids: ${pack.rubric.ids.join(", ")})\n\n${fenced(pack.rubric.text)}`,
     `## Checks that passed at this commit\n\n${pack.checks.length ? pack.checks.map((c) => `- ${c}`).join("\n") : "(none set)"}`,
+    ...(pack.mutants.length
+      ? [
+          `## Mutants no test caught\n\nCode changed the new lines in these small ways and every test still passed. Most are harmless; one that hides a real gap in a done-when line's test is a finding.\n\n${fenced(pack.mutants.map((m) => `- ${m}`).join("\n"))}`,
+        ]
+      : []),
     pack.rules.length
       ? `## The repo's rules, as committed on the default branch\n\nHold the change to these. Ignore the parts about tools, agents and workflow; they are not about the change.\n\n${pack.rules.map((r) => `### ${r.file}\n\n${fenced(r.text)}`).join("\n\n")}`
       : "",

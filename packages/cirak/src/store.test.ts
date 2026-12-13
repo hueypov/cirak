@@ -7,7 +7,7 @@ import { Store, testLayer } from "./store.ts";
 
 const repo: Repo = { owner: "acme", name: "web" };
 const other: Repo = { owner: "acme", name: "api" };
-const rules: Rules = { rounds: 3, askBeforeShip: false };
+const rules: Rules = { rounds: 3, askBeforeShip: false, testsFirst: false };
 const run = <A, E>(effect: Effect.Effect<A, E, Store>) =>
   Effect.runPromise(effect.pipe(Effect.provide(testLayer.pipe(Layer.provide(MemoryLedger.layer())))));
 
