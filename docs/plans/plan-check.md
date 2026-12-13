@@ -56,10 +56,10 @@ builder chose to do something else. Those spots are where the bugs are.
 
 ## Steps
 
-1. Plan form, `checkPlan`, and the refusal with every problem. Tests for each check.
-2. Up to 2 asks for the plan in `runLean`, set per step.
-3. The report file for `built` and `fixed`. Deviations in the events, the lane, and the PR body.
-4. Deviations in the review pack and prompt. Update the briefs and the skill.
+1. ✅ Plan form, `checkPlan`, and the refusal with every problem. Tests for each check.
+2. ✅ Up to 2 asks for the plan in `runLean`, set per step.
+3. ✅ The report file for `built` and `fixed`. Deviations in the events, the lane, and the PR body.
+4. ✅ Deviations in the review pack and prompt. Update the briefs and the skill.
 5. Run one lane (IngredientScanner #1) and add the costs to `docs/runs.md`.
 
 ## Cost
@@ -67,6 +67,9 @@ builder chose to do something else. Those spots are where the bugs are.
 - Plan: maybe +$0.02–0.05, from about 100 more output tokens and the odd extra ask.
 - Review: about +200 input tokens. That is a fraction of a cent.
 
+Also: triage and plan are told that code makes the branch, pushes, opens the PR and runs the checks. The first trial
+planned "rebase the old local branch and push it", which is code's job.
+
 ## Unresolved questions
 
-- Show the "Covers" list to the owner, or keep it for code only?
+None. (The owner sees the "Covers" list under the plan.)

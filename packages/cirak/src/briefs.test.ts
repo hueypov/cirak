@@ -3,7 +3,7 @@ import { followUpOf } from "./briefs.ts";
 import { type Config, defaults } from "./config.ts";
 
 const repo = { owner: "o", name: "r" };
-const brief = { doneWhen: ["it works"], plan: "do it" };
+const brief = { doneWhen: ["it works"], plan: "do it", deviations: [] };
 const fix = { _tag: "Fix", brief, pr: 7, round: 1, problem: { from: "review", findings: ["a.ts:1 — x — y"] } } as const;
 const same: Config = {
   ...defaults,

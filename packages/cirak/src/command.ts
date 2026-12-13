@@ -9,13 +9,14 @@
  *   cirak check --pr N                       run the repo's checks at a PR's head, no lane
  *   cirak config                             the settings in force here, and the files they came from
  *   cirak workspace --issue N --step S       a fresh worktree for one agent step; prints its path
- *   cirak built --issue N --summary-file F   the builder is done: push, open the PR, keep Built
- *   cirak fixed --issue N                    the fixer is done: push to the PR, keep Fixed
+ *   cirak built --issue N --report-file F    the builder is done: push, open the PR, keep Built
+ *   cirak fixed --issue N --report-file F    the fixer is done: push to the PR, keep Fixed
  *   cirak operator --issue N                 the operator's T3 target and its fixed prompt (JSON)
  *
  * Every lane command runs inside the project's folder (or a worktree of it) and reads the repo from its `origin`.
  * `--repo owner/name` only guards: it must name that same repo.
  */
+import { REPORT_SHAPE, reportOf } from "./report.ts";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { Console, Effect, Layer, Option, Schema } from "effect";
@@ -125,30 +126,31 @@ const record = Command.make(
     }).pipe(Effect.provide(live)),
 );
 
-const built = Command.make(
-  "built",
-  {
-    repo: repoFlag,
-    issue: issueFlag,
-    summary: Flag.String("summary-file").pipe(Flag.withDescription("a file with 3–8 lines on what changed and why")),
-  },
-  ({ repo, issue, summary }) =>
-    Effect.gen(function* () {
-      const t = yield* target(repo, issue);
-      const text = yield* Effect.try({
-        try: () => readFileSync(summary, "utf8"),
-        catch: () => new UsageError({ why: `cannot read --summary-file ${summary}` }),
-      });
-      if (!text.trim()) return yield* Effect.fail(new UsageError({ why: "the summary file is empty" }));
-      const lane = yield* Work.built(t, here(), text);
-      yield* Console.log(`pushed and opened the PR; the lane is at ${lane._tag}`);
-    }).pipe(Effect.provide(live)),
-);
+const reportFlag = Flag.String("report-file").pipe(Flag.withDescription(`a JSON file: ${REPORT_SHAPE}`));
 
-const fixed = Command.make("fixed", { repo: repoFlag, issue: issueFlag }, ({ repo, issue }) =>
+/** Reads and checks the agent's report file. */
+const readReport = (file: string) =>
+  Effect.gen(function* () {
+    const text = yield* Effect.try({
+      try: () => readFileSync(file, "utf8"),
+      catch: () => new UsageError({ why: `cannot read --report-file ${file}` }),
+    });
+    const read = reportOf(text);
+    return "report" in read ? read.report : yield* Effect.fail(new UsageError({ why: `${read.refused}. Fix the file, then run this again.` }));
+  });
+
+const built = Command.make("built", { repo: repoFlag, issue: issueFlag, report: reportFlag }, ({ repo, issue, report }) =>
   Effect.gen(function* () {
     const t = yield* target(repo, issue);
-    const lane = yield* Work.fixed(t, here());
+    const lane = yield* Work.built(t, here(), yield* readReport(report));
+    yield* Console.log(`pushed and opened the PR; the lane is at ${lane._tag}`);
+  }).pipe(Effect.provide(live)),
+);
+
+const fixed = Command.make("fixed", { repo: repoFlag, issue: issueFlag, report: reportFlag }, ({ repo, issue, report }) =>
+  Effect.gen(function* () {
+    const t = yield* target(repo, issue);
+    const lane = yield* Work.fixed(t, here(), yield* readReport(report));
     yield* Console.log(`pushed to the PR; the lane is at ${lane._tag}`);
   }).pipe(Effect.provide(live)),
 );

@@ -8,6 +8,7 @@ const pack: ReviewPack = {
   head: sha,
   doneWhen: ["E160B stays a letter"],
   plan: "the plan",
+  deviations: ["used a regex, not a parser: simpler"],
   checks: ["build"],
   files: [{ path: "a.swift", added: 3, removed: 1 }],
   diff: "+let x = 1\n",
@@ -23,6 +24,13 @@ describe("gateReview", () => {
 });
 
 describe("reviewPrompt", () => {
+  it("puts the builder's deviations before the diff, or says there are none", () => {
+    const text = reviewPrompt(pack);
+    expect(text).toContain("used a regex, not a parser");
+    expect(text.indexOf("left the plan")).toBeLessThan(text.indexOf("## Diff"));
+    expect(reviewPrompt({ ...pack, deviations: [] })).toContain("Nowhere, it says.");
+  });
+
   it("hands over everything code read, and nothing in a file can close its fence", () => {
     const text = reviewPrompt(pack);
     for (const part of ["E160B stays a letter", "the plan", "a.swift (+3 -1)", "+let x = 1", "### AGENTS.md"]) expect(text).toContain(part);

@@ -45,11 +45,14 @@ const context = (pack: IntakePack) =>
 
 const READ_ONLY = `Your working folder holds the repo at its default branch. You can read any file (Read, Grep, Glob); you cannot change anything.`;
 
+/** What code does around the change, so no done-when line or plan step asks an agent to do it. */
+const CODE_DOES = `Code does the rest of the work around the change: it makes the branch, pushes, opens the PR, runs the repo's checks and keeps their output. Never write a done-when line or a plan step about branches, pushing, the PR, or pasting check output; old local branches are not yours to reuse.`;
+
 /** What the triager is sent. Pure. */
 export const triagePrompt = (pack: IntakePack): string =>
   [
     `You triage one issue. ${READ_ONLY} Read just enough code to judge it.`,
-    `Decide if it is real, clear, and one pull request's worth of work. If yes, write 1–6 "done when" lines a reviewer can check against a diff. If it is a duplicate, already done, or not something to build, say why in one line.`,
+    `Decide if it is real, clear, and one pull request's worth of work. If yes, write 1–6 "done when" lines a reviewer can check against a diff. ${CODE_DOES} If it is a duplicate, already done, or not something to build, say why in one line.`,
     context(pack),
     `Answer with the form: actionable, then doneWhen (empty when not actionable) and reason (null when actionable).`,
   ].join("\n\n");
@@ -58,11 +61,12 @@ export const triagePrompt = (pack: IntakePack): string =>
 export const planPrompt = (pack: IntakePack, doneWhen: ReadonlyArray<string>, note: string | null): string =>
   [
     `You plan one pull request. ${READ_ONLY} Read the code the change touches, and the decisions and glossary the rules point at, before you plan.`,
-    `Write a plan of at most 40 lines of Markdown: the files to change and how, the tests to add or change, and the risks. Keep to what "done when" needs; nothing more.`,
-    `## Done when\n\n${doneWhen.map((d) => `- ${d}`).join("\n")}`,
+    `Write a plan of at most 40 lines of Markdown: the files to change and how, the tests to add or change, and the risks. Keep to what "done when" needs; nothing more. ${CODE_DOES}`,
+    `With the plan, fill in: files (every file you will change or add, with new: true for a file that does not exist yet), covers (for each done-when line by its number, what in the plan does it), and tests (what each new or changed test proves). If the change needs no test, leave tests empty and say why in noTestsWhy. Code checks these against the repo.`,
+    `## Done when\n\n${doneWhen.map((d, i) => `${i + 1}. ${d}`).join("\n")}`,
     note ? `## The owner asked for changes to the last plan\n\n${fenced(note)}` : "",
     context(pack),
-    `Answer with the form: the plan, as Markdown.`,
+    `Answer with the form: the plan as Markdown, then files, covers, tests and noTestsWhy.`,
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -80,13 +84,42 @@ export const triageForm = {
 
 export const planForm = {
   type: "object",
-  properties: { plan: { type: "string" } },
-  required: ["plan"],
+  properties: {
+    plan: { type: "string" },
+    files: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: { path: { type: "string" }, new: { type: "boolean" } },
+        required: ["path", "new"],
+        additionalProperties: false,
+      },
+    },
+    covers: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: { line: { type: "integer" }, by: { type: "string" } },
+        required: ["line", "by"],
+        additionalProperties: false,
+      },
+    },
+    tests: { type: "array", items: { type: "string" } },
+    noTestsWhy: { type: ["string", "null"] },
+  },
+  required: ["plan", "files", "covers", "tests", "noTestsWhy"],
   additionalProperties: false,
 } as const;
 
 const Triage = Schema.Struct({ actionable: Schema.Boolean, doneWhen: Schema.Array(Schema.String), reason: Schema.NullOr(Schema.String) });
-const Plan = Schema.Struct({ plan: Schema.String });
+const Plan = Schema.Struct({
+  plan: Schema.String,
+  files: Schema.Array(Schema.Struct({ path: Schema.String, new: Schema.Boolean })),
+  covers: Schema.Array(Schema.Struct({ line: Schema.Int, by: Schema.String })),
+  tests: Schema.Array(Schema.String),
+  noTestsWhy: Schema.NullOr(Schema.String),
+});
+export type PlanForm = typeof Plan.Type;
 const decodeTriage = Schema.decodeUnknownSync(Triage);
 const decodePlan = Schema.decodeUnknownSync(Plan);
 
@@ -112,16 +145,63 @@ export const eventOfTriage = (form: unknown): Answer => {
   return reason ? { event: { _tag: "NotActionable", reason } } : { refused: "say in one line why it is not actionable" };
 };
 
-/** The lane's event for a plan form, or why it is refused. Pure. */
-export const eventOfPlan = (form: unknown): Answer => {
-  let read: typeof Plan.Type;
+/** Longest plan code takes; the prompt asks for 40 lines and this leaves room. */
+export const MAX_PLAN_LINES = 60;
+
+/**
+ * Every problem code finds in a plan form, one sentence each, for the planner to fix in the same session. Empty: it
+ * passes. Pure: `exists` says whether a path is on the default branch. It reads the form, not its meaning: whether
+ * a "covers" entry really does what its line asks is the owner's call.
+ */
+export const checkPlan = (form: PlanForm, doneWhen: ReadonlyArray<string>, exists: (path: string) => boolean): ReadonlyArray<string> => {
+  const problems: Array<string> = [];
+  const plan = form.plan.trim();
+  if (!plan) problems.push("The plan is empty.");
+  const lines = plan.split("\n").length;
+  if (lines > MAX_PLAN_LINES) problems.push(`Keep the plan to 40 lines; this one has ${lines}.`);
+
+  const covered = new Set<number>();
+  for (const c of form.covers) {
+    if (c.line < 1 || c.line > doneWhen.length) problems.push(`covers names done-when line ${c.line}, but there are only ${doneWhen.length}.`);
+    else if (!c.by.trim()) problems.push(`covers for done-when line ${c.line} does not say what does it.`);
+    else covered.add(c.line);
+  }
+  doneWhen.forEach((d, i) => {
+    if (!covered.has(i + 1)) problems.push(`Nothing in covers does done-when line ${i + 1} ("${d}").`);
+  });
+
+  const paths = form.files.map((f) => ({ path: f.path.trim().replace(/^\.\//, ""), new: f.new }));
+  if (paths.length === 0) problems.push("files is empty: name every file you will change or add.");
+  for (const f of paths) {
+    if (!f.path) problems.push("files has an empty path.");
+    else if (f.new && exists(f.path)) problems.push(`${f.path} is marked new, but it is already on the default branch.`);
+    else if (!f.new && !exists(f.path)) problems.push(`${f.path} is not on the default branch. Check the path, or mark it new.`);
+  }
+
+  if (form.tests.every((t) => !t.trim()) && !form.noTestsWhy?.trim())
+    problems.push("tests is empty: name what each test proves, or say in noTestsWhy why the change needs none.");
+  return problems;
+};
+
+/** The plan as the owner, the builder and the reviewer read it: the Markdown, then which part does each done-when line. Pure. */
+export const planTextOf = (form: PlanForm, doneWhen: ReadonlyArray<string>): string => {
+  const covers = doneWhen.map((d, i) => {
+    const by = form.covers.filter((c) => c.line === i + 1).map((c) => c.by.trim());
+    return `${i + 1}. ${d} — ${by.join("; ")}`;
+  });
+  return `${form.plan.trim()}\n\n**Covers**\n\n${covers.join("\n")}`;
+};
+
+/** The lane's event for a plan form, or every reason it is refused. Pure. */
+export const eventOfPlan = (form: unknown, doneWhen: ReadonlyArray<string>, exists: (path: string) => boolean): Answer => {
+  let read: PlanForm;
   try {
     read = decodePlan(form);
   } catch (e) {
     return doesNotFit(e);
   }
-  const plan = read.plan.trim();
-  if (!plan) return { refused: "the plan is empty" };
-  const lines = plan.split("\n").length;
-  return lines > 60 ? { refused: `keep the plan to 40 lines; this one has ${lines}` } : { event: { _tag: "Planned", plan } };
+  const problems = checkPlan(read, doneWhen, exists);
+  return problems.length
+    ? { refused: `fix each of these:\n${problems.map((p) => `- ${p}`).join("\n")}\n` }
+    : { event: { _tag: "Planned", plan: planTextOf(read, doneWhen) } };
 };
