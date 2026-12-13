@@ -10,6 +10,7 @@ import { barText, NO_IDS, type NoRule, opensOf } from "./bar.ts";
 import { type Event, MAX_TASKS, type Task } from "./lane.ts";
 import { fetchBase } from "./local.ts";
 import { fenced, RULE_FILES } from "./review.ts";
+import type { Property } from "./testwriter.ts";
 
 export type IntakePack = {
   readonly issue: { readonly number: number; readonly title: string; readonly body: string };
@@ -90,13 +91,15 @@ export const planPrompt = (pack: IntakePack, criteria: Criteria, note: string | 
     `You plan one pull request. ${READ_ONLY} Read the code the change touches, and the decisions and glossary the rules point at, before you plan.`,
     `Write a plan of at most 40 lines of Markdown: the files to change and how, the tests to add or change, and the risks. Keep to what "done when" needs; nothing more. ${CODE_DOES}`,
     `If a choice is open that the owner should make, do not pick it silently: end the plan with "## Open questions", each with the options and the one you lean to and why. The plan is built on your leans unless the owner says otherwise when they approve it.`,
-    `With the plan, fill in: files (every file you will change or add, with new: true for a file that does not exist yet), covers (for each done-when line by its id, like c1, what in the plan does it), and tests (what each new or changed test proves). If the change needs no test, leave tests empty and say why in noTestsWhy. Code checks these against the repo.`,
+    `With the plan, fill in: files (every file you will change or add, with new: true for a file that does not exist yet), covers (for each done-when line by its id, like c1, what in the plan does it), and properties. Code checks these against the repo.`,
+    `Properties are the claims tests check, and they last as tests: a test writer writes one test for each before anything is built. Each says when (the situation), result (what then holds), why (what goes wrong if it breaks), behavior ("new": not true on the default branch yet, so its test must fail there; "existing": true already, so its test must pass there and keep passing), and code (the file and top-level name it checks; empty for a new name that does not exist yet). Write a property for each thing the change must do that a test can see, and an existing one for behavior the change must not break. If the change needs no test, leave properties empty and say why in noTestsWhy.`,
+    `If a new property's test needs names the build will add, write them in api: one TypeScript block with each new exported name and its type, so the tests and the build agree. Else null.`,
     `Then doneWhen: the done-when list, each line with its id and words, exactly as given. Change it only if the owner's note below asks: reword a line (keep its id), add one (id null), or leave one out.`,
     `Then tasks. Most plans are one task: its title, every done-when id, every file. Split into 2–${MAX_TASKS} tasks only when the plan has parts a builder can build and test one at a time, each a real step on its own (for example, a model change, then the screen that uses it). Each task gets a fresh builder that starts from the last task's commits, so order them so each builds on the one before. Every done-when id and every file belongs to some task.`,
     `## Done when\n\n${listOf(criteria)}`,
     note ? `## The owner asked for changes to the last plan\n\n${fenced(note)}` : "",
     context(pack),
-    `Answer with the form: the plan as Markdown, then files, covers, tests, noTestsWhy, doneWhen and tasks.`,
+    `Answer with the form: the plan as Markdown, then files, covers, properties, noTestsWhy, api, doneWhen and tasks.`,
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -138,8 +141,26 @@ export const planForm = {
         additionalProperties: false,
       },
     },
-    tests: { type: "array", items: { type: "string" } },
+    properties: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          when: { type: "string" },
+          result: { type: "string" },
+          why: { type: "string" },
+          behavior: { type: "string", enum: ["new", "existing"] },
+          code: {
+            type: "array",
+            items: { type: "object", properties: { file: { type: "string" }, name: { type: "string" } }, required: ["file", "name"], additionalProperties: false },
+          },
+        },
+        required: ["when", "result", "why", "behavior", "code"],
+        additionalProperties: false,
+      },
+    },
     noTestsWhy: { type: ["string", "null"] },
+    api: { type: ["string", "null"] },
     doneWhen: {
       type: "array",
       items: {
@@ -163,7 +184,7 @@ export const planForm = {
       },
     },
   },
-  required: ["plan", "files", "covers", "tests", "noTestsWhy", "doneWhen", "tasks"],
+  required: ["plan", "files", "covers", "properties", "noTestsWhy", "api", "doneWhen", "tasks"],
   additionalProperties: false,
 } as const;
 
@@ -180,8 +201,17 @@ const Plan = Schema.Struct({
   plan: Schema.String,
   files: Schema.Array(Schema.Struct({ path: Schema.String, new: Schema.Boolean })),
   covers: Schema.Array(Schema.Struct({ criterion: Schema.String, by: Schema.String })),
-  tests: Schema.Array(Schema.String),
+  properties: Schema.Array(
+    Schema.Struct({
+      when: Schema.String,
+      result: Schema.String,
+      why: Schema.String,
+      behavior: Schema.Literals(["new", "existing"]),
+      code: Schema.Array(Schema.Struct({ file: Schema.String, name: Schema.String })),
+    }),
+  ),
   noTestsWhy: Schema.NullOr(Schema.String),
+  api: Schema.NullOr(Schema.String),
   doneWhen: Schema.Array(Schema.Struct({ id: Schema.NullOr(Schema.String), text: Schema.String })),
   tasks: Schema.Array(Schema.Struct({ title: Schema.String, criteria: Schema.Array(Schema.String), files: Schema.Array(Schema.String) })),
 });
@@ -266,8 +296,18 @@ export const checkPlan = (form: PlanForm, criteria: Criteria, exists: (path: str
     else if (!f.new && !exists(f.path)) problems.push(`${f.path} is not on the default branch. Check the path, or mark it new.`);
   }
 
-  if (form.tests.every((t) => !t.trim()) && !form.noTestsWhy?.trim())
-    problems.push("tests is empty: name what each test proves, or say in noTestsWhy why the change needs none.");
+  if (form.properties.length === 0 && !form.noTestsWhy?.trim())
+    problems.push("properties is empty: give the claims tests will check, or say in noTestsWhy why the change needs none.");
+  form.properties.forEach((p, i) => {
+    const name = `Property ${i + 1}`;
+    if (!p.when.trim() || !p.result.trim() || !p.why.trim()) problems.push(`${name} needs when, result and why, each said.`);
+    if (p.behavior === "existing" && p.code.length === 0) problems.push(`${name} is existing, so it checks code that is there: name its file and name in code.`);
+    for (const c of p.code) {
+      const file = pathOf(c.file);
+      if (!c.name.trim()) problems.push(`${name} names ${c.file} with no name in it.`);
+      else if (!exists(file) && !paths.some((f) => f.path === file)) problems.push(`${name} checks ${c.file}, which is neither on the default branch nor in files.`);
+    }
+  });
 
   if (form.tasks.length === 0) problems.push("tasks is empty: give one task for the whole plan, or split it.");
   if (form.tasks.length > MAX_TASKS) problems.push(`Split into at most ${MAX_TASKS} tasks, not ${form.tasks.length}.`);
@@ -296,13 +336,29 @@ export const planTextOf = (form: PlanForm, criteria: Criteria): string => {
     form.tasks.length > 1
       ? `\n\n**Tasks**, each built by a fresh builder, in order\n\n${tasksOf(form).map((t, i) => `${i + 1}. ${t.title} (${t.criteria.join(", ") || "no done-when line"})`).join("\n")}`
       : "";
-  return `${form.plan.trim()}\n\n**Covers**\n\n${covers.join("\n")}${tasks}`;
+  const properties = propertiesOf(form);
+  const props = properties.length
+    ? `\n\n**Properties**, each a test written before the build\n\n${properties.map((p) => `- ${p.id} (${p.behavior}): when ${p.when}, ${p.result}. Why: ${p.why}`).join("\n")}`
+    : "";
+  return `${form.plan.trim()}\n\n**Covers**\n\n${covers.join("\n")}${props}${tasks}`;
 };
 
-/** What the plan's tests prove, as the lane keeps them; nothing when it says why it needs none. Pure. */
-const testsOf = (form: PlanForm): { readonly tests?: readonly [string, ...string[]] } => {
-  const [first, ...rest] = form.tests.map((t) => t.trim()).filter(Boolean);
-  return first !== undefined && !form.noTestsWhy?.trim() ? { tests: [first, ...rest] } : {};
+/** The plan's properties as the lane keeps them, numbered `p1`… in the plan's order (tea: the lane gives the ids). Pure. */
+const propertiesOf = (form: PlanForm): ReadonlyArray<Property> =>
+  form.properties.map((p, i) => ({
+    id: `p${i + 1}`,
+    when: p.when.trim(),
+    result: p.result.trim(),
+    why: p.why.trim(),
+    behavior: p.behavior,
+    code: p.code.map((c) => ({ file: pathOf(c.file), name: c.name.trim() })),
+  }));
+
+/** The properties and the api, as the Planned event keeps them. Pure. */
+const testsOf = (form: PlanForm): { readonly properties?: readonly [Property, ...Property[]]; readonly api?: string } => {
+  const [first, ...rest] = propertiesOf(form);
+  const api = form.api?.trim();
+  return { ...(first ? { properties: [first, ...rest] } : {}), ...(api ? { api } : {}) };
 };
 
 /** The form's tasks as the lane keeps them: trimmed, paths cleaned. Pure. */

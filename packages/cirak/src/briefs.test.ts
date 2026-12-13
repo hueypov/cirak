@@ -4,7 +4,7 @@ import { type Config, defaults } from "./config.ts";
 import { criteriaOf } from "./criteria.ts";
 
 const repo = { owner: "o", name: "r" };
-const brief = { criteria: criteriaOf(["it works"]), plan: "do it", tasks: [], deviations: [], tests: { _tag: "None" } as const };
+const brief = { criteria: criteriaOf(["it works"]), plan: "do it", tasks: [], deviations: [], properties: [], api: null, tests: null };
 const fix = { _tag: "Fix", brief, pr: 7, round: 1, opens: [], task: null, problem: { from: "review", findings: ["a.ts:1 — x — y"] } } as const;
 const same: Config = {
   ...defaults,
@@ -32,7 +32,7 @@ describe("briefOf", () => {
     { title: "Model", criteria: ["c1"], files: ["a.ts"] },
     { title: "Screen", criteria: ["c2"], files: ["b.ts"] },
   ];
-  const split = { criteria: criteriaOf(["one", "two"]), plan: "plan", tasks, deviations: [], tests: { _tag: "None" } as const };
+  const split = { criteria: criteriaOf(["one", "two"]), plan: "plan", tasks, deviations: [], properties: [], api: null, tests: null };
 
   it("gives a whole plan to one builder", () => {
     const text = briefOf({ _tag: "Build", brief, task: 0 }, repo, 3, info, same);

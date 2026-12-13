@@ -14,7 +14,6 @@ const pack: ReviewPack = {
   deviations: ["used a regex, not a parser: simpler"],
   decisions: [{ id: "q1", ask: "Keep the old format?", answer: "No, drop it." }],
   checks: ["build"],
-  mutants: [],
   files: [{ path: "a.swift", added: 3, removed: 1, kind: "code" }],
   diff: "+let x = 1\n",
   rules: [{ file: "AGENTS.md", text: "Use ``` fences ```" }],
@@ -30,11 +29,6 @@ describe("gateReview", () => {
 });
 
 describe("reviewPrompt", () => {
-  it("shows the reviewer the mutants no test caught, when there are some", () => {
-    expect(reviewPrompt({ ...pack, mutants: ["a.swift:3 BooleanLiteral: `true` → `false`"] })).toContain("## Mutants no test caught");
-    expect(reviewPrompt(pack)).not.toContain("Mutants no test caught");
-  });
-
   it("puts the builder's deviations before the diff, or says there are none", () => {
     const text = reviewPrompt(pack);
     expect(text).toContain("used a regex, not a parser");

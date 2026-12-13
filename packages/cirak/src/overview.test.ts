@@ -10,7 +10,8 @@ describe("overviewOf", () => {
     const merged: ReadonlyArray<Event> = [
       { _tag: "ReviewFailed", sha: A, findings: ["[bug] a.ts:1 off by one", "c1 not met"] },
       { _tag: "ChecksFailed", sha: A, output: "red" },
-      { _tag: "ChecksPassed", sha: A, mutants: ["a.ts:2 x", "a.ts:3 y"] },
+      { _tag: "ChecksPassed", sha: A },
+      { _tag: "Mutated", sha: A, found: 9, ran: 9, killed: 6, compileErrors: 1, known: 1, survived: [{ mutant: "a.ts:2:1:abcdef", mutator: "X", original: "a", replacement: "b" }] },
       { _tag: "Merged", sha: A },
     ];
     const parked: ReadonlyArray<Event> = [{ _tag: "Stuck", reason: "fixing has stalled: …" }];

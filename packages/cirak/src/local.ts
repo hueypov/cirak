@@ -4,7 +4,8 @@
  * worktree outside the project, at `~/.cirak/work/<owner>-<name>-<issue>-<step>-<n>`.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Repo } from "./forge.ts";
 import { home } from "./store.ts";
@@ -93,6 +94,36 @@ export const diffOf = (root: string, sha: string): string => {
   const done = spawnSync("git", ["-C", root, "diff", "-U0", "--no-color", `refs/cirak/base...${sha}`], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
   if (done.status !== 0) throw new GitError(`git diff failed: ${lastLine(done.stderr)}`);
   return done.stdout;
+};
+
+/** Every file at commit `sha`. */
+export const filesAt = (root: string, sha: string): ReadonlyArray<string> => must(root, "ls-tree", "-r", "--name-only", sha).split("\n").filter(Boolean);
+
+/** A file's text at commit `sha`, or null when it has none there. */
+export const textAt = (root: string, sha: string, path: string): string | null => {
+  const done = git(root, "show", `${sha}:${path}`);
+  return done.status === 0 ? done.stdout : null;
+};
+
+/**
+ * Commits whole files on top of `parent`, in the project's git, with no checkout: a scratch index, then `commit-tree`.
+ * Moves no ref and touches no folder. Answers the new commit.
+ */
+export const commitFiles = (root: string, parent: string, files: ReadonlyArray<{ readonly path: string; readonly text: string }>, message: string): string => {
+  const at = mkdtempSync(join(tmpdir(), "cirak-index-"));
+  const env = { ...process.env, GIT_INDEX_FILE: join(at, "index") };
+  const run = (args: ReadonlyArray<string>, input?: string): string => {
+    const done = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", env, ...(input === undefined ? {} : { input }) });
+    if (done.status !== 0) throw new GitError(`git ${args[0]} failed: ${lastLine(done.stderr || done.stdout)}`);
+    return done.stdout.trim();
+  };
+  try {
+    run(["read-tree", parent]);
+    for (const f of files) run(["update-index", "--add", "--cacheinfo", `100644,${run(["hash-object", "-w", "--stdin"], f.text)},${f.path}`]);
+    return run(["commit-tree", run(["write-tree"]), "-p", parent, "-m", message]);
+  } finally {
+    rmSync(at, { recursive: true, force: true });
+  }
 };
 
 /** Whether `path` is on the default branch as last fetched (`fetchBase`). Does not fetch: cheap enough to ask per path. */

@@ -24,3 +24,38 @@ Before this, the 19 were built from the plan, not from tea's code; this is the f
 | 17 | Safe retries | Every outside write has an idempotency key: intent row, send, done row; a retry reads the world first | Find the open PR first | Enough for now. Low. |
 | 4 | Builder guard | PreToolUse hook (tea starts `claude` itself): shell held to its copy, no push, **no `gh pr review --approve` / merge**; flock so one builder per copy; kills the whole process tree | Push URL that fails | **A child can still run `gh pr merge`.** T3 children take no hook we set. |
 | 14 | Report | Status line per job, list price per run; no cross-lane summary found | `cirak report` | Ours goes beyond tea. |
+
+## Fixed on `huey/tea-audit`
+
+Each follows tea's code, read first.
+
+- **Named "no", triage asks** (1, 2): tea's 7 rules with examples and 4 still-yes rules; an ask needs ≥ 2 options; a
+  question the plan can carry with a lean is a yes.
+- **Criteria, review sheet, rubrics** (18, 5, 6): findings no line covers become lines (`by: review`); tea's sheet
+  (`from`, fault, proof, wants, seen, skipped); a finding against an owner decision waits on the owner; rubrics by file
+  kind (code, doc, skill), from `.cirak/rubrics/<kind>.md`.
+- **Merge proof** (10): merges only a head tested on main's tip; a review carries to a head where only main moved.
+- **Ratings** (7): tea's count (fix, noise, open). Tea's review never uses it, so ours only counts too.
+- **Focused reviewers** (8): dropped; one reviewer, as tea runs.
+- **Mutation** (9→15): tea's stage after the checks: instrumenter list, arid ignorer, 150 sampled by seed, Stryker on
+  those only, each survivor typechecked alone. Every survivor blocks and goes to the test writer: a test (checked to
+  kill it: green on the code, gone when Stryker runs again), cannot (the owner says), or noise (rated under
+  `test_writer/noise`).
+- **Tests first** (3): the plan writes properties (`p1`…, new or existing, with the code each checks) and an `api`
+  block; a lean writer returns whole new files where `[tests] includes` allows; code commits them on main and reads
+  vitest's JSON report: new must be red, existing green; a surprise asks the owner.
+- **CODEOWNERS** (11): GitHub's approval state at the head: given, missing (ask), unknown (stuck).
+- **Per-task review** (13): each task reviewed on its own lines, then one review over all.
+- **Lane lock** (16): a lease with expiry and a fence, renewed while code runs.
+- **Safe retries** (17): opening the PR and merging go through an intent row, a look, and a done row.
+
+Left: the exam step (19), the builder guard (4).
+
+Choices that differ from tea, for the owner:
+
+- No CODEOWNERS file: no approval needed. Tea's default is unknown (stuck) unless its settings say none.
+- The code rubric keeps a `bug` check tea does not have.
+- A mutant the owner lets live is not marked in the code. Tea's way is a `Stryker disable` comment the owner
+  approves; that comes with the exam step.
+- Mutation spans are the added lines only. Tea adds the lines of each existing property's code.
+- Tea also sends review findings that need a test to the test writer. Not built.

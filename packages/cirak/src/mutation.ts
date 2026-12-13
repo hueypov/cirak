@@ -1,95 +1,152 @@
 /**
- * The mutation step, for TypeScript and JavaScript repos tested with vitest. After the checks pass, code runs StrykerJS
- * on the source lines the change added: each mutant is a small break in the code, and one no test catches (a survivor)
- * is behaviour the tests do not pin down. Survivors start a fix round that may only add tests. No agent decides what
- * to mutate.
+ * The mutation step, tea's (stages/mutation): after the checks pass and before review, code runs StrykerJS on the
+ * source lines the change added. No agent sits in it.
  *
- * Stryker is added to a throwaway copy with the repo's own package manager, so it resolves the repo's vitest and
- * TypeScript; nothing in the project changes.
+ *   list       Stryker's own instrumenter makes every mutant on the lines; the ignorer (arid.ts) takes some out
+ *   sample     at most `most` of them, drawn with a seed: the same on every run
+ *   run        Stryker on those mutants only, against the repo's own vitest tests
+ *   typecheck  each mutant no test killed, put in alone, then the repo's typecheck. One it rejects is a compile error,
+ *              not counted: no build could ship it
+ *
+ * Every mutant that survives blocks, and goes to the test writer (testwriter.ts, work.ts): a test that kills it, or why
+ * none can (`cannot`, the owner says) or should (`noise`, the owner rates it).
+ *
+ * Stryker is added to the run's throwaway copy with the repo's own package manager, so it finds the repo's vitest;
+ * nothing in the project changes.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
-import { withCopy } from "./check.ts";
+import { fileURLToPath } from "node:url";
+import { Schema } from "effect";
+import { IGNORER } from "./arid.ts";
+import { run } from "./check.ts";
 import type { Config } from "./config.ts";
 import type { Added } from "./exam.ts";
-import { isTestPath } from "./tests.ts";
+import { idOf, type Lives, mutantText, type Survived } from "./mutant.ts";
+import { File, onceEach } from "./testwriter.ts";
 
-const SOURCE = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
+/** Lines `from` to `to` of one file, both in, counted from 1. */
+export type Span = { readonly file: string; readonly from: number; readonly to: number };
 
-/** A source file Stryker can mutate: TS or JS, not a test, not a type declaration, not a config file. Pure. */
-export const isMutable = (path: string): boolean =>
-  SOURCE.test(path) && !isTestPath(path) && !/\.d\.[mc]?ts$/.test(path) && !/(^|\/)[^/]*\.config\.[a-z]+$/.test(path);
+/** A file Stryker can mutate and a test is not: a test's own lines are not graded (tea: scope.ts, `isSource`). Pure. */
+export const isSource = (path: string): boolean =>
+  /\.[cm]?[jt]sx?$/.test(path) && !/\.(test|spec)\.[cm]?[jt]sx?$/.test(path) && !/\.d\.[cm]?ts$/.test(path) && !/(^|\/)[^/]*\.config\.[cm]?[jt]s$/.test(path);
 
-/** A seeded shuffle, so the same lane mutates the same lines every round. Pure. */
-const shuffled = <A>(items: ReadonlyArray<A>, seed: number): ReadonlyArray<A> => {
-  const out = [...items];
-  let s = seed >>> 0 || 1;
-  for (let i = out.length - 1; i > 0; i--) {
-    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
-    const j = s % (i + 1);
-    [out[i], out[j]] = [out[j]!, out[i]!];
+/** The lines to mutate: each source line the change added, joined into spans, by file then line. Pure. */
+export const spansOf = (added: ReadonlyArray<Added>): ReadonlyArray<Span> => {
+  const lines = added.filter((a) => isSource(a.path)).sort((a, b) => (a.path === b.path ? a.line - b.line : a.path < b.path ? -1 : 1));
+  const out: Array<{ file: string; from: number; to: number }> = [];
+  for (const a of lines) {
+    const last = out.at(-1);
+    if (last !== undefined && last.file === a.path && a.line <= last.to + 1) last.to = Math.max(last.to, a.line);
+    else out.push({ file: a.path, from: a.line, to: a.line });
   }
   return out;
 };
 
+/** A tiny seeded generator (mulberry32), so a sample is the same on every run. */
+const seeded = (seed: number): (() => number) => {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+};
+
+/** At most `most` of `items`, drawn with `seed`, in their first order; all of them when they fit. Pure. */
+export const sampleOf = <T>(items: ReadonlyArray<T>, seed: number, most: number): ReadonlyArray<T> => {
+  if (items.length <= most) return items;
+  const at = items.map((_, i) => i);
+  const next = seeded(seed);
+  for (let i = at.length - 1; i > 0; i--) {
+    const j = Math.floor(next() * (i + 1));
+    [at[i], at[j]] = [at[j]!, at[i]!];
+  }
+  return at
+    .slice(0, most)
+    .sort((a, b) => a - b)
+    .map((i) => items[i]!);
+};
+
+/** What one run found. */
+export type Ran = {
+  /** Mutants made on the lines, the ignored ones left out. */
+  readonly found: number;
+  readonly ignored: number;
+  /** The sample Stryker ran. */
+  readonly ran: number;
+  readonly killed: number;
+  readonly compileErrors: number;
+  readonly survived: ReadonlyArray<Survived>;
+};
+
+const Position = Schema.Struct({ line: Schema.Int, column: Schema.Int });
+
+/** One mutant as the instrumenter makes it: lines and columns from 0. */
+const Made = Schema.Struct({
+  fileName: Schema.String,
+  mutatorName: Schema.String,
+  replacement: Schema.String,
+  status: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  location: Schema.Struct({ start: Position, end: Position }),
+});
+type Made = typeof Made.Type;
+
+/** As much of Stryker's JSON report as is read: lines and columns from 1. */
+const StrykerReport = Schema.Struct({
+  files: Schema.Record(
+    Schema.String,
+    Schema.Struct({
+      mutants: Schema.Array(
+        Schema.Struct({
+          mutatorName: Schema.String,
+          replacement: Schema.optionalKey(Schema.String),
+          status: Schema.String,
+          location: Schema.Struct({ start: Position, end: Position }),
+        }),
+      ),
+    }),
+  ),
+});
+type Reported = (typeof StrykerReport.Type)["files"][string]["mutants"][number];
+
+const decodeMade = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Array(Made)));
+const decodeReport = Schema.decodeUnknownSync(Schema.fromJsonString(StrykerReport));
+
+const KILLED = new Set(["Killed", "Timeout"]);
+const UNCAUGHT = new Set(["Survived", "NoCoverage"]);
+
+/** What Stryker says, and exits 1 on, when no test reaches the code it mutates: every mutant is uncaught. */
+const NO_TESTS = "No tests were executed";
+
+/** The offset of a report position (from 1) in `text`. Pure. */
+const offsetOf = (text: string, at: { readonly line: number; readonly column: number }): number => {
+  let off = 0;
+  for (let l = 1; l < at.line; l++) off = text.indexOf("\n", off) + 1;
+  return off + at.column - 1;
+};
+
 /**
- * The lines to mutate: the added lines of mutable files, at most `max` of them (a seeded sample when there are more),
- * as Stryker's `path:first-last` ranges, in file order. Blank and comment-only lines are left out. Pure.
+ * `text` with one mutant put in by hand, as Stryker's own code has it. Stryker swaps a node of the tree, so a logical
+ * operator's new text goes in brackets: `a && b || c` put in bare inside `... && d` would read another way. Pure.
  */
-export const rangesOf = (added: ReadonlyArray<Added>, max: number, seed: number): ReadonlyArray<string> => {
-  const code = added.filter((a) => isMutable(a.path) && a.text.trim() && !/^\s*(\/\/|\/\*|\*)/.test(a.text));
-  const picked = (code.length > max ? shuffled(code, seed).slice(0, max) : code)
-    .slice()
-    .sort((a, b) => (a.path === b.path ? a.line - b.line : a.path < b.path ? -1 : 1));
-  const ranges: Array<{ path: string; first: number; last: number }> = [];
-  for (const a of picked) {
-    const open = ranges.at(-1);
-    if (open && open.path === a.path && open.last + 1 === a.line) open.last = a.line;
-    else ranges.push({ path: a.path, first: a.line, last: a.line });
-  }
-  return ranges.map((r) => `${r.path}:${r.first}-${r.last}`);
+export const withMutant = (
+  text: string,
+  m: Pick<Reported, "mutatorName" | "replacement" | "location">,
+): { readonly original: string; readonly text: string } => {
+  const a = offsetOf(text, m.location.start);
+  const b = offsetOf(text, m.location.end);
+  const put = m.mutatorName === "LogicalOperator" ? `(${m.replacement ?? ""})` : (m.replacement ?? "");
+  return { original: text.slice(a, b), text: `${text.slice(0, a)}${put}${text.slice(b)}` };
 };
 
-type Mutant = {
-  readonly mutatorName: string;
-  readonly replacement?: string;
-  readonly status: string;
-  readonly location: { readonly start: { readonly line: number; readonly column: number }; readonly end: { readonly line: number; readonly column: number } };
-};
-type Report = { readonly files: Record<string, { readonly source: string; readonly mutants: ReadonlyArray<Mutant> }> };
-
-/** Text in error and log messages: a mutant there changes only words, and no test should pin those down. */
-const MESSAGE_LINE = /\bthrow\b|Error\(|console\.|\blog(ger)?\.|\bwarn\(|\.message\b|logWarning|logError/;
-const MESSAGE_MUTATORS = new Set(["StringLiteral", "TemplateLiteral"]);
-
-/** Survivors in a Stryker JSON report, as lines a fixer reads, minus mutants in error and log text. `prefix`: the package's path in the repo. Pure. */
-export const survivorsOf = (report: Report, prefix = ""): ReadonlyArray<string> =>
-  Object.entries(report.files).flatMap(([path, file]) => {
-    const lines = file.source.split("\n");
-    return file.mutants
-      .filter((m) => m.status === "Survived" || m.status === "NoCoverage")
-      .filter((m) => !(MESSAGE_MUTATORS.has(m.mutatorName) && MESSAGE_LINE.test(lines[m.location.start.line - 1] ?? "")))
-      .map((m) => {
-        const { start, end } = m.location;
-        const was =
-          start.line === end.line
-            ? (lines[start.line - 1] ?? "").slice(start.column - 1, end.column - 1)
-            : `${(lines[start.line - 1] ?? "").slice(start.column - 1)} …`;
-        const why = m.status === "NoCoverage" ? " (no test runs this line)" : "";
-        return `${join(prefix, path)}:${start.line} ${m.mutatorName}: \`${was.trim()}\` → \`${(m.replacement ?? "").trim()}\`${why}`;
-      });
-  });
-
-/** The folder of the package that owns `path` (its nearest package.json), if that package tests with vitest. */
-const vitestPackageOf = (copy: string, path: string): string | null => {
-  for (let dir = dirname(join(copy, path)); dir.startsWith(copy); dir = dirname(dir)) {
-    const manifest = join(dir, "package.json");
-    if (existsSync(manifest)) return /"vitest"\s*:/.test(readFileSync(manifest, "utf8")) ? dir : null;
-    if (dir === copy) break;
-  }
-  return null;
-};
+/** StrykerJS, its vitest runner, and its instrumenter: tea's version (experiment 124). */
+const STRYKER = ["@stryker-mutator/core@10.1.1", "@stryker-mutator/vitest-runner@10.1.1", "@stryker-mutator/instrumenter@10.1.1"];
 
 /** How to add dev packages with the repo's own package manager, by its lockfile. */
 const addCommand = (copy: string): ReadonlyArray<string> =>
@@ -101,51 +158,283 @@ const addCommand = (copy: string): ReadonlyArray<string> =>
         ? ["bun", "add", "-d"]
         : ["npm", "install", "--no-save", "--silent"];
 
-const STRYKER = ["@stryker-mutator/core@9", "@stryker-mutator/vitest-runner@9"];
-
-export type Mutation =
-  /** Nothing to mutate: no added source line in a package tested with vitest. */
-  | { readonly _tag: "Skipped" }
-  | { readonly _tag: "Done"; readonly mutated: number; readonly survivors: ReadonlyArray<string> }
-  | { readonly _tag: "Broken"; readonly why: string };
-
-const runIn = (cwd: string, command: ReadonlyArray<string>, seconds: number) => {
-  const [bin, ...args] = command;
-  const done = spawnSync(bin!, args, { cwd, encoding: "utf8", timeout: seconds * 1000, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, CI: "1" } });
-  const tail = `${done.stdout ?? ""}\n${done.stderr ?? ""}`.trim().split("\n").filter((l) => !/^\s+at /.test(l)).slice(-15).join("\n");
-  return done.status === 0 ? null : done.error ? `${done.error.message}\n${tail}` : tail || `exit ${done.status}`;
+/** The folder of the package that owns `path` (its nearest package.json), if that package tests with vitest. */
+const vitestPackageOf = (copy: string, path: string): string | null => {
+  for (let dir = dirname(join(copy, path)); dir.startsWith(copy); dir = dirname(dir)) {
+    const manifest = join(dir, "package.json");
+    if (existsSync(manifest)) return /"vitest"\s*:/.test(readFileSync(manifest, "utf8")) ? dir : null;
+    if (dir === copy) break;
+  }
+  return null;
 };
 
-/** Runs Stryker at `sha` on the chosen ranges, one run per package. */
-export const mutate = (root: string, sha: string, ranges: ReadonlyArray<string>, config: Config): Mutation => {
-  if (ranges.length === 0) return { _tag: "Skipped" };
-  return withCopy(root, sha, config, (copy): Mutation => {
-    const byPackage = new Map<string, Array<string>>();
-    for (const range of ranges) {
-      const pkg = vitestPackageOf(copy, range.slice(0, range.lastIndexOf(":")));
-      if (pkg !== null) byPackage.set(pkg, [...(byPackage.get(pkg) ?? []), relative(pkg, join(copy, range))]);
+const ARID = fileURLToPath(new URL("./arid.ts", import.meta.url));
+
+/** Lists every mutant on the spans with Stryker's instrumenter, resolved from the package, and the arid ignorer. */
+const LIST = `
+import { createRequire } from "node:module";
+import { readFileSync } from "node:fs";
+const [pkg, spansJson, arid] = process.argv.slice(2);
+const require = createRequire(pkg + "/package.json");
+const { Instrumenter } = await import(require.resolve("@stryker-mutator/instrumenter"));
+const { shouldIgnore } = await import(arid);
+const quiet = () => {};
+const no = () => false;
+const logger = { trace: quiet, debug: quiet, info: quiet, warn: quiet, error: quiet, fatal: quiet, isTraceEnabled: no, isDebugEnabled: no, isInfoEnabled: no, isWarnEnabled: no, isErrorEnabled: no, isFatalEnabled: no };
+const spans = JSON.parse(spansJson);
+const files = [...new Set(spans.map((s) => s.file))].map((name) => ({
+  name,
+  content: readFileSync(name, "utf8"),
+  mutate: spans.filter((s) => s.file === name).map((s) => ({ start: { line: s.from - 1, column: 0 }, end: { line: s.to - 1, column: Number.MAX_SAFE_INTEGER } })),
+}));
+const made = await new Instrumenter(logger).instrument(files, { plugins: null, excludedMutations: [], ignorers: [{ shouldIgnore }] });
+process.stdout.write(JSON.stringify(made.mutants.map((m) => ({ fileName: m.fileName, mutatorName: m.mutatorName, replacement: m.replacement, status: m.status ?? null, location: m.location }))));
+`;
+
+class Broke extends Error {}
+
+const must = (cwd: string, command: ReadonlyArray<string>, seconds: number, what: string): string => {
+  const done = run(cwd, command, seconds);
+  if (!done.ok) throw new Broke(`${what} failed:\n${done.output}`);
+  return done.output;
+};
+
+/**
+ * Runs the mutation step on `spans` (repo paths) in `copy`, a throwaway copy at the head. `typecheck`: the repo's own,
+ * run from the copy's root. Answers what it found, or why it could not run.
+ */
+export const mutateIn = (
+  at: string,
+  spans: ReadonlyArray<Span>,
+  ask: { readonly seed: number; readonly most: number },
+  config: Config,
+): Ran | { readonly broken: string } => {
+  // The real path: vitest finds the tests of a mutated file by it, and a temp folder is a link on macOS.
+  const copy = realpathSync(at);
+  const scratch = realpathSync(mkdtempSync(join(tmpdir(), "cirak-mutation-")));
+  try {
+    const byPackage = new Map<string, Array<Span>>();
+    for (const span of spans) {
+      const pkg = vitestPackageOf(copy, span.file);
+      if (pkg !== null) byPackage.set(pkg, [...(byPackage.get(pkg) ?? []), span]);
     }
-    if (byPackage.size === 0) return { _tag: "Skipped" };
-    const survivors: Array<string> = [];
+    const lister = join(scratch, "list.mjs");
+    writeFileSync(lister, LIST);
+    const made: Array<{ pkg: string; m: Made; file: string }> = [];
     for (const [pkg, mine] of byPackage) {
-      const added = runIn(pkg, [...addCommand(copy), ...STRYKER], config.within);
-      if (added !== null) return { _tag: "Broken", why: `could not add Stryker: ${added}` };
-      const failed = runIn(
-        pkg,
-        [
-          "npx", "--no-install", "stryker", "run",
-          "--plugins", "@stryker-mutator/vitest-runner",
-          "--testRunner", "vitest",
-          "--coverageAnalysis", "perTest",
-          "--reporters", "json",
-          "--mutate", mine.join(","),
-        ],
-        config.within,
-      );
-      if (failed !== null) return { _tag: "Broken", why: `Stryker failed:\n${failed}` };
-      const report = JSON.parse(readFileSync(join(pkg, "reports/mutation/mutation.json"), "utf8")) as Report;
-      survivors.push(...survivorsOf(report, relative(copy, pkg)));
+      must(pkg, [...addCommand(copy), ...STRYKER], config.within, "adding Stryker");
+      const listed = spawnSync("node", [lister, pkg, JSON.stringify(mine.map((s) => ({ ...s, file: join(copy, s.file) }))), ARID], {
+        cwd: pkg,
+        encoding: "utf8",
+        maxBuffer: 256 * 1024 * 1024,
+      });
+      if (listed.status !== 0) throw new Broke(`listing the mutants failed:\n${listed.stderr.trim().split("\n").slice(-15).join("\n")}`);
+      for (const m of decodeMade(listed.stdout)) made.push({ pkg, m, file: relative(copy, m.fileName) });
     }
-    return { _tag: "Done", mutated: ranges.length, survivors };
-  });
+    const kept = made.filter((x) => x.m.status !== "Ignored");
+    const picked = sampleOf(kept, ask.seed, ask.most);
+    const none: Ran = { found: kept.length, ignored: made.length - kept.length, ran: 0, killed: 0, compileErrors: 0, survived: [] };
+    if (picked.length === 0) return none;
+
+    const idOfMade = (x: (typeof made)[number]) =>
+      idOf({ file: x.file, line: x.m.location.start.line + 1, column: x.m.location.start.column + 1, mutator: x.m.mutatorName, replacement: x.m.replacement });
+    const wanted = new Set(picked.map(idOfMade));
+    const reported: Array<{ file: string; m: Reported }> = [];
+    for (const pkg of byPackage.keys()) {
+      const here = picked.filter((x) => x.pkg === pkg);
+      if (here.length === 0) continue;
+      const mutate = here.map((x) => {
+        const { start, end } = x.m.location;
+        return `${relative(pkg, x.m.fileName)}:${start.line + 1}:${start.column}-${end.line + 1}:${end.column}`;
+      });
+      const out = join(scratch, `report-${reported.length}.json`);
+      const configFile = join(scratch, `stryker-${reported.length}.json`);
+      writeFileSync(
+        configFile,
+        JSON.stringify({
+          testRunner: "vitest",
+          plugins: ["@stryker-mutator/vitest-runner", ARID],
+          ignorers: [IGNORER],
+          coverageAnalysis: "perTest",
+          mutate,
+          concurrency: 2,
+          reporters: ["json"],
+          jsonReporter: { fileName: out },
+          tempDirName: join(scratch, "sandbox"),
+          // Stryker rewrites a tsconfig with TypeScript's JavaScript API, which TypeScript 7 does not have.
+          tsconfigFile: join(scratch, "no-tsconfig.json"),
+          timeoutMS: 60_000,
+        }),
+      );
+      const ran = run(pkg, ["npx", "--no-install", "stryker", "run", configFile], config.within);
+      if (ran.ok) {
+        const report = decodeReport(readFileSync(out, "utf8"));
+        for (const [name, entry] of Object.entries(report.files)) for (const m of entry.mutants) reported.push({ file: relative(copy, join(pkg, name)), m });
+      } else if (ran.output.includes(NO_TESTS)) {
+        // No test reaches these lines: every mutant is uncaught, never a broken run.
+        for (const x of here)
+          reported.push({
+            file: x.file,
+            m: {
+              mutatorName: x.m.mutatorName,
+              replacement: x.m.replacement,
+              status: "NoCoverage",
+              location: {
+                start: { line: x.m.location.start.line + 1, column: x.m.location.start.column + 1 },
+                end: { line: x.m.location.end.line + 1, column: x.m.location.end.column + 1 },
+              },
+            },
+          });
+      } else throw new Broke(`Stryker failed:\n${ran.output}`);
+    }
+
+    // A refusal by the typecheck only counts when the code passes it with no mutant in.
+    let clean: boolean | null = null;
+    const takes = (file: string, m: Reported): { readonly takes: boolean; readonly original: string } => {
+      const at = join(copy, file);
+      const text = readFileSync(at, "utf8");
+      const mutated = withMutant(text, m);
+      if (config.mutation.typecheck === null) return { takes: true, original: mutated.original };
+      writeFileSync(at, mutated.text);
+      let ok: boolean;
+      try {
+        ok = run(copy, config.mutation.typecheck, config.within).ok;
+      } finally {
+        writeFileSync(at, text);
+      }
+      if (ok) return { takes: true, original: mutated.original };
+      clean ??= run(copy, config.mutation.typecheck, config.within).ok;
+      return { takes: !clean, original: mutated.original };
+    };
+
+    let killed = 0;
+    let compileErrors = 0;
+    const survived: Array<Survived> = [];
+    const counted = new Set<string>();
+    for (const { file, m } of reported) {
+      const id = idOf({ file, line: m.location.start.line, column: m.location.start.column, mutator: m.mutatorName, replacement: m.replacement ?? "" });
+      // Each mutant once: two of Stryker's at one start with one replacement share an id.
+      if (!wanted.has(id) || counted.has(id)) continue;
+      counted.add(id);
+      if (KILLED.has(m.status)) killed++;
+      else if (!UNCAUGHT.has(m.status)) compileErrors++;
+      else {
+        const said = takes(file, m);
+        if (!said.takes) compileErrors++;
+        else survived.push({ mutant: id, mutator: m.mutatorName, original: said.original, replacement: m.replacement ?? "" });
+      }
+    }
+    return { ...none, ran: picked.length, killed, compileErrors, survived };
+  } catch (e) {
+    return { broken: e instanceof Broke ? e.message : `the mutation step broke: ${e instanceof Error ? e.message : String(e)}` };
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 };
+
+// --- The test writer's mutants job (tea: test-writer/mutants.ts) ---
+
+const MutantAnswer = Schema.Struct({
+  mutant: Schema.String,
+  answer: Schema.Literals(["test", "cannot", "noise"]),
+  /** For `test`: the test's name, in `file`. */
+  test: Schema.NullOr(Schema.String),
+  file: Schema.NullOr(Schema.String),
+  /** For `cannot` and `noise`. */
+  why: Schema.NullOr(Schema.String),
+});
+
+const Answered = Schema.Struct({ files: Schema.Array(File), answers: Schema.Array(MutantAnswer) });
+const decodeAnswered = Schema.decodeUnknownSync(Answered);
+
+export const mutantsForm = {
+  type: "object",
+  properties: {
+    files: {
+      type: "array",
+      items: { type: "object", properties: { path: { type: "string" }, text: { type: "string" } }, required: ["path", "text"], additionalProperties: false },
+    },
+    answers: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          mutant: { type: "string" },
+          answer: { type: "string", enum: ["test", "cannot", "noise"] },
+          test: { type: ["string", "null"] },
+          file: { type: ["string", "null"] },
+          why: { type: ["string", "null"] },
+        },
+        required: ["mutant", "answer", "test", "file", "why"],
+        additionalProperties: false,
+      },
+    },
+  },
+  required: ["files", "answers"],
+  additionalProperties: false,
+} as const;
+
+/** The writer's answers, read. */
+export type MutantsDrafted = {
+  readonly files: ReadonlyArray<File>;
+  readonly tests: ReadonlyArray<{ readonly mutant: string; readonly file: string; readonly test: string }>;
+  readonly cannot: ReadonlyArray<Lives>;
+  readonly noise: ReadonlyArray<Lives>;
+};
+
+/** Reads the writer's answers, or every problem with them: the box's wall, and one answer per mutant. Pure. */
+export const readAnswered = (
+  form: unknown,
+  survived: ReadonlyArray<Survived>,
+  problemsOfFiles: (files: ReadonlyArray<File>) => ReadonlyArray<string>,
+): { readonly value: MutantsDrafted } | { readonly refused: string } => {
+  let read: typeof Answered.Type;
+  try {
+    read = decodeAnswered(form);
+  } catch (e) {
+    return { refused: `the form does not fit: ${e instanceof Error ? e.message : String(e)}` };
+  }
+  const answers = read.answers.map((a) => ({ ...a, id: a.mutant, kind: a.answer }));
+  const problems = [
+    ...problemsOfFiles(read.files),
+    ...onceEach(answers, survived.map((m) => m.mutant), read.files, "a mutant that survived"),
+    ...answers.flatMap((a) =>
+      a.answer === "test" && !a.test?.trim() ? [`${a.id}'s test has no name.`] : a.answer !== "test" && !a.why?.trim() ? [`${a.id} says ${a.answer} without why.`] : [],
+    ),
+  ];
+  if (problems.length) return { refused: `fix each of these:\n${problems.map((p) => `- ${p}`).join("\n")}` };
+  const lives = (kind: "cannot" | "noise") => answers.flatMap((a) => (a.answer === kind ? [{ mutant: a.id, why: a.why!.trim() }] : []));
+  return {
+    value: {
+      files: read.files,
+      tests: answers.flatMap((a) => (a.answer === "test" ? [{ mutant: a.id, file: a.file!, test: a.test!.trim() }] : [])),
+      cannot: lives("cannot"),
+      noise: lives("noise"),
+    },
+  };
+};
+
+/** What the writer is sent for its mutants job (tea: brief.ts, `mutantsWriter`). Pure. */
+export const mutantsPrompt = (ask: {
+  readonly issue: string;
+  readonly head: string;
+  readonly survived: ReadonlyArray<Survived>;
+  readonly includes: ReadonlyArray<string>;
+  readonly taken: ReadonlyArray<string>;
+  readonly note: string | null;
+}): string =>
+  [
+    `# Mutants that survived on ${ask.issue}, at commit ${ask.head}`,
+    "You are the test writer. You read the code and write tests; you change nothing in the repository. Hand back each new file whole in the form: code commits them.",
+    "Mutation testing made small changes to the code. No test of the repository failed with these in, so a real bug of the same kind would pass too. Answer each one:",
+    "- `test`: write a test that passes on the code as it is and fails with the mutant in. Give its file and its exact name.\n- `cannot`: it changes nothing a test can see. Say why; the owner is asked.\n- `noise`: a test could tell it apart, but would only lock a detail. Say why; the owner rates it.",
+    "Never put a mutant into the code, even to try it.",
+    `## Mutants\n\n${ask.survived.map((m) => `- ${mutantText(m)}`).join("\n")}`,
+    ask.note ? `## Last time\n\n${ask.note}` : "",
+    "## What you may write\n\n" +
+      ["Only new files, and only where one of these patterns matches:", ...ask.includes.map((i) => `- \`${i}\``), "Never change a file that exists, product code or test."].join("\n") +
+      (ask.taken.length ? `\n\nThese exist already, so they are never written:\n${ask.taken.map((t) => `- \`${t}\``).join("\n")}` : ""),
+    "Answer with the form: files (each new file, path and whole text), then answers (one per mutant; the unused fields null).",
+  ]
+    .filter(Boolean)
+    .join("\n\n");

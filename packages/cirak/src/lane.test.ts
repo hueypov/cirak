@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { apply, type Event, fold, moverOf, Refused, type Rules, stalled, start } from "./lane.ts";
 
-const rules: Rules = { rounds: 3, askBeforeShip: false, testsFirst: false };
+const rules: Rules = { rounds: 3, askBeforeShip: false, testsFirst: false, mutation: false };
 const A = "a".repeat(40);
 const B = "b".repeat(40);
 
@@ -213,34 +213,82 @@ describe("lane", () => {
     expect(moved).not.toHaveProperty("approved");
   });
 
-  it("writes and proves the plan's tests before the build, when the repo has a test check", () => {
+  const p1 = { id: "p1", when: "x is given", result: "it parses", why: "else it crashes", behavior: "new" as const, code: [] };
+  const planned: ReadonlyArray<Event> = [{ _tag: "Triaged", doneWhen: ["x"] }, { _tag: "Planned", plan: "p", properties: [p1], api: "export const parse: (x: string) => X" }, { _tag: "PlanApproved" }];
+
+  it("writes a test per property before the build, run by code, and builds from its commit", () => {
     const first = { ...rules, testsFirst: true };
-    const planned: ReadonlyArray<Event> = [
-      { _tag: "Triaged", doneWhen: ["x"] },
-      { _tag: "Planned", plan: "p", tests: ["x is parsed"] },
-      { _tag: "PlanApproved" },
-    ];
     const writing = fold(planned, first);
-    expect(writing).toMatchObject({ _tag: "Tests", tries: 0, brief: { tests: { _tag: "Wanted", what: ["x is parsed"] } } });
-    expect(moverOf(writing)).toBe("agent");
-    const proving = apply(writing, { _tag: "TestsWritten", sha: A, files: ["a.test.ts"] }, first);
-    expect(moverOf(proving)).toBe("code");
-    expect(apply(proving, { _tag: "TestsProven", failing: "1 failed" }, first)).toMatchObject({
+    expect(writing).toMatchObject({ _tag: "Tests", redo: null, brief: { properties: [p1], api: "export const parse: (x: string) => X", tests: null } });
+    expect(moverOf(writing)).toBe("code");
+    expect(apply(writing, { _tag: "TestsWritten", sha: A, files: ["a.test.ts"], checked: [{ property: "p1", result: "red" }] }, first)).toMatchObject({
       _tag: "Build",
       task: 0,
-      brief: { tests: { _tag: "Proven", sha: A, files: ["a.test.ts"], failing: "1 failed" } },
+      brief: { tests: { sha: A, files: ["a.test.ts"] } },
     });
-    const weak = apply(proving, { _tag: "TestsWeak", why: "already passes" }, first);
-    expect(weak).toMatchObject({ _tag: "Tests", tries: 1, note: "already passes" });
-    const twice = apply(apply(weak, { _tag: "TestsWritten", sha: B, files: ["a.test.ts"] }, first), { _tag: "TestsWeak", why: "still" }, first);
-    expect(twice).toMatchObject({ _tag: "Parked", from: { _tag: "Tests", tries: 2 } });
   });
 
-  it("skips tests first with no test check, no tests in the plan, or an old plan", () => {
+  it("asks the owner about a surprise, and takes the tests or writes them again", () => {
     const first = { ...rules, testsFirst: true };
-    const tested: ReadonlyArray<Event> = [{ _tag: "Triaged", doneWhen: ["x"] }, { _tag: "Planned", plan: "p", tests: ["t"] }, { _tag: "PlanApproved" }];
-    expect(fold(tested, rules)).toMatchObject({ _tag: "Build", brief: { tests: { _tag: "None" } } });
+    const asked = apply(
+      fold(planned, first),
+      { _tag: "TestsWritten", sha: A, files: ["a.test.ts"], checked: [{ property: "p1", result: "green" }], found: [{ property: "p1", for: "already_passes" }] },
+      first,
+    );
+    expect(asked).toMatchObject({ _tag: "AwaitTestsOk", sha: A });
+    expect(moverOf(asked)).toBe("person");
+    expect(apply(asked, { _tag: "TestsOk" }, first)).toMatchObject({ _tag: "Build", brief: { tests: { sha: A } } });
+    expect(apply(asked, { _tag: "TestsRedo", note: "test the parser, not the cache" }, first)).toMatchObject({
+      _tag: "Tests",
+      redo: { note: "test the parser, not the cache", sha: A, files: ["a.test.ts"] },
+    });
+  });
+
+  it("skips tests first with no test command, or no properties", () => {
+    const first = { ...rules, testsFirst: true };
+    expect(fold(planned, rules)).toMatchObject({ _tag: "Build", brief: { tests: null } });
     expect(fold(toBuild, first)).toMatchObject({ _tag: "Build" });
+  });
+
+  describe("mutation", () => {
+    const on = { ...rules, mutation: true };
+    const m1 = { mutant: "a.ts:1:1:aaaaaa", mutator: "X", original: "a", replacement: "b" };
+    const m2 = { mutant: "a.ts:2:1:bbbbbb", mutator: "X", original: "a", replacement: "b" };
+    const mutated = (survived: ReadonlyArray<typeof m1>): Event => ({ _tag: "Mutated", sha: A, found: 5, ran: 5, killed: 5 - survived.length, compileErrors: 0, known: 0, survived });
+    const mutating = fold(toReview, on);
+
+    it("runs after the checks pass, and goes to review when every mutant is killed", () => {
+      expect(mutating).toMatchObject({ _tag: "Mutate", sha: A, pr: 7 });
+      expect(moverOf(mutating)).toBe("code");
+      expect(apply(mutating, mutated([]), on)).toMatchObject({ _tag: "Review", sha: A });
+      expect(fold(toReview, rules)).toMatchObject({ _tag: "Review" });
+    });
+
+    it("sends each mutant that lived to the writer; new tests mean the checks run again", () => {
+      const answering = apply(mutating, mutated([m1, m2]), on);
+      expect(answering).toMatchObject({ _tag: "AnswerMutants", survived: [m1, m2], tries: 0 });
+      expect(moverOf(answering)).toBe("code");
+      const answered = apply(answering, { _tag: "MutantsAnswered", sha: B, files: ["a.mutants.test.ts"], killed: [m1.mutant], cannot: [], noise: [{ mutant: m2.mutant, why: "a log detail" }] }, on);
+      expect(answered).toMatchObject({ _tag: "Check", pr: 7 });
+      expect(answered).not.toHaveProperty("survived");
+      expect(apply(answering, { _tag: "MutantsAnswered", sha: A, files: [], killed: [], cannot: [], noise: [{ mutant: m1.mutant, why: "x" }, { mutant: m2.mutant, why: "y" }] }, on)).toMatchObject({ _tag: "Review", sha: A });
+    });
+
+    it("asks the owner to let a mutant no test can tell apart live, or wants a test", () => {
+      const answering = apply(mutating, mutated([m1, m2]), on);
+      const asked = apply(answering, { _tag: "MutantsAnswered", sha: B, files: ["t.test.ts"], killed: [m1.mutant], cannot: [{ mutant: m2.mutant, why: "same output" }], noise: [] }, on);
+      expect(asked).toMatchObject({ _tag: "AwaitMutantsOk", sha: B, moved: true, survived: [m2] });
+      expect(moverOf(asked)).toBe("person");
+      expect(apply(asked, { _tag: "MutantsLive" }, on)).toMatchObject({ _tag: "Check" });
+      expect(apply(asked, { _tag: "MutantsRedo", note: "check the return value" }, on)).toMatchObject({ _tag: "AnswerMutants", sha: B, survived: [m2] });
+    });
+
+    it("sends missed mutants back to the writer, then parks", () => {
+      const answering = apply(mutating, mutated([m1, m2]), on);
+      const again = apply(answering, { _tag: "MutantsMissed", mutants: [m2.mutant] }, on);
+      expect(again).toMatchObject({ _tag: "AnswerMutants", tries: 1, survived: [m2] });
+      expect(apply(again, { _tag: "MutantsMissed", mutants: [m2.mutant] }, on)).toMatchObject({ _tag: "Parked", from: { _tag: "AnswerMutants", tries: 2 } });
+    });
   });
 
   it("asks before shipping when the repo says so", () => {

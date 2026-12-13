@@ -6,9 +6,11 @@ import { Effect, Fiber } from "effect";
 import { CODE_TTL, claimOf, holds, WAIT_TTL } from "./lock.ts";
 import { once } from "./writes.ts";
 import { type AgentLane, briefOf, followUpOf } from "./briefs.ts";
-import { checkAt, runCheck } from "./check.ts";
-import { isTestPath, silentTestChanges } from "./tests.ts";
-import { mutate, rangesOf } from "./mutation.ts";
+import { checkAt, testsAt, testsIn, withCopy } from "./check.ts";
+import { silentTestChanges } from "./tests.ts";
+import { mutantsForm, mutantsPrompt, mutateIn, readAnswered, spansOf } from "./mutation.ts";
+import { mutantText, placeIn } from "./mutant.ts";
+import { fileProblems, includedBy, readRun, readWritten, resultsOf, SURPRISE_WORDS, writerForm, writerPrompt } from "./testwriter.ts";
 import { overviewOf } from "./overview.ts";
 import { addedLines } from "./exam.ts";
 import { type Ci, ciOf, redText } from "./ci.ts";
@@ -23,8 +25,11 @@ import {
   catchUp,
   changedFiles,
   changedSince,
+  commitFiles,
   committed,
   diffOf,
+  filesAt,
+  textAt,
   contains,
   hasFetchedMain,
   headOf,
@@ -49,7 +54,7 @@ import { eventOfPlan, eventOfTriage, MAX_OTHERS, packIntake, planForm, planPromp
 import { briefOf as reviewBriefOf, decisionsOf, gateReview, packReview, readSheet, reviewForm, reviewPrompt, ruleOf, verdictOf } from "./review.ts";
 import { foundOf, type Found, mergedOf, modeOf, NONE, type RatingWord, talliesOf } from "./ratings.ts";
 import { KINDS, rubricFor } from "./rubric.ts";
-import { type AgentStep, type Config, rulesOf, type Target as T3Target, targetOf, testCheckOf } from "./config.ts";
+import { type AgentStep, type Config, rulesOf, type Target as T3Target, targetOf } from "./config.ts";
 import { Forge, ForgeError, type Repo } from "./forge.ts";
 import { agentEvents, buildsOf, type Event, judgedIds, type Lane, moverOf, personEvents, type Step } from "./lane.ts";
 import { type Kept, Store, StoreError } from "./store.ts";
@@ -69,6 +74,8 @@ const labelOf = (lane: Lane): string => {
     case "AwaitPlanOk":
     case "AwaitShipOk":
     case "AwaitDecision":
+    case "AwaitTestsOk":
+    case "AwaitMutantsOk":
     case "Parked":
       return `${LABEL_PREFIX}needs-you`;
     default:
@@ -98,13 +105,31 @@ const commentOf = (event: Event, lane: Lane): string => {
       case "Planned":
         return `Plan ready. Say **ok** in your chat (or \`cirak approve\`) to build it.\n\n${event.plan}`;
       case "PlanApproved":
-        return lane._tag === "Tests" ? "Plan approved. Writing the tests first." : "Plan approved. Building.";
+        return lane._tag === "Tests" ? "Plan approved. Writing a test for each property first." : "Plan approved. Building.";
       case "TestsWritten":
-        return `Tests written at ${short(event.sha)}:\n${event.files.map((f) => `- ${f}`).join("\n")}\n\nChecking that they fail before the change.`;
-      case "TestsProven":
-        return `The tests fail before the change, as they should. Building.\n\n<details><summary>how they fail</summary>\n\n\`\`\`\n${event.failing}\n\`\`\`\n</details>`;
-      case "TestsWeak":
-        return `Tests sent back: ${event.why}`;
+        return `Tests written first, at ${short(event.sha)} on the default branch:\n${event.files.map((f) => `- ${f}`).join("\n") || "- (none)"}\n\nRun there:\n${event.checked.map((c) => `- ${c.property}: ${c.result}`).join("\n") || "- (no test)"}${
+          event.found
+            ? `\n\nThese did not do as their property says:\n${event.found.map((f) => `- ${f.property}: ${SURPRISE_WORDS[f.for]}${f.why ? ` (${f.why})` : ""}`).join("\n")}\n\nSay **ok** in your chat to build on these tests anyway, or ask for **changes** with what the writer should do.`
+            : "\n\nEach did as its property says. Building."
+        }`;
+      case "TestsOk":
+        return "The owner takes the tests as they are. Building.";
+      case "TestsRedo":
+        return `Tests sent back to the writer: ${event.note}`;
+      case "Mutated":
+        return `Mutation at ${short(event.sha)}: ${event.found} mutants on the added lines, ${event.ran} run, ${event.killed} killed, ${event.compileErrors} rejected by the typecheck.${event.known ? ` ${event.known} lived that were already answered.` : ""}${
+          event.survived.length ? `\n\n${event.survived.length} lived, so a bug like them would pass too. The test writer answers each:\n${event.survived.map((m) => `- ${mutantText(m)}`).join("\n")}` : ""
+        }`;
+      case "MutantsAnswered":
+        return `The test writer answered the mutants.${event.killed.length ? `\n\nKilled by new tests (${event.files.join(", ")}), each seen red with its mutant in and green without:\n${event.killed.map((m) => `- ${m}`).join("\n")}` : ""}${
+          event.noise.length ? `\n\nNoise, left to live (a test would only lock a detail):\n${event.noise.map((m) => `- ${m.mutant}: ${m.why}`).join("\n")}` : ""
+        }${event.cannot.length ? `\n\nNo test can tell these apart, the writer says. Say **ok** in your chat to let them live, or ask for **changes** with why a test can:\n${event.cannot.map((m) => `- ${m.mutant}: ${m.why}`).join("\n")}` : ""}`;
+      case "MutantsMissed":
+        return `The writer's tests did not kill these (or failed on the code as it is); back to the writer:\n${event.mutants.map((m) => `- ${m}`).join("\n")}`;
+      case "MutantsLive":
+        return "The owner lets those mutants live.";
+      case "MutantsRedo":
+        return `The owner wants tests for those mutants: ${event.note}`;
       case "PlanChangesAsked":
         return `Plan changes asked: ${event.note}`;
       case "TaskBuilt":
@@ -120,7 +145,7 @@ const commentOf = (event: Event, lane: Lane): string => {
       case "MainMoved":
         return "GitHub would not merge: the default branch moved. Catching up and checking again.";
       case "ChecksPassed":
-        return `Checks passed at ${short(event.sha)}.${event.mutants?.length ? `\n\n<details><summary>${event.mutants.length} mutants no test caught (advice)</summary>\n\n${event.mutants.map((m) => `- ${m}`).join("\n")}\n</details>` : ""}`;
+        return `Checks passed at ${short(event.sha)}.`;
       case "CiFailed":
         return `GitHub's CI failed at ${short(event.sha)}.\n\n<details><summary>output</summary>\n\n\`\`\`\n${event.output}\n\`\`\`\n</details>`;
       case "ChecksFailed":
@@ -268,7 +293,6 @@ const review = (t: Target, lane: Extract<Lane, { _tag: "Review" }>, issue: { tit
         deviations: lane.brief.deviations,
         decisions: decisionsOf(events),
         checks: t.config.checks.map((c) => c.name),
-        mutants: lastMutants(events, lane.sha),
       }),
     );
     const stop = gateReview(pack);
@@ -313,33 +337,6 @@ const intake = (t: Target, lane: Extract<Lane, { _tag: "Triage" | "Plan" }>, iss
           PLAN_ASKS,
         );
   }).pipe(Effect.catch((why: string) => Effect.succeed({ _tag: "Stuck", reason: `could not ${lane._tag.toLowerCase()}: ${why}` } satisfies Event)));
-
-/**
- * The mutation step at `sha`, as tea runs it: advice, never a gate. Answers the mutants no test caught (empty when
- * none, or nothing to mutate, or Stryker could not run: a broken run is logged, not a reason to stop the lane).
- */
-const mutationAt = (t: Target, sha: string) =>
-  Effect.gen(function* () {
-    if (!t.config.mutation.on) return [];
-    const diff = yield* tryOr(() => {
-      fetchBase(t.root);
-      return diffOf(t.root, sha);
-    });
-    const ran = mutate(t.root, sha, rangesOf(addedLines(diff), t.config.mutation.lines, t.issue), t.config);
-    if (ran._tag === "Broken") return yield* Effect.fail(ran.why);
-    return ran._tag === "Done" ? ran.survivors.slice(0, MAX_MUTANTS) : [];
-  }).pipe(
-    Effect.catch((why: string) => Effect.logWarning(`the mutation test could not run: ${why}`).pipe(Effect.as([] as ReadonlyArray<string>))),
-  );
-
-/** The mutants the checks at `sha` left, from its ChecksPassed. */
-const lastMutants = (events: ReadonlyArray<Event>, sha: string): ReadonlyArray<string> => {
-  const passed = events.findLast((e) => e._tag === "ChecksPassed" && e.sha === sha);
-  return passed?._tag === "ChecksPassed" ? (passed.mutants ?? []) : [];
-};
-
-/** The most mutants shown: enough to see where the tests are thin, few enough to read. */
-const MAX_MUTANTS = 25;
 
 /**
  * The last passing review, carried to `sha` when only main moved under it (tea: stages/pipeline/carry.ts, `replayed`):
@@ -457,10 +454,8 @@ const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, S
       const head = caught.head;
       const result = checkAt(t.root, head, t.config);
       switch (result._tag) {
-        case "Green": {
-          const mutants = yield* mutationAt(t, head);
-          return yield* move(t, kept, { _tag: "ChecksPassed", sha: head, ...(mutants.length ? { mutants } : {}) });
-        }
+        case "Green":
+          return yield* move(t, kept, { _tag: "ChecksPassed", sha: head });
         case "Red":
           return yield* move(t, kept, { _tag: "ChecksFailed", sha: head, output: result.output });
         case "MainRed":
@@ -491,7 +486,17 @@ const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, S
       return yield* move(t, kept, judged._tag === "ReviewPassed" && base !== null ? { ...judged, base } : judged);
     }
     if (lane._tag === "Publish") return yield* move(t, kept, yield* publish(t, kept, lane, guard));
-    if (lane._tag === "ProveTests") return yield* move(t, kept, yield* proveTests(t, lane));
+    if (lane._tag === "Tests") {
+      const issue = yield* forge.issue(t.repo, t.issue);
+      return yield* move(t, kept, yield* writeTests(t, lane, issue));
+    }
+    if (lane._tag === "Mutate" || lane._tag === "AnswerMutants") {
+      const head = yield* tryOr(() => tipOf(t.root, homeOf(t, lane.pr))).pipe(Effect.orElseSucceed(() => null));
+      if (head === null) return yield* move(t, kept, { _tag: "Stuck", reason: `the lane's commits are gone (${laneRef(t.issue)})` });
+      if (head !== lane.sha) return yield* move(t, kept, { _tag: "HeadMoved", sha: head });
+      if (lane._tag === "Mutate") return yield* move(t, kept, yield* mutateAt(t, lane, kept.events));
+      return yield* move(t, kept, yield* answerMutants(t, lane, yield* forge.issue(t.repo, t.issue)));
+    }
     if (lane._tag === "Ship") {
       const pr = yield* forge.pr(t.repo, lane.pr);
       if (pr.state === "closed") return yield* move(t, kept, { _tag: "Stuck", reason: `PR #${lane.pr} was closed` });
@@ -551,26 +556,164 @@ const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, S
     return kept;
   });
 
-/** Runs the test check at the tests' commit: it must fail, since nothing is built yet. A pass sends the tests back. */
-const proveTests = (t: Target, lane: Extract<Lane, { _tag: "ProveTests" }>) =>
+/** Times a refused writer form is asked again: the box's wall is strict. */
+const WRITER_ASKS = 2;
+
+/** Where the test writer may write at `sha`: `[tests] includes`, and the files there it covers, which exist. */
+const boxAt = (t: Target, sha: string) => {
+  const includes = t.config.tests.includes;
+  const included = includedBy(includes);
+  return { includes, taken: filesAt(t.root, sha).filter(included) };
+};
+
+/**
+ * The test writer's first job (tea: test-writer/machine.ts): one test per property, written lean against the default
+ * branch, committed there by code, and run there. Each test's result is checked against its property; a surprise asks
+ * the owner. The commit is saved on the lane, and the build starts from it.
+ */
+const writeTests = (t: Target, lane: Extract<Lane, { _tag: "Tests" }>, issue: { title: string }) =>
   Effect.gen(function* () {
-    const check = testCheckOf(t.config);
-    if (check === null) return { _tag: "Stuck", reason: "the repo has no test check now ([checks] tests in .cirak.toml)" } satisfies Event;
-    const head = yield* tryOr(() => tipOf(t.root, homeOf(t, null)));
-    if (head !== lane.sha) return { _tag: "Stuck", reason: `the lane moved to ${short(head)} after the tests at ${short(lane.sha)}` } satisfies Event;
-    const ran = runCheck(t.root, lane.sha, check, t.config);
-    switch (ran._tag) {
-      case "Failed":
-        return { _tag: "TestsProven", failing: ran.output } satisfies Event;
-      case "Passed":
-        return {
-          _tag: "TestsWeak",
-          why: `${check.name} already passes with the new tests, before any build: they do not test the change (or it is already done). Write tests that fail until the plan is built.`,
-        } satisfies Event;
-      case "Broken":
-        return { _tag: "Stuck", reason: `could not run ${check.name}: ${ran.why}` } satisfies Event;
+    const base = yield* tryOr(() => {
+      fetchBase(t.root);
+      return baseTip(t.root);
+    });
+    const box = yield* tryOr(() => boxAt(t, base));
+    const redo = lane.redo;
+    const earlier =
+      redo === null
+        ? null
+        : {
+            note: redo.note,
+            files: redo.files.flatMap((path) => {
+              const text = textAt(t.root, redo.sha, path);
+              return text === null ? [] : [{ path, text }];
+            }),
+          };
+    const cwd = yield* tryOr(() => workspace(t.root, t.repo, t.issue, "Tests", { _tag: "Default" }));
+    const prompt = writerPrompt({
+      issue: `#${t.issue} (${issue.title})`,
+      plan: lane.brief.plan,
+      base,
+      properties: lane.brief.properties,
+      api: lane.brief.api,
+      box,
+      redo: earlier,
+    });
+    const ran = yield* leanRead(t, "Tests", "tests", { cwd, tools: READ_TOOLS, prompt, form: writerForm }, (form) => readWritten(form, lane.brief.properties, box), WRITER_ASKS);
+    if ("stuck" in ran) return ran.stuck;
+    const drafted = ran.value;
+    const sha = yield* tryOr(() => commitFiles(t.root, base, drafted.files, `Tests for #${t.issue}, written first\n\nOne test per property of the plan, by çırak's test writer.`));
+    const tested = testsAt(t.root, sha, t.config);
+    if (tested._tag === "Broken") return { _tag: "Stuck", reason: `could not run the tests on the default branch: ${tested.why}` } satisfies Event;
+    const read = readRun(lane.brief.properties, drafted, resultsOf(tested.report, drafted.tests));
+    if ("missing" in read)
+      return { _tag: "Stuck", reason: `the run on the default branch said nothing for the test of ${read.missing.join(", ")}: it did not run, or its file failed to load for another reason than missing code.\n\n${tested.output}` } satisfies Event;
+    yield* tryOr(() => saveLane(t.root, homeOf(t, null), sha));
+    const [first, ...rest] = read.found;
+    return {
+      _tag: "TestsWritten",
+      sha,
+      files: drafted.files.map((f) => f.path),
+      checked: read.checked,
+      ...(first ? { found: [first, ...rest] } : {}),
+    } satisfies Event;
+  }).pipe(Effect.catch((why: string) => Effect.succeed({ _tag: "Stuck", reason: `could not write the tests: ${why}` } satisfies Event)));
+
+/**
+ * The mutants that live by an answer already given on this lane: each `noise`, and each `cannot` the owner let live.
+ * The mutation step does not ask about them again. Pure.
+ */
+const livingOf = (events: ReadonlyArray<Event>): ReadonlySet<string> => {
+  const lives = new Set<string>();
+  let asked: ReadonlyArray<string> = [];
+  for (const e of events) {
+    if (e._tag === "MutantsAnswered") {
+      for (const m of e.noise) lives.add(m.mutant);
+      asked = e.cannot.map((m) => m.mutant);
     }
-  }).pipe(Effect.catch((why: string) => Effect.succeed({ _tag: "Stuck", reason: `could not prove the tests: ${why}` } satisfies Event)));
+    if (e._tag === "MutantsLive") for (const m of asked) lives.add(m);
+  }
+  return lives;
+};
+
+/** The mutation step at the lane's head (tea: mutation/machine.ts). The checks just passed there, so the tests are green. */
+const mutateAt = (t: Target, lane: Extract<Lane, { _tag: "Mutate" }>, events: ReadonlyArray<Event>) =>
+  Effect.gen(function* () {
+    const diff = yield* tryOr(() => {
+      fetchBase(t.root);
+      return diffOf(t.root, lane.sha);
+    });
+    const tests = includedBy(t.config.tests.includes);
+    const spans = spansOf(addedLines(diff).filter((a) => !tests(a.path)));
+    const none = { found: 0, ignored: 0, ran: 0, killed: 0, compileErrors: 0, survived: [] };
+    const ran = spans.length === 0 ? none : withCopy(t.root, lane.sha, t.config, (copy) => mutateIn(copy, spans, { seed: t.issue, most: t.config.mutation.most }, t.config));
+    if ("_tag" in ran) return { _tag: "Stuck", reason: `the mutation step could not run: ${ran.why}` } satisfies Event;
+    if ("broken" in ran) return { _tag: "Stuck", reason: `the mutation step could not run: ${ran.broken}` } satisfies Event;
+    const living = livingOf(events);
+    const survived = ran.survived.filter((m) => !living.has(m.mutant));
+    return {
+      _tag: "Mutated",
+      sha: lane.sha,
+      found: ran.found,
+      ran: ran.ran,
+      killed: ran.killed,
+      compileErrors: ran.compileErrors,
+      known: ran.survived.length - survived.length,
+      survived,
+    } satisfies Event;
+  }).pipe(Effect.catch((why: string) => Effect.succeed({ _tag: "Stuck", reason: `the mutation step could not run: ${why}` } satisfies Event)));
+
+/**
+ * The test writer's mutants job (tea: test-writer/mutants.ts): a test, `cannot` or `noise` for each mutant that lived.
+ * Code commits the tests on the lane's head and checks each kills its mutant: green on the code as it is, and its
+ * mutant no longer lives when Stryker runs it again.
+ */
+const answerMutants = (t: Target, lane: Extract<Lane, { _tag: "AnswerMutants" }>, issue: { title: string }) =>
+  Effect.gen(function* () {
+    const box = yield* tryOr(() => boxAt(t, lane.sha));
+    const cwd = yield* tryOr(() => workspace(t.root, t.repo, t.issue, "AnswerMutants", { _tag: "Lane", home: homeOf(t, lane.pr) }));
+    const prompt = mutantsPrompt({ issue: `#${t.issue} (${issue.title})`, head: lane.sha, survived: lane.survived, includes: box.includes, taken: box.taken, note: lane.note });
+    const ran = yield* leanRead(
+      t,
+      "AnswerMutants",
+      "tests",
+      { cwd, tools: READ_TOOLS, prompt, form: mutantsForm },
+      (form) => readAnswered(form, lane.survived, (files) => fileProblems(files, box)),
+      WRITER_ASKS,
+    );
+    if ("stuck" in ran) return ran.stuck;
+    const d = ran.value;
+    const answered = (sha: string, files: ReadonlyArray<string>): Event => ({
+      _tag: "MutantsAnswered",
+      sha,
+      files,
+      killed: d.tests.map((x) => x.mutant),
+      cannot: d.cannot,
+      noise: d.noise,
+    });
+    if (d.tests.length === 0) return answered(lane.sha, []);
+    const sha = yield* tryOr(() => commitFiles(t.root, lane.sha, d.files, `Tests that kill mutants for #${t.issue}\n\nBy çırak's test writer, one per mutant that lived.`));
+    const checked = withCopy(t.root, sha, t.config, (copy) => {
+      const tested = testsIn(copy, t.config);
+      if (tested._tag === "Broken") return { broken: tested.why };
+      const green = new Set(
+        resultsOf(tested.report, d.tests.map((x) => ({ property: x.mutant, file: x.file, name: x.test })))
+          .filter((r) => r.result === "green")
+          .map((r) => r.property),
+      );
+      const lines = d.tests.map((x) => ({ ...placeIn(x.mutant), text: "" })).map((p) => ({ path: p.file, line: p.line, text: p.text }));
+      const again = mutateIn(copy, spansOf(lines), { seed: t.issue, most: Number.MAX_SAFE_INTEGER }, t.config);
+      if ("broken" in again) return { broken: again.broken };
+      const lived = new Set(again.survived.map((m) => m.mutant));
+      return { missed: d.tests.filter((x) => !green.has(x.mutant) || lived.has(x.mutant)).map((x) => x.mutant) };
+    });
+    if ("_tag" in checked) return { _tag: "Stuck", reason: `could not check the writer's tests: ${checked.why}` } satisfies Event;
+    if ("broken" in checked) return { _tag: "Stuck", reason: `could not check the writer's tests: ${checked.broken}` } satisfies Event;
+    const [first, ...rest] = checked.missed;
+    if (first !== undefined) return { _tag: "MutantsMissed", mutants: [first, ...rest] } satisfies Event;
+    yield* tryOr(() => saveLane(t.root, homeOf(t, lane.pr), sha));
+    return answered(sha, d.files.map((f) => f.path));
+  }).pipe(Effect.catch((why: string) => Effect.succeed({ _tag: "Stuck", reason: `could not answer the mutants: ${why}` } satisfies Event)));
 
 /**
  * Puts the reviewed lane on origin and opens its PR, with the builder's summary and every deviation. A PR already open
@@ -599,7 +742,7 @@ const publish = (t: Target, kept: Kept, lane: Extract<Lane, { _tag: "Publish" }>
             found !== null
               ? Effect.succeed(found)
               : forge
-                  .openPr(t.repo, { title: issue.title, head: home.branch, base: into, body: prBodyOf({ summary, deviations: lane.brief.deviations }, t.issue, lastMutants(kept.events, lane.sha)) })
+                  .openPr(t.repo, { title: issue.title, head: home.branch, base: into, body: prBodyOf({ summary, deviations: lane.brief.deviations }, t.issue) })
                   .pipe(Effect.mapError((e) => e.why)),
           ),
         ),
@@ -643,9 +786,7 @@ export type Next =
   /** Code waits on GitHub (CI): run `next` again. */
   | { readonly mover: "wait"; readonly step: Step; readonly at: number; readonly why: string };
 
-/** The test writer runs on the builder's settings: it reads the plan as closely. */
 const stepModel: Record<AgentLane["_tag"], AgentStep> = {
-  Tests: "build",
   Build: "build",
   Fix: "fix",
 };
@@ -656,7 +797,6 @@ const answer = (t: Target, kept: Kept) =>
     const lane = kept.lane;
     const at = kept.events.length;
     switch (lane._tag) {
-      case "Tests":
       case "Build":
       case "Fix": {
         const info = yield* forge.issue(t.repo, t.issue);
@@ -695,6 +835,22 @@ const answer = (t: Target, kept: Kept) =>
           ask: `The review says a decision you made is wrong:\n${lane.disputes.map((d) => `- ${d}`).join("\n")}\n\nKeep your decision, or change it?`,
           say: ["approve (keep it)", "changes --note <the new decision>"],
         } satisfies Next;
+      case "AwaitTestsOk":
+        return {
+          mover: "person",
+          step: lane._tag,
+          at,
+          ask: `The tests written first did not all do as their property says:\n${lane.found.map((f) => `- ${f.property}: ${SURPRISE_WORDS[f.for]}${f.why ? ` (${f.why})` : ""}`).join("\n")}\n\nBuild on them anyway, or send them back to the writer?`,
+          say: ["approve (build on them)", "changes --note <what the writer should do>"],
+        } satisfies Next;
+      case "AwaitMutantsOk":
+        return {
+          mover: "person",
+          step: lane._tag,
+          at,
+          ask: `The test writer says no test can tell these mutants apart from the code:\n${lane.cannot.map((m) => `- ${m.mutant}: ${m.why}`).join("\n")}\n\nLet them live?`,
+          say: ["approve (let them live)", "changes --note <why a test can>"],
+        } satisfies Next;
       case "Parked":
         return { mover: "person", step: lane._tag, at, ask: `Stopped: ${lane.reason}`, say: ["resume"] } satisfies Next;
       case "AwaitAnswer":
@@ -718,7 +874,9 @@ const answer = (t: Target, kept: Kept) =>
       case "Plan":
       case "Check":
       case "Review":
-      case "ProveTests":
+      case "Tests":
+      case "Mutate":
+      case "AnswerMutants":
       case "Publish":
       case "Ship":
         return yield* Effect.die(`next stopped at the code step ${lane._tag}`);
@@ -855,7 +1013,7 @@ export const built = (t: Target, at: string, report: Report) =>
     const dirty = yield* gitOr(() => uncommitted(at));
     if (dirty.length > 0) return yield* refuse(`commit your changes first:\n${dirty.join("\n")}`);
     const tests = lane.brief.tests;
-    if (lane.task === 0 && tests._tag !== "Proven") {
+    if (lane.task === 0 && tests === null) {
       if ((yield* gitOr(() => aheadOfBase(at))) === 0) return yield* refuse("nothing is committed on top of the default branch");
     } else {
       const tip = yield* gitOr(() => tipOf(t.root, homeOf(t, null)));
@@ -863,7 +1021,7 @@ export const built = (t: Target, at: string, report: Report) =>
       if (!(yield* gitOr(() => contains(at, tip)))) return yield* refuse(`your copy does not have ${what} (${short(tip)}): start from \`cirak workspace\``);
       if ((yield* gitOr(() => headOf(at))) === tip) return yield* refuse(`nothing is committed on top of ${what}`);
     }
-    if (tests._tag === "Proven") {
+    if (tests !== null) {
       const changed = yield* gitOr(() => changedSince(at, tests.sha, tests.files));
       const silent = silentTestChanges(changed, [...lane.brief.deviations, ...report.deviations]);
       if (silent.length)
@@ -875,28 +1033,6 @@ export const built = (t: Target, at: string, report: Report) =>
     const deviations = report.deviations.length ? { deviations: report.deviations } : {};
     if (lane.task < buildsOf(lane.brief) - 1) return (yield* move(t, kept, { _tag: "TaskBuilt", ...deviations })).lane;
     return (yield* move(t, kept, { _tag: "Built", summary: report.summary, ...deviations })).lane;
-  });
-
-/** The test writer is done: code saves its commit on the lane and keeps TestsWritten. Refused for a commit that changes anything but tests. */
-export const tested = (t: Target, at: string) =>
-  Effect.gen(function* () {
-    const store = yield* Store;
-    const kept = yield* store.read(t.repo, t.issue, rulesOf(t.config));
-    const lane = kept.lane;
-    if (lane._tag !== "Tests") return yield* refuse(`the lane is at ${lane._tag}, not Tests`);
-    const dirty = yield* gitOr(() => uncommitted(at));
-    if (dirty.length > 0) return yield* refuse(`commit your changes first:\n${dirty.join("\n")}`);
-    if ((yield* gitOr(() => aheadOfBase(at))) === 0) return yield* refuse("nothing is committed on top of the default branch");
-    const head = yield* gitOr(() => headOf(at));
-    if (!(yield* gitOr(() => inProject(t.root, head))))
-      return yield* refuse(`your copy's commit ${short(head)} is not in the project's git: work in the copy \`cirak workspace\` gives`);
-    const files = yield* gitOr(() => changedFiles(t.root, head));
-    const other = files.filter((f) => !isTestPath(f));
-    if (other.length) return yield* refuse(`a test writer changes only test files, and this changes: ${other.join(", ")}. Undo those, then again.`);
-    const [first, ...rest] = files;
-    if (first === undefined) return yield* refuse("the commit changes no file");
-    yield* saveFrom(t, at, null);
-    return (yield* move(t, kept, { _tag: "TestsWritten", sha: head, files: [first, ...rest] })).lane;
   });
 
 /** The fixer is done: code saves its copy on the lane (and pushes it, once the PR is open) and keeps Fixed. Refused if the copy is behind the lane. */
@@ -976,7 +1112,37 @@ export const rubricRules = (t: Target, read: (file: string) => string | null) =>
     });
   });
 
-/** What a person says. `approve` is the plan's or the merge's, whichever the lane waits on. */
+/** What "approve" means where the lane waits: the plan, the tests, the mutants, a decision, or the merge. */
+const approveAt = (lane: Lane): Event => {
+  switch (lane._tag) {
+    case "AwaitShipOk":
+      return { _tag: "ShipApproved" };
+    case "AwaitDecision":
+      return { _tag: "DecisionKept" };
+    case "AwaitTestsOk":
+      return { _tag: "TestsOk" };
+    case "AwaitMutantsOk":
+      return { _tag: "MutantsLive" };
+    default:
+      return { _tag: "PlanApproved" };
+  }
+};
+
+/** What "changes" means where the lane waits. */
+const changesAt = (lane: Lane, note: string): Event => {
+  switch (lane._tag) {
+    case "AwaitDecision":
+      return { _tag: "DecisionChanged", note };
+    case "AwaitTestsOk":
+      return { _tag: "TestsRedo", note };
+    case "AwaitMutantsOk":
+      return { _tag: "MutantsRedo", note };
+    default:
+      return { _tag: "PlanChangesAsked", note };
+  }
+};
+
+/** What a person says. `approve` and `changes` answer whatever the lane waits on. */
 export const say = (t: Target, words: "approve" | "resume" | "recheck" | { readonly changes: string } | { readonly answer: string }) =>
   Effect.gen(function* () {
     const store = yield* Store;
@@ -987,16 +1153,10 @@ export const say = (t: Target, words: "approve" | "resume" | "recheck" | { reado
         : words === "recheck"
           ? { _tag: "Resumed", recheck: true }
           : words === "approve"
-            ? kept.lane._tag === "AwaitShipOk"
-              ? { _tag: "ShipApproved" }
-              : kept.lane._tag === "AwaitDecision"
-                ? { _tag: "DecisionKept" }
-                : { _tag: "PlanApproved" }
+            ? approveAt(kept.lane)
             : "answer" in words
               ? { _tag: "Answered", answer: words.answer }
-              : kept.lane._tag === "AwaitDecision"
-                ? { _tag: "DecisionChanged", note: words.changes }
-                : { _tag: "PlanChangesAsked", note: words.changes };
+              : changesAt(kept.lane, words.changes);
     const allowed: ReadonlyArray<string> | undefined = (personEvents as Record<string, ReadonlyArray<string>>)[
       kept.lane._tag
     ];
@@ -1035,7 +1195,7 @@ export const report = (config: Config) =>
       Triage: a.triage.model,
       Plan: a.plan.model,
       Review: a.review.model,
-      Tests: a.build.model,
+      Tests: a.tests.model,
       Build: a.build.model,
       Fix: a.fix.model,
     });

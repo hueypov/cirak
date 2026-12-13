@@ -97,8 +97,8 @@ export const overviewOf = (
       fixRounds: l.events.filter((e) => ROUND_STARTS.has(e._tag)).length,
       stalls: parks.filter((p) => p.startsWith("fixing has stalled")).length,
       mutants: (() => {
-        const passed = l.events.findLast((e) => e._tag === "ChecksPassed");
-        return passed?._tag === "ChecksPassed" ? (passed.mutants?.length ?? 0) : 0;
+        const last = l.events.findLast((e) => e._tag === "Mutated");
+        return last?._tag === "Mutated" ? last.survived.length + last.known : 0;
       })(),
       parks,
     };

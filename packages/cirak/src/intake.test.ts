@@ -78,8 +78,12 @@ describe("eventOfPlan", () => {
     plan: "- change Models.swift\n- add a test",
     files: [{ path: "./App/Models.swift", new: false }, { path: "Tests/ModelsTests.swift", new: true }],
     covers: [{ criterion: "c1", by: "the regex in Models.swift" }, { criterion: "c2", by: "ModelsTests" }],
-    tests: ["E160B parses as a code"],
+    properties: [
+      { when: "E160B is read", result: "it parses as a code", why: "else additives read as words", behavior: "new", code: [] },
+      { when: "a plain word is read", result: "it stays a word", why: "else words break", behavior: "existing", code: [{ file: "App/Models.swift", name: "parse" }] },
+    ],
     noTestsWhy: null,
+    api: null,
     doneWhen: asGiven,
     tasks: [{ title: "All of it", criteria: ["c1", "c2"], files: ["App/Models.swift", "Tests/ModelsTests.swift"] }],
   };
@@ -111,11 +115,21 @@ describe("eventOfPlan", () => {
     expect(problems({ ...good, files: [] })).toContain("files is empty");
   });
 
-  it("needs a test, or a reason for none", () => {
-    expect(problems({ ...good, tests: [] })).toContain("tests is empty");
-    expect(plan({ ...good, tests: [], noTestsWhy: "docs only" })).toHaveProperty("event");
-    expect(plan(good)).toMatchObject({ event: { tests: ["E160B parses as a code"] } });
-    expect(plan({ ...good, tests: [], noTestsWhy: "docs only" })).not.toHaveProperty("event.tests");
+  it("needs properties, or a reason for none, and numbers them p1…", () => {
+    expect(problems({ ...good, properties: [] })).toContain("properties is empty");
+    expect(plan({ ...good, properties: [], noTestsWhy: "docs only" })).toHaveProperty("event");
+    expect(plan({ ...good, properties: [], noTestsWhy: "docs only" })).not.toHaveProperty("event.properties");
+    expect(plan({ ...good, api: "export const parse: (s: string) => Code" })).toMatchObject({
+      event: { properties: [{ id: "p1", behavior: "new" }, { id: "p2", behavior: "existing", code: [{ file: "App/Models.swift", name: "parse" }] }], api: "export const parse: (s: string) => Code" },
+    });
+    const text = "event" in plan(good) ? (plan(good) as { event: { plan: string } }).event.plan : "";
+    expect(text).toContain("- p1 (new): when E160B is read, it parses as a code.");
+  });
+
+  it("refuses an existing property with no code, and one that checks a file nowhere", () => {
+    const [first, second] = good.properties;
+    expect(problems({ ...good, properties: [first, { ...second, code: [] }] })).toContain("Property 2 is existing");
+    expect(problems({ ...good, properties: [{ ...first, code: [{ file: "App/Gone.swift", name: "x" }] }, second] })).toContain("App/Gone.swift, which is neither");
   });
 
   it("changes the done-when list only when the owner asked, keeping ids and bumping versions", () => {
@@ -153,7 +167,7 @@ describe("eventOfPlan", () => {
   });
 
   it("lists every problem at once, and refuses an empty, sprawling or ill-shaped form", () => {
-    const text = problems({ ...good, plan: "x\n".repeat(80), tests: [], covers: [] });
+    const text = problems({ ...good, plan: "x\n".repeat(80), properties: [], covers: [] });
     expect(text.split("\n- ").length).toBeGreaterThanOrEqual(4);
     expect(problems({ ...good, plan: "  " })).toContain("empty");
     expect(problems({ plan: "only this" })).toContain("does not fit");

@@ -4,7 +4,8 @@
  * A lane is a fold of its events, oldest first, over `start`. `apply` is the only way a lane moves, and it refuses an
  * event the lane's current step does not take, so no state can be reached by a path the flow does not have.
  *
- *   Triage → Plan → AwaitPlanOk → (Tests → ProveTests →) Build → Check ⇄ Fix ⇄ Review → Publish → Ship (→ AwaitShipOk) → Done
+ *   Triage → Plan → AwaitPlanOk → (Tests (→ AwaitTestsOk) →) Build → Check (→ Mutate (→ AnswerMutants (→ AwaitMutantsOk)))
+ *     ⇄ Fix ⇄ Review → Publish → Ship (→ AwaitShipOk) → Done
  *
  * A review that says one of the owner's decisions is wrong waits on the owner first (AwaitDecision).
  *
@@ -12,8 +13,12 @@
  * that task's done-when lines, fixed until it passes; then the next task. After the last, one review over every line
  * (`task: null`) before Publish. A plan built as one gets only that last review.
  *
- * Tests first: when the plan names tests and the repo has a test check, a test writer commits them before any build,
- * and code proves they fail now. The builder starts from that commit.
+ * Tests first (tea's test writer, testwriter.ts): when the plan has properties and the repo has a test command, a lean
+ * writer writes one test each before any build, and code runs them on the default branch: a `new` property's must fail
+ * there, an `existing` one's must pass. A surprise asks the owner. The builder starts from the tests' commit.
+ *
+ * Mutation (tea's, mutation.ts): after the checks pass, Stryker mutates the added lines. Every mutant that lives goes to
+ * the test writer: a test that kills it, or why none can (the owner says) or should (noise, the owner rates it).
  *
  * Until Publish the lane's commits stay on this machine: checks and review run there, and the PR is opened only for
  * work that passed both. A lane whose PR is open (`pr` set) skips Publish on later rounds.
@@ -26,6 +31,8 @@
  */
 import { Schema } from "effect";
 import { type Criteria, Criterion, CriterionId, criteriaOf, type Judged, withFound } from "./criteria.ts";
+import { Lives, type Survived, Survived as SurvivedSchema } from "./mutant.ts";
+import { Checked, Found, Property } from "./testwriter.ts";
 
 const Sha = Schema.String.pipe(Schema.check(Schema.isPattern(/^[0-9a-f]{40}$/)));
 const Text = Schema.NonEmptyString;
@@ -53,18 +60,56 @@ export const Event = Schema.Union([
    */
   Schema.TaggedStruct("Planned", {
     plan: Text,
-    /** What each test the plan wants proves; missing when the plan says why it needs none. */
-    tests: Schema.optionalKey(Schema.NonEmptyArray(Text)),
+    /** The claims a test checks, `p1`…; missing when the plan says why it needs none. */
+    properties: Schema.optionalKey(Schema.NonEmptyArray(Property)),
+    /** The public names a `new` property's test compiles against, as a TypeScript block. */
+    api: Schema.optionalKey(Text),
     tasks: Schema.optionalKey(Schema.Array(Task)),
     criteria: Schema.optionalKey(Schema.NonEmptyArray(Criterion)),
   }),
   Schema.TaggedStruct("PlanApproved", {}),
-  /** The test writer's commit, saved on the lane, and the test files it changes. */
-  Schema.TaggedStruct("TestsWritten", { sha: Sha, files: Schema.NonEmptyArray(Text) }),
-  /** The test check fails at the tests' commit, as it must before the change: `failing` is its output. */
-  Schema.TaggedStruct("TestsProven", { failing: Text }),
-  /** The tests do not prove anything yet (they already pass): back to the writer. */
-  Schema.TaggedStruct("TestsWeak", { why: Text }),
+  /**
+   * The test writer's commit on the default branch, saved on the lane: its new files, and each test's result there.
+   * `found`: the surprises, each a question for the owner; missing when every test did as its property says.
+   */
+  Schema.TaggedStruct("TestsWritten", {
+    sha: Sha,
+    files: Schema.Array(Text),
+    checked: Schema.Array(Checked),
+    found: Schema.optionalKey(Schema.NonEmptyArray(Found)),
+  }),
+  /** The owner takes the tests as they are, surprises and all. */
+  Schema.TaggedStruct("TestsOk", {}),
+  /** The owner sends the tests back to the writer, with what to change. */
+  Schema.TaggedStruct("TestsRedo", { note: Text }),
+  /** The mutation step at `sha`: what Stryker made and ran, and each mutant that lived and is not answered yet. */
+  Schema.TaggedStruct("Mutated", {
+    sha: Sha,
+    found: Schema.Int,
+    ran: Schema.Int,
+    killed: Schema.Int,
+    compileErrors: Schema.Int,
+    /** Mutants that lived and were already answered `noise` or allowed to live: not asked again. */
+    known: Schema.Int,
+    survived: Schema.Array(SurvivedSchema),
+  }),
+  /**
+   * The writer answered the mutants: its tests, committed and each seen to kill its mutant, saved as `sha`; the ones it
+   * says no test can tell apart (`cannot`, the owner says) and the ones only a detail tells apart (`noise`, rated).
+   */
+  Schema.TaggedStruct("MutantsAnswered", {
+    sha: Sha,
+    files: Schema.Array(Text),
+    killed: Schema.Array(Text),
+    cannot: Schema.Array(Lives),
+    noise: Schema.Array(Lives),
+  }),
+  /** A new test did not kill its mutant, or failed on the code as it is: back to the writer with these. */
+  Schema.TaggedStruct("MutantsMissed", { mutants: Schema.NonEmptyArray(Text) }),
+  /** The owner lets the `cannot` mutants live. */
+  Schema.TaggedStruct("MutantsLive", {}),
+  /** The owner wants tests for them after all: back to the writer with the note. */
+  Schema.TaggedStruct("MutantsRedo", { note: Text }),
   Schema.TaggedStruct("PlanChangesAsked", { note: Text }),
   /** One task of a split plan is built and pushed to the lane's branch; the next task's builder starts from it. */
   Schema.TaggedStruct("TaskBuilt", { deviations: Schema.optionalKey(Schema.Array(Text)) }),
@@ -85,8 +130,7 @@ export const Event = Schema.Union([
   Schema.TaggedStruct("MainConflicts", { files: Schema.NonEmptyArray(Text) }),
   /** GitHub would not merge, and the default branch is not in the PR: catch up and check again. */
   Schema.TaggedStruct("MainMoved", {}),
-  /** `mutants`: mutants of the added lines no test caught (mutation.ts). Advice only: shown to the review and in the PR. */
-  Schema.TaggedStruct("ChecksPassed", { sha: Sha, mutants: Schema.optionalKey(Schema.Array(Text)) }),
+  Schema.TaggedStruct("ChecksPassed", { sha: Sha }),
   Schema.TaggedStruct("ChecksFailed", { sha: Sha, output: Text }),
   /** GitHub's CI failed on the PR at `sha`; `output` is the failed jobs' log ends. */
   Schema.TaggedStruct("CiFailed", { sha: Sha, output: Text }),
@@ -147,23 +191,15 @@ export type Brief = {
   readonly plan: string;
   readonly tasks: ReadonlyArray<Task>;
   readonly deviations: ReadonlyArray<string>;
-  readonly tests: TestsPlan;
+  readonly properties: ReadonlyArray<Property>;
+  /** The names a `new` property's test compiles against; null when the plan gives none. */
+  readonly api: string | null;
+  /** The test writer's commit, which the first build starts from; null when no tests were written first. */
+  readonly tests: { readonly sha: string; readonly files: ReadonlyArray<string> } | null;
 };
 
-/** The tests the plan wants before the build: none, wanted, or written and proven to fail at `sha`. */
-export type TestsPlan =
-  | { readonly _tag: "None" }
-  | { readonly _tag: "Wanted"; readonly what: ReadonlyArray<string> }
-  | {
-      readonly _tag: "Proven";
-      readonly what: ReadonlyArray<string>;
-      readonly sha: string;
-      readonly files: ReadonlyArray<string>;
-      readonly failing: string;
-    };
-
-/** Times the tests may come back too weak before a person looks. */
-export const TEST_TRIES = 2;
+/** Times a writer's tests may miss their mutants before a person looks. */
+export const MUTANT_TRIES = 2;
 
 /** How many builds the plan takes: one per task, or one for the whole plan. */
 export const buildsOf = (brief: Brief): number => Math.max(1, brief.tasks.length);
@@ -206,15 +242,27 @@ export type Lane =
   | { readonly _tag: "Triage"; readonly answers: ReadonlyArray<QA> }
   | { readonly _tag: "AwaitAnswer"; readonly question: string; readonly options: ReadonlyArray<string>; readonly answers: ReadonlyArray<QA> }
   | { readonly _tag: "Plan"; readonly criteria: Criteria; readonly note: string | null }
-  /** `tests`: what the plan's tests prove; empty when it needs none. */
-  | { readonly _tag: "AwaitPlanOk"; readonly criteria: Criteria; readonly plan: string; readonly tasks: ReadonlyArray<Task>; readonly tests: ReadonlyArray<string> }
-  /** `note`: why code sent the last tests back, if it did. */
-  | { readonly _tag: "Tests"; readonly brief: Brief; readonly tries: number; readonly note: string | null }
-  | { readonly _tag: "ProveTests"; readonly brief: Brief; readonly tries: number; readonly sha: string; readonly files: ReadonlyArray<string> }
+  | {
+      readonly _tag: "AwaitPlanOk";
+      readonly criteria: Criteria;
+      readonly plan: string;
+      readonly tasks: ReadonlyArray<Task>;
+      readonly properties: ReadonlyArray<Property>;
+      readonly api: string | null;
+    }
+  /** `redo`: the owner sent the last tests back, with why. */
+  | { readonly _tag: "Tests"; readonly brief: Brief; readonly redo: { readonly note: string; readonly sha: string; readonly files: ReadonlyArray<string> } | null }
+  /** The tests at `sha` surprised: the owner takes them or sends them back. */
+  | { readonly _tag: "AwaitTestsOk"; readonly brief: Brief; readonly sha: string; readonly files: ReadonlyArray<string>; readonly found: ReadonlyArray<Found> }
   /** `task`: which build this is, from 0, below `buildsOf(brief)`. */
   | { readonly _tag: "Build"; readonly brief: Brief; readonly task: number }
   /** `pr`: null until Publish opens it. `task`: the task whose review this loop works toward, or null for the last review over every line. */
   | ({ readonly _tag: "Check" } & Looping)
+  | ({ readonly _tag: "Mutate"; readonly sha: string } & Looping)
+  /** `note`: why the writer's last answers were sent back, if they were. */
+  | ({ readonly _tag: "AnswerMutants"; readonly sha: string; readonly survived: ReadonlyArray<Survived>; readonly tries: number; readonly note: string | null } & Looping)
+  /** The writer says no test can tell these apart, at `sha`: the owner lets them live, or asks for tests. */
+  | ({ readonly _tag: "AwaitMutantsOk"; readonly sha: string; readonly moved: boolean; readonly cannot: ReadonlyArray<Lives>; readonly survived: ReadonlyArray<Survived> } & Looping)
   | ({ readonly _tag: "Review"; readonly sha: string } & Looping)
   | ({ readonly _tag: "Fix"; readonly problem: Problem } & Looping)
   /** Checks and review passed at `sha`, on this machine: code pushes it and opens the PR. */
@@ -266,8 +314,10 @@ export type Rules = {
   readonly rounds: number;
   /** Ask a person before merging, even when checks and review pass. */
   readonly askBeforeShip: boolean;
-  /** The repo has a test check, so a plan's tests are written and proven before the build. */
+  /** The repo has a test command, so a plan's properties get tests before the build. */
   readonly testsFirst: boolean;
+  /** The mutation step runs after the checks pass. */
+  readonly mutation: boolean;
 };
 
 export class Refused extends Error {
@@ -349,38 +399,41 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
         : refuse();
     case "Plan":
       return event._tag === "Planned"
-        ? { _tag: "AwaitPlanOk", criteria: event.criteria ?? lane.criteria, plan: event.plan, tasks: event.tasks ?? [], tests: event.tests ?? [] }
+        ? {
+            _tag: "AwaitPlanOk",
+            criteria: event.criteria ?? lane.criteria,
+            plan: event.plan,
+            tasks: event.tasks ?? [],
+            properties: event.properties ?? [],
+            api: event.api ?? null,
+          }
         : refuse();
     case "AwaitPlanOk":
       if (event._tag === "PlanApproved") {
-        const wanted = rules.testsFirst && lane.tests.length > 0;
         const brief: Brief = {
           criteria: lane.criteria,
           plan: lane.plan,
           tasks: lane.tasks,
           deviations: [],
-          tests: wanted ? { _tag: "Wanted", what: lane.tests } : { _tag: "None" },
+          properties: lane.properties,
+          api: lane.api,
+          tests: null,
         };
-        return wanted ? { _tag: "Tests", brief, tries: 0, note: null } : { _tag: "Build", brief, task: 0 };
+        return rules.testsFirst && lane.properties.length > 0 ? { _tag: "Tests", brief, redo: null } : { _tag: "Build", brief, task: 0 };
       }
       if (event._tag === "PlanChangesAsked") return { _tag: "Plan", criteria: lane.criteria, note: event.note };
       return refuse();
-    case "Tests":
-      return event._tag === "TestsWritten"
-        ? { _tag: "ProveTests", brief: lane.brief, tries: lane.tries, sha: event.sha, files: event.files }
-        : refuse();
-    case "ProveTests": {
-      if (event._tag === "TestsProven") {
-        const what = lane.brief.tests._tag === "None" ? [] : lane.brief.tests.what;
-        const tests: TestsPlan = { _tag: "Proven", what, sha: lane.sha, files: lane.files, failing: event.failing };
-        return { _tag: "Build", brief: { ...lane.brief, tests }, task: 0 };
-      }
-      if (event._tag !== "TestsWeak") return refuse();
-      const again: Resumable = { _tag: "Tests", brief: lane.brief, tries: lane.tries + 1, note: event.why };
-      return again.tries >= TEST_TRIES
-        ? { _tag: "Parked", reason: `the tests came back too weak ${again.tries} times: ${event.why}`, from: again }
-        : again;
+    case "Tests": {
+      if (event._tag !== "TestsWritten") return refuse();
+      const tests = { sha: event.sha, files: event.files };
+      return event.found
+        ? { _tag: "AwaitTestsOk", brief: lane.brief, ...tests, found: event.found }
+        : { _tag: "Build", brief: { ...lane.brief, tests }, task: 0 };
     }
+    case "AwaitTestsOk":
+      if (event._tag === "TestsOk") return { _tag: "Build", brief: { ...lane.brief, tests: { sha: lane.sha, files: lane.files } }, task: 0 };
+      if (event._tag === "TestsRedo") return { _tag: "Tests", brief: lane.brief, redo: { note: event.note, sha: lane.sha, files: lane.files } };
+      return refuse();
     case "Build": {
       const last = lane.task === buildsOf(lane.brief) - 1;
       const split = lane.brief.tasks.length > 1;
@@ -390,11 +443,42 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
       return refuse();
     }
     case "Check":
-      if (event._tag === "ChecksPassed") return { ...lane, _tag: "Review", sha: event.sha };
+      if (event._tag === "ChecksPassed") return { ...lane, _tag: rules.mutation ? "Mutate" : "Review", sha: event.sha };
       if (event._tag === "ChecksFailed") return fix(lane, { from: "checks", output: event.output }, rules);
       if (event._tag === "CaughtUp") return lane;
       if (event._tag === "MainConflicts") return fix(lane, { from: "main", files: event.files }, rules);
       return refuse();
+    case "Mutate":
+      if (event._tag === "HeadMoved") return checkAgain(lane);
+      if (event._tag !== "Mutated") return refuse();
+      if (event.sha !== lane.sha) return checkAgain(lane);
+      return event.survived.length === 0
+        ? { ...lane, _tag: "Review" }
+        : { ...lane, _tag: "AnswerMutants", survived: event.survived, tries: 0, note: null };
+    case "AnswerMutants": {
+      const { survived: _, tries: __, note: ___, ...loop } = lane;
+      if (event._tag === "HeadMoved") return checkAgain(loop);
+      if (event._tag === "MutantsMissed") {
+        const again: Resumable = {
+          ...lane,
+          survived: lane.survived.filter((m) => event.mutants.includes(m.mutant)),
+          tries: lane.tries + 1,
+          note: `Your tests did not kill these, or failed on the code as it is: ${event.mutants.join(", ")}. Write them again.`,
+        };
+        return again.tries >= MUTANT_TRIES ? { _tag: "Parked", reason: `the writer's tests missed their mutants ${again.tries} times: ${event.mutants.join(", ")}`, from: again } : again;
+      }
+      if (event._tag !== "MutantsAnswered") return refuse();
+      const moved = event.sha !== lane.sha;
+      if (event.cannot.length > 0)
+        return { ...loop, _tag: "AwaitMutantsOk", sha: event.sha, moved, cannot: event.cannot, survived: lane.survived.filter((m) => event.cannot.some((c) => c.mutant === m.mutant)) };
+      return moved ? checkAgain(loop) : { ...loop, _tag: "Review", sha: lane.sha };
+    }
+    case "AwaitMutantsOk": {
+      const { moved, cannot: _, survived, ...loop } = lane;
+      if (event._tag === "MutantsLive") return moved ? checkAgain(loop) : { ...loop, _tag: "Review" };
+      if (event._tag === "MutantsRedo") return { ...loop, _tag: "AnswerMutants", survived, tries: 0, note: `The owner wants a test after all: ${event.note}` };
+      return refuse();
+    }
     case "Review": {
       if (event._tag === "HeadMoved") return checkAgain(lane);
       if (event._tag !== "ReviewPassed" && event._tag !== "ReviewFailed") return refuse();
@@ -467,7 +551,6 @@ export type Mover = "agent" | "code" | "person" | "nobody";
 
 export const moverOf = (lane: Lane): Mover => {
   switch (lane._tag) {
-    case "Tests":
     case "Build":
     case "Fix":
       return "agent";
@@ -475,7 +558,9 @@ export const moverOf = (lane: Lane): Mover => {
     case "Plan":
     case "Check":
     case "Review":
-    case "ProveTests":
+    case "Tests":
+    case "Mutate":
+    case "AnswerMutants":
     case "Publish":
     case "Ship":
       return "code";
@@ -483,6 +568,8 @@ export const moverOf = (lane: Lane): Mover => {
     case "AwaitPlanOk":
     case "AwaitShipOk":
     case "AwaitDecision":
+    case "AwaitTestsOk":
+    case "AwaitMutantsOk":
     case "Parked":
       return "person";
     case "Done":
@@ -494,7 +581,6 @@ export const moverOf = (lane: Lane): Mover => {
 /** The events an agent may record at each agent step (Triage, Plan and Review are run by code, lean, and answer a form instead). Anything else is refused before it reaches the ledger. */
 export const agentEvents = {
   // Built and Fixed come from `cirak built` / `cirak fixed`: code saves the commits on the lane and keeps the event.
-  Tests: ["Stuck"],
   Build: ["Stuck"],
   Fix: ["Stuck"],
 } as const satisfies Partial<Record<Step, ReadonlyArray<EventTag>>>;
@@ -505,5 +591,7 @@ export const personEvents = {
   AwaitPlanOk: ["PlanApproved", "PlanChangesAsked"],
   AwaitShipOk: ["ShipApproved"],
   AwaitDecision: ["DecisionKept", "DecisionChanged"],
+  AwaitTestsOk: ["TestsOk", "TestsRedo"],
+  AwaitMutantsOk: ["MutantsLive", "MutantsRedo"],
   Parked: ["Resumed"],
 } as const satisfies Partial<Record<Step, ReadonlyArray<EventTag>>>;

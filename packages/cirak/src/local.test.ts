@@ -6,7 +6,10 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   aheadOfBase,
   catchUp,
+  commitFiles,
   committed,
+  filesAt,
+  textAt,
   contains,
   fetchBase,
   replays,
@@ -248,5 +251,21 @@ describe("catchUp", () => {
     expect(catchUp(project, feat)).toEqual({ _tag: "Conflicts", files: ["a"] });
     expect(sh(origin, "rev-parse", "refs/heads/feat")).toBe(before);
     expect(sh(project, "worktree", "list").split("\n")).toHaveLength(1);
+  });
+});
+
+describe("commitFiles", () => {
+  it("commits whole files on a commit with no checkout, and moves nothing", () => {
+    const { project } = world();
+    const base = fetchBase(project);
+    const head = sh(project, "rev-parse", "HEAD");
+    const sha = commitFiles(project, base, [{ path: "src/a.test.ts", text: "it works\n" }, { path: "who", text: "tests\n" }], "Tests first");
+    expect(sh(project, "rev-parse", `${sha}^`)).toBe(base);
+    expect(textAt(project, sha, "src/a.test.ts")).toBe("it works\n");
+    expect(textAt(project, sha, "who")).toBe("tests\n");
+    expect(textAt(project, sha, "gone")).toBeNull();
+    expect(filesAt(project, sha)).toEqual(["src/a.test.ts", "who"]);
+    expect(sh(project, "rev-parse", "HEAD")).toBe(head);
+    expect(uncommitted(project)).toEqual(["M who"]);
   });
 });

@@ -6,11 +6,13 @@
  * break it: the answer is `MainRed`, and the lane stops for a person instead of spending a fix round on it.
  */
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Config } from "./config.ts";
+import { Schema } from "effect";
 import { fetchBase, fetchPr } from "./local.ts";
+import { Report } from "./testwriter.ts";
 
 type Check = Config["checks"][number];
 
@@ -29,7 +31,7 @@ const tail = (text: string) => text.split("\n").slice(-TAIL).join("\n").trim();
 const git = (root: string, ...args: ReadonlyArray<string>) =>
   spawnSync("git", ["-C", root, ...args], { encoding: "utf8" });
 
-const run = (cwd: string, command: ReadonlyArray<string>, seconds: number) => {
+export const run = (cwd: string, command: ReadonlyArray<string>, seconds: number) => {
   const [bin, ...args] = command;
   const done = spawnSync(bin!, args, {
     cwd,
@@ -118,3 +120,30 @@ export const checkAt = (root: string, sha: string, config: Config): CheckResult 
     }
   }
 };
+
+/** The repo's tests in a copy, as `[tests] run` runs them: vitest's JSON report, and whether they all passed. */
+export type Tested =
+  | { readonly _tag: "Ran"; readonly green: boolean; readonly report: Report; readonly output: string }
+  | { readonly _tag: "Broken"; readonly why: string };
+
+const decodeReport = Schema.decodeUnknownSync(Schema.fromJsonString(Report));
+
+/** Where `{out}` points: vitest's JSON report, in the copy. */
+const REPORT = ".cirak-tests.json";
+
+/** Runs `[tests] run` in `copy` and reads its report. A run that wrote no report, or one that is not vitest's, is broken. */
+export const testsIn = (copy: string, config: Config): Tested => {
+  if (config.tests.run === null) return { _tag: "Broken", why: "no test command is set ([tests] run in .cirak.toml)" };
+  const out = join(copy, REPORT);
+  rmSync(out, { force: true });
+  const ran = run(copy, config.tests.run.map((word) => word.replaceAll("{out}", out)), config.within);
+  if (ran.timedOut) return { _tag: "Broken", why: `the tests ${ran.output}` };
+  try {
+    return { _tag: "Ran", green: ran.ok, report: decodeReport(readFileSync(out, "utf8")), output: ran.output };
+  } catch (e) {
+    return { _tag: "Broken", why: `the tests wrote no vitest JSON report at {out} (${e instanceof Error ? e.message.split("\n")[0] : e}):\n${ran.output}` };
+  }
+};
+
+/** Runs the repo's tests at `sha` in a throwaway copy, after the install. */
+export const testsAt = (root: string, sha: string, config: Config): Tested => withCopy(root, sha, config, (copy) => testsIn(copy, config));

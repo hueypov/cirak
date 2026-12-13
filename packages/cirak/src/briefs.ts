@@ -2,14 +2,14 @@
  * The prompt each agent step gets: short, and only what that step needs. Every brief ends by telling the agent the one
  * `cirak record` line that finishes its step, so the agent records its own result and the operator only relays.
  */
-import { type Config, testCheckOf } from "./config.ts";
+import type { Config } from "./config.ts";
 import type { IssueInfo, Repo } from "./forge.ts";
 import { repoText } from "./forge.ts";
 import { listOf } from "./criteria.ts";
 import { buildsOf, type Lane } from "./lane.ts";
 import { REPORT_SHAPE } from "./report.ts";
 
-export type AgentLane = Extract<Lane, { _tag: "Tests" | "Build" | "Fix" }>;
+export type AgentLane = Extract<Lane, { _tag: "Build" | "Fix" }>;
 
 const list = (lines: ReadonlyArray<string>) => lines.map((line) => `- ${line}`).join("\n");
 
@@ -36,17 +36,18 @@ which saves it on the lane (and pushes it, once the PR is open). If it refuses, 
 
 type BuildLane = Extract<Lane, { _tag: "Build" }>;
 
-/** The tests a builder must make pass: written first, and failing now. Empty when the plan has none. */
+/** The tests a builder must make pass, written first by the test writer, and the names they import. Empty when none. */
 const testsOf = (lane: BuildLane) => {
   const tests = lane.brief.tests;
-  if (tests._tag !== "Proven") return "";
-  return `Tests come first: the lane starts with a commit that adds tests which fail now (${tests.files.join(", ")}). Make them pass. Do not change them; if you truly must, list each changed test file in deviations with why, or code refuses your build.\n`;
+  const api = lane.brief.api ? `The tests import these names; build them as written:\n\`\`\`ts\n${lane.brief.api}\n\`\`\`\n` : "";
+  if (tests === null) return api;
+  return `Tests come first: the lane starts with the test writer's commit (${tests.files.join(", ")}), one test per property of the plan. The new ones fail now; make them pass. Do not change them; if you truly must, list each changed test file in deviations with why, or code refuses your build.\n${api}`;
 };
 
 /** Where the builder's copy starts, and what of the plan it builds. */
 const taskOf = (lane: BuildLane) => {
   const count = buildsOf(lane.brief);
-  const start = lane.brief.tests._tag === "Proven" ? "Your copy is at the tests' commit, on top of the default branch." : "Your copy is at the default branch's tip.";
+  const start = lane.brief.tests !== null ? "Your copy is at the tests' commit, on top of the default branch." : "Your copy is at the default branch's tip.";
   if (count === 1) return `${start} Implement the plan. ${testsOf(lane)}`;
   const task = lane.brief.tasks[lane.task]!;
   const at =
@@ -64,26 +65,6 @@ export const briefOf = (lane: AgentLane, repo: Repo, issue: number, info: IssueI
   const r = (events: ReadonlyArray<string>) => record(repo, issue, lane._tag, [...events, STUCK]);
 
   switch (lane._tag) {
-    case "Tests": {
-      const what = lane.brief.tests._tag === "None" ? [] : lane.brief.tests.what;
-      const check = testCheckOf(config);
-      return `${head}
-Step: TESTS, before any build. Write the tests below, and commit them. Change only test files: code refuses any other. Each test must fail now, since the change is not built yet, and pass once the plan is built. Code then runs the test check${check ? ` (\`${check.run.join(" ")}\`)` : ""} at your commit and sends the tests back if they already pass.
-${lane.note ? `Your last tests were sent back: ${lane.note}\n` : ""}Tests to write:
-${list(what)}
-Done when (what the change must do):
-${listOf(lane.brief.criteria)}
-Plan (for you to read; do not build it):
-${lane.brief.plan}
-
-Do not push. When the tests are committed, run
-  \`cirak tested --repo ${repoText(repo)} --issue ${issue}\`
-It saves your commit on the lane. If it refuses, do what it says and run it again.
-
-${COMMON}
-
-If you cannot finish, instead: ${r([])}`;
-    }
     case "Build":
       return `${head}
 Step: BUILD. ${taskOf(lane)}Make the checks pass, and commit:
