@@ -45,7 +45,7 @@ import {
 import { deviationsText, prBodyOf, type Report } from "./report.ts";
 import { eventOfPlan, eventOfTriage, MAX_OTHERS, packIntake, planForm, planPrompt, triageForm, triagePrompt } from "./intake.ts";
 import { briefOf as reviewBriefOf, decisionsOf, gateReview, packReview, readSheet, reviewForm, reviewPrompt, ruleOf, verdictOf } from "./review.ts";
-import { adviseOf, modeOf, type RatingWord, talliesOf } from "./ratings.ts";
+import { foundOf, type Found, mergedOf, modeOf, NONE, type RatingWord, talliesOf } from "./ratings.ts";
 import { KINDS, rubricFor } from "./rubric.ts";
 import { type AgentStep, type Config, rulesOf, type Target as T3Target, targetOf, testCheckOf } from "./config.ts";
 import { Forge, type Repo } from "./forge.ts";
@@ -269,8 +269,6 @@ const review = (t: Target, lane: Extract<Lane, { _tag: "Review" }>, issue: { tit
     );
     const stop = gateReview(pack);
     if (stop !== null) return { _tag: "Stuck", reason: stop } satisfies Event;
-    const store = yield* Store;
-    const advise = adviseOf(yield* store.ratings(t.repo).pipe(Effect.mapError((e) => e.why)));
     const brief = reviewBriefOf(pack);
     const cwd = yield* tryOr(() => workspace(t.root, t.repo, t.issue, "Review", { _tag: "Lane", home: homeOf(t, lane.pr) }));
     const ran = yield* leanRead(
@@ -282,7 +280,7 @@ const review = (t: Target, lane: Extract<Lane, { _tag: "Review" }>, issue: { tit
       REVIEW_ASKS,
     );
     if ("stuck" in ran) return ran.stuck;
-    return verdictOf(ran.value, lane.sha, brief, advise);
+    return verdictOf(ran.value, lane.sha, brief);
   }).pipe(Effect.catch((why: string) => Effect.succeed({ _tag: "Stuck", reason: `could not review: ${why}` } satisfies Event)));
 
 /** Times a refused review sheet is asked again: its checks are strict too. */
@@ -849,22 +847,37 @@ export const rate = (t: Target, finding: number, as: RatingWord) =>
     const rule = ruleOf(text);
     if (rule === null) return yield* refuse(`finding ${finding} is not under a rubric check (a done-when line, a deviation, a repo rule or a decision): it is not rated`);
     yield* store.rate(t.repo, { issue: t.issue, at: at + 1, finding, rule, as });
-    const tally = talliesOf(yield* store.ratings(t.repo)).get(rule) ?? { fix: 0, noise: 0 };
+    const tally = (yield* talliesHere(t)).get(rule) ?? NONE;
     return { rule, ...tally, mode: modeOf(tally) };
+  });
+
+/** Each rubric check's count in this repo: its findings on every lane here, and the owner's ratings (ratings.ts). */
+const talliesHere = (t: Target) =>
+  Effect.gen(function* () {
+    const store = yield* Store;
+    const here = `${t.repo.owner}/${t.repo.name}`;
+    const lanes = (yield* store.lanes()).filter((l) => l.repo === here);
+    const found: Array<Found> = [];
+    const merged = new Set<string>();
+    for (const l of lanes) {
+      const events = yield* store.history(t.repo, l.issue);
+      found.push(...foundOf(l.issue, events));
+      if (mergedOf(events)) merged.add(String(l.issue));
+    }
+    return talliesOf(found, yield* store.ratings(t.repo), merged);
   });
 
 /** Every rubric check the repo's reviews use, by kind of file, with the owner's ratings and whether it blocks. */
 export const rubricRules = (t: Target, read: (file: string) => string | null) =>
   Effect.gen(function* () {
-    const store = yield* Store;
-    const tallies = talliesOf(yield* store.ratings(t.repo));
+    const tallies = yield* talliesHere(t);
     return KINDS.map((kind) => {
       const rubric = rubricFor(kind, read);
       return {
         kind,
         rubric: rubric.own ?? "çırak's default",
         rules: rubric.ids.map((rule) => {
-          const tally = tallies.get(rule) ?? { fix: 0, noise: 0 };
+          const tally = tallies.get(rule) ?? NONE;
           return { rule, ...tally, mode: modeOf(tally) };
         }),
       };

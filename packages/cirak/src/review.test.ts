@@ -121,14 +121,6 @@ describe("eventOfReview", () => {
     expect(answer).toMatchObject({ event: { _tag: "ReviewPassed", disputes: [expect.stringContaining("You decided (q1): Keep the old format? → No, drop it.")] } });
   });
 
-  it("passes with advice when every finding is under a check that only advises", () => {
-    const form = { rows: [pass("c1"), pass("c2")], findings: [found("check", "smallest-change")], skipped: [] };
-    expect(eventOfReview(form, sha, brief)).toMatchObject({ event: { _tag: "ReviewFailed" } });
-    expect(eventOfReview(form, sha, brief, new Set(["smallest-change"]))).toMatchObject({
-      event: { _tag: "ReviewPassed", advice: [expect.stringMatching(/^\[smallest-change\] a\.swift:4/)] },
-    });
-  });
-
   it("refuses a form that does not hold together", () => {
     expect(refused({ rows: [pass("c1")] })).toContain("c2 has no row");
     expect(refused({ rows: [pass("c1"), pass("c2"), pass("c7")] })).toContain("c7 is not a done-when id");

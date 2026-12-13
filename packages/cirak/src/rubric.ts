@@ -100,3 +100,6 @@ export const rubricFor = (kind: Kind, read: (file: string) => string | null): Ru
   const text = DEFAULT_RUBRICS[kind];
   return { kind, text, ids: checksOf(text), own: null };
 };
+
+/** The rubric check a review finding was written under (its text opens `[name] `), or null for any other kind of finding. Pure. */
+export const ruleOf = (finding: string): string | null => /^\[([a-z0-9][a-z0-9-]*)\] /.exec(finding)?.[1] ?? null;

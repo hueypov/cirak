@@ -21,6 +21,8 @@ import type { Event } from "./lane.ts";
 import { fetchBase } from "./local.ts";
 import { type Kind, KINDS, kindOf, kindsOf, type Rubric, rubricFor } from "./rubric.ts";
 
+export { ruleOf } from "./rubric.ts";
+
 export type ChangedFile = { readonly path: string; readonly added: number; readonly removed: number; readonly kind: Kind };
 
 /** A question the owner answered before the plan, under an id (`q1`, …) a finding can name. */
@@ -358,8 +360,6 @@ export const findingText = (f: Finding): string => {
   return `${head}${at} — ${f.fault} — shows: ${f.proof}${f.seen ? ` (${f.seen})` : ""} — wants: ${f.wants}`;
 };
 
-/** The rubric check a finding was written under, or null for any other kind of finding. Pure. */
-export const ruleOf = (finding: string): string | null => /^\[([a-z0-9][a-z0-9-]*)\] /.exec(finding)?.[1] ?? null;
 
 /** A finding against a decision, both sides, for the owner who made it (tea's `againstWords`). Pure. */
 const disputeOf = (f: Finding, decisions: ReadonlyArray<Decision>): string => {
@@ -395,21 +395,18 @@ export const readSheet = (form: unknown, brief: Brief): { readonly value: Sheet 
 
 /**
  * The verdict, worked out from the sheet by code (tea's `verdictOf`, `criteriaOf`, `rowsOf`): a failed row, or an open
- * finding (not against a decision, and not under a check the owner's ratings made advice only), sends the work to a fix
- * round, and each such finding no line covers becomes a line of its own. With none, a row nobody could see stops for
+ * finding not against a decision, sends the work to a fix round (ratings never soften this: tea's review blocks on
+ * every open finding), and each such finding no line covers becomes a line of its own. With none, a row nobody could see stops for
  * the owner. Otherwise it passes, at each line's current version. Findings against a decision go to the owner either
  * way. Pure.
  */
-export const verdictOf = (sheet: Sheet, sha: string, brief: Pick<Brief, "criteria" | "decisions">, advise: ReadonlySet<string> = new Set()): Event => {
-  const advised = (f: Finding) => f.from.source === "check" && advise.has(f.from.name);
+export const verdictOf = (sheet: Sheet, sha: string, brief: Pick<Brief, "criteria" | "decisions">): Event => {
   const against = sheet.findings.filter((f) => f.from.source === "decision");
-  const blocking = sheet.findings.filter((f) => f.from.source !== "decision" && !advised(f));
-  const advice = sheet.findings.filter(advised).map(findingText);
+  const blocking = sheet.findings.filter((f) => f.from.source !== "decision");
   const disputes = against.map((f) => disputeOf(f, brief.decisions));
   const skipped = sheet.skipped.map((s) => `${s.what} — ${s.why}`);
   const [d0, ...dRest] = disputes;
   const extra = {
-    ...(advice.length ? { advice } : {}),
     ...(d0 !== undefined ? { disputes: [d0, ...dRest] as const } : {}),
     ...(skipped.length ? { skipped } : {}),
   };
@@ -434,14 +431,9 @@ export const verdictOf = (sheet: Sheet, sha: string, brief: Pick<Brief, "criteri
 };
 
 /** One reviewer's form as the lane's event, or why it is refused. Pure. */
-export const eventOfReview = (
-  form: unknown,
-  sha: string,
-  brief: Brief,
-  advise: ReadonlySet<string> = new Set(),
-): { readonly event: Event } | { readonly refused: string } => {
+export const eventOfReview = (form: unknown, sha: string, brief: Brief): { readonly event: Event } | { readonly refused: string } => {
   const read = readSheet(form, brief);
-  return "value" in read ? { event: verdictOf(read.value, sha, brief, advise) } : read;
+  return "value" in read ? { event: verdictOf(read.value, sha, brief) } : read;
 };
 
 /** The owner's answers to triage's questions, as decisions `q1`, `q2`, … in the order asked. Pure. */

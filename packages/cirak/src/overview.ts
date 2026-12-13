@@ -3,8 +3,7 @@
  * from folded lanes, since each repo folds with its own settings. Pure: the store hands it what it kept.
  */
 import type { Event } from "./lane.ts";
-import { modeOf, type Mode, type Rating, talliesOf } from "./ratings.ts";
-import { ruleOf } from "./review.ts";
+import { foundOf, mergedOf, modeOf, type Mode, NONE, type Rating, talliesOf } from "./ratings.ts";
 import type { Spend } from "./store.ts";
 
 export type LaneFacts = {
@@ -64,7 +63,16 @@ export type Overview = {
     readonly parks: ReadonlyArray<string>;
   }>;
   /** Every rule review findings were filed under, how often, and the owner's ratings of it in that repo. */
-  readonly rules: ReadonlyArray<{ readonly repo: string; readonly rule: string; readonly found: number; readonly fix: number; readonly noise: number; readonly mode: Mode }>;
+  readonly rules: ReadonlyArray<{
+    readonly repo: string;
+    readonly rule: string;
+    readonly found: number;
+    readonly fix: number;
+    readonly noise: number;
+    readonly open: number;
+    /** Whether the check has earned blocking (ratings.ts). Every finding blocks either way. */
+    readonly mode: Mode;
+  }>;
   /** Runs on a model other than the step's own in the settings: a backup took over, or the settings changed. */
   readonly offModel: ReadonlyArray<{ readonly step: string; readonly model: string; readonly runs: number }>;
 };
@@ -98,19 +106,16 @@ export const overviewOf = (
   const merged = rows.filter((r) => r.outcome === "merged");
   const usd = rows.reduce((sum, r) => sum + r.usd, 0);
 
-  const found = new Map<string, number>();
-  for (const l of lanes)
-    for (const e of l.events) {
-      const lines = e._tag === "ReviewFailed" ? e.findings : e._tag === "ReviewPassed" ? (e.advice ?? []) : [];
-      for (const line of lines) {
-        const rule = ruleOf(line);
-        if (rule !== null) found.set(`${l.repo}\n${rule}`, (found.get(`${l.repo}\n${rule}`) ?? 0) + 1);
-      }
-    }
-  const rules = [...found].map(([key, count]) => {
-    const [repo = "", rule = ""] = key.split("\n");
-    const tally = talliesOf(ratings.get(repo) ?? []).get(rule) ?? { fix: 0, noise: 0 };
-    return { repo, rule, found: count, ...tally, mode: modeOf(tally) };
+  const repos = [...new Set(lanes.map((l) => l.repo))];
+  const rules = repos.flatMap((repo) => {
+    const mine = lanes.filter((l) => l.repo === repo);
+    const found = mine.flatMap((l) => foundOf(l.issue, l.events));
+    const merged = new Set(mine.filter((l) => mergedOf(l.events)).map((l) => String(l.issue)));
+    const tallies = talliesOf(found, ratings.get(repo) ?? [], merged);
+    return [...new Set(found.map((f) => f.rule))].map((rule) => {
+      const tally = tallies.get(rule) ?? NONE;
+      return { repo, rule, found: found.filter((f) => f.rule === rule).length, ...tally, mode: modeOf(tally) };
+    });
   });
 
   const off = new Map<string, number>();

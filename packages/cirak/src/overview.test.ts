@@ -24,7 +24,7 @@ describe("overviewOf", () => {
       { Triage: "claude:claude-haiku-5-5", Plan: "claude:claude-opus-5-5", Build: "claude:claude-opus-5-5" },
     );
     expect(overview.totals).toMatchObject({ lanes: 3, merged: 1, parked: 1, closed: 1, usd: 1, usdPerMerged: 1, fixRounds: 2, stalls: 1, mutants: 2 });
-    expect(overview.rules).toEqual([{ repo: "o/r", rule: "bug", found: 1, fix: 1, noise: 0, mode: "block" }]);
+    expect(overview.rules).toEqual([{ repo: "o/r", rule: "bug", found: 1, fix: 1, noise: 0, open: 0, mode: "advise" }]);
     expect(overview.offModel).toEqual([{ step: "Triage", model: "claude:claude-sonnet-5-5", runs: 1 }]);
   });
 });
