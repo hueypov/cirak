@@ -124,9 +124,10 @@ Built, with these changes:
 - 3: the test check is the one `[checks] tests` names, else the only check whose name says "test"; with none, there
   is no tests step. Only the test check must fail at the tests' commit: in a typed repo the other checks cannot pass
   against code that does not exist yet. The writer runs on the builder's model. Two weak tries park the lane.
-- 15: Stryker cannot cap mutants, so it caps lines: 60 added lines a round (`[mutation] lines`), sampled with the
-  issue number as seed, about 150 mutants. On by default; it runs only on TS/JS lines in a package with vitest. A
-  fix round gets 25 survivors at most, and may change only test files.
+- 15: advice only, as tea runs it (its `mutation.yaml` never blocks a merge). Stryker cannot cap mutants, so it caps
+  lines: 60 added lines (`[mutation] lines`), sampled with the issue number as seed, about 150 mutants. On by
+  default; it runs only on TS/JS lines in a package with vitest. Up to 25 survivors go to the reviewer and into the
+  PR text; none starts a fix round. A Stryker run that breaks is logged and skipped.
 - 19 and 11 share one ask before merge, `MergeAsked`, with every reason listed.
 - 4: a hook in the copy's `.claude/settings.json` does not load (the child's session starts in the project folder).
   The guard is git's: each agent copy gets a push URL that fails, in its own per-worktree config. Writing outside

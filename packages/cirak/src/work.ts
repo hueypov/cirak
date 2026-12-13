@@ -19,7 +19,6 @@ import {
   aheadOfBase,
   catchUp,
   changedFiles,
-  changedAll,
   changedSince,
   committed,
   diffOf,
@@ -110,11 +109,9 @@ const commentOf = (event: Event, lane: Lane): string => {
       case "MainMoved":
         return "GitHub would not merge: the default branch moved. Catching up and checking again.";
       case "ChecksPassed":
-        return `Checks passed at ${short(event.sha)}.`;
+        return `Checks passed at ${short(event.sha)}.${event.mutants?.length ? `\n\n<details><summary>${event.mutants.length} mutants no test caught (advice)</summary>\n\n${event.mutants.map((m) => `- ${m}`).join("\n")}\n</details>` : ""}`;
       case "CiFailed":
         return `GitHub's CI failed at ${short(event.sha)}.\n\n<details><summary>output</summary>\n\n\`\`\`\n${event.output}\n\`\`\`\n</details>`;
-      case "MutantsSurvived":
-        return `Checks passed at ${short(event.sha)}, but ${event.survivors.length} mutants of the new lines survived every test:\n${event.survivors.map((s) => `- ${s}`).join("\n")}`;
       case "ChecksFailed":
         return `Checks failed at ${short(event.sha)}.\n\n<details><summary>output</summary>\n\n\`\`\`\n${event.output}\n\`\`\`\n</details>`;
       case "ReviewPassed":
@@ -241,7 +238,7 @@ const runLean = (
 const tryOr = <A>(f: () => A) => Effect.try({ try: f, catch: (e) => (e instanceof Error ? e.message : String(e)) });
 
 /** The review, run lean: pack, gate, one reviewer, its form as the lane's event. */
-const review = (t: Target, lane: Extract<Lane, { _tag: "Review" }>, issue: { title: string; body: string }) =>
+const review = (t: Target, lane: Extract<Lane, { _tag: "Review" }>, issue: { title: string; body: string }, events: ReadonlyArray<Event>) =>
   Effect.gen(function* () {
     const pack = yield* tryOr(() =>
       packReview(t.root, {
@@ -252,6 +249,7 @@ const review = (t: Target, lane: Extract<Lane, { _tag: "Review" }>, issue: { tit
         plan: lane.brief.plan,
         deviations: lane.brief.deviations,
         checks: t.config.checks.map((c) => c.name),
+        mutants: lastMutants(events, lane.sha),
       }),
     );
     const stop = gateReview(pack);
@@ -309,24 +307,32 @@ const intake = (t: Target, lane: Extract<Lane, { _tag: "Triage" | "Plan" }>, iss
         );
   }).pipe(Effect.catch((why: string) => Effect.succeed({ _tag: "Stuck", reason: `could not ${lane._tag.toLowerCase()}: ${why}` } satisfies Event)));
 
-/** The mutation step at `sha`: survivors, or Stuck when Stryker cannot run; null when every mutant was caught, or there is nothing to mutate. */
+/**
+ * The mutation step at `sha`, as tea runs it: advice, never a gate. Answers the mutants no test caught (empty when
+ * none, or nothing to mutate, or Stryker could not run: a broken run is logged, not a reason to stop the lane).
+ */
 const mutationAt = (t: Target, sha: string) =>
   Effect.gen(function* () {
-    if (!t.config.mutation.on) return null;
+    if (!t.config.mutation.on) return [];
     const diff = yield* tryOr(() => {
       fetchBase(t.root);
       return diffOf(t.root, sha);
     });
     const ran = mutate(t.root, sha, rangesOf(addedLines(diff), t.config.mutation.lines, t.issue), t.config);
-    if (ran._tag === "Broken")
-      return { _tag: "Stuck", reason: `the mutation test could not run: ${ran.why}\n\nFix it, or turn it off with [mutation] on = false in .cirak.toml, then resume.` } satisfies Event;
-    if (ran._tag === "Skipped") return null;
-    const [first, ...rest] = ran.survivors.slice(0, MAX_SURVIVORS);
-    return first === undefined ? null : ({ _tag: "MutantsSurvived", sha, survivors: [first, ...rest] } satisfies Event);
-  }).pipe(Effect.catch((why: string) => Effect.succeed({ _tag: "Stuck", reason: `the mutation test could not run: ${why}` } satisfies Event)));
+    if (ran._tag === "Broken") return yield* Effect.fail(ran.why);
+    return ran._tag === "Done" ? ran.survivors.slice(0, MAX_MUTANTS) : [];
+  }).pipe(
+    Effect.catch((why: string) => Effect.logWarning(`the mutation test could not run: ${why}`).pipe(Effect.as([] as ReadonlyArray<string>))),
+  );
 
-/** The most survivors one fix round is handed: the rest come back next round, if they still survive. */
-const MAX_SURVIVORS = 25;
+/** The mutants the checks at `sha` left, from its ChecksPassed. */
+const lastMutants = (events: ReadonlyArray<Event>, sha: string): ReadonlyArray<string> => {
+  const passed = events.findLast((e) => e._tag === "ChecksPassed" && e.sha === sha);
+  return passed?._tag === "ChecksPassed" ? (passed.mutants ?? []) : [];
+};
+
+/** The most mutants shown: enough to see where the tests are thin, few enough to read. */
+const MAX_MUTANTS = 25;
 
 /** Where the lane's commits are: on this machine until its PR is opened. */
 const homeOf = (t: Target, pr: number | null): LaneHome => ({ issue: t.issue, branch: branchOf(t), published: pr !== null });
@@ -421,8 +427,8 @@ const runCode = (t: Target, kept: Kept): Effect.Effect<CodeRan, unknown, Store |
       const result = checkAt(t.root, head, t.config);
       switch (result._tag) {
         case "Green": {
-          const mutation = yield* mutationAt(t, head);
-          return yield* move(t, kept, mutation ?? { _tag: "ChecksPassed", sha: head });
+          const mutants = yield* mutationAt(t, head);
+          return yield* move(t, kept, { _tag: "ChecksPassed", sha: head, ...(mutants.length ? { mutants } : {}) });
         }
         case "Red":
           return yield* move(t, kept, { _tag: "ChecksFailed", sha: head, output: result.output });
@@ -447,7 +453,7 @@ const runCode = (t: Target, kept: Kept): Effect.Effect<CodeRan, unknown, Store |
       if (head === null) return yield* move(t, kept, { _tag: "Stuck", reason: `the lane's commits are gone (${laneRef(t.issue)})` });
       if (head !== lane.sha) return yield* move(t, kept, { _tag: "HeadMoved", sha: head });
       const issue = yield* forge.issue(t.repo, t.issue);
-      return yield* move(t, kept, yield* review(t, lane, issue));
+      return yield* move(t, kept, yield* review(t, lane, issue, kept.events));
     }
     if (lane._tag === "Publish") return yield* move(t, kept, yield* publish(t, kept, lane));
     if (lane._tag === "ProveTests") return yield* move(t, kept, yield* proveTests(t, lane));
@@ -525,7 +531,7 @@ const publish = (t: Target, kept: Kept, lane: Extract<Lane, { _tag: "Publish" }>
     const pr =
       found ??
       (yield* forge
-        .openPr(t.repo, { title: issue.title, head: home.branch, base: into, body: prBodyOf({ summary, deviations: lane.brief.deviations }, t.issue) })
+        .openPr(t.repo, { title: issue.title, head: home.branch, base: into, body: prBodyOf({ summary, deviations: lane.brief.deviations }, t.issue, lastMutants(kept.events, lane.sha)) })
         .pipe(Effect.mapError((e) => e.why)));
     yield* untilHeadIs(t, pr, lane.sha);
     return { _tag: "Published", pr } satisfies Event;
@@ -786,10 +792,6 @@ export const fixed = (t: Target, at: string, report: Report) =>
       );
     if (lane.problem.from === "main" && !(yield* gitOr(() => hasFetchedMain(at))))
       return yield* refuse("the default branch is not merged in yet: run `git merge refs/cirak/base`, resolve, commit, then again");
-    if (lane.problem.from === "mutation") {
-      const source = (yield* gitOr(() => changedAll(at, tip))).filter((f) => !isTestPath(f));
-      if (source.length) return yield* refuse(`this round may change only tests, and the fix changes: ${source.join(", ")}. Undo those, then again.`);
-    }
     yield* saveFrom(t, at, lane.pr);
     return (yield* move(t, kept, { _tag: "Fixed", summary: report.summary, ...(report.deviations.length ? { deviations: report.deviations } : {}) })).lane;
   });
