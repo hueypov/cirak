@@ -11,7 +11,7 @@ It is a record, not a plan.
 | Feature | Verdict | What is left |
 | --- | --- | --- |
 | Criteria ids | differs | Decisions D1, D2 |
-| Review sheet | differs | Decision D3 |
+| Review sheet | differs | Decisions D3, D8 |
 | Rubric | differs | Decisions D4, D5 |
 | Merge proof | differs | One gap fixed; decisions D6, D7 |
 
@@ -45,7 +45,7 @@ It is a record, not a plan.
 **Differs.**
 
 - **Finding ids and state.** Tea gives each finding a stable id from a hash of its kind, origin, file and fault, plus an `open`/`closed` state. Tea: `stages/review/sheet.ts:127-138`, `:189-209`. Ours keeps a finding as text only (`review.ts:337`). → **D3**.
-- **One verdict per kind.** Tea works out a verdict per kind of text (`stages/review/verdict.ts:42-43`). Ours gives one verdict for the change (`review.ts:396`). The outcome is the same: any fail sends the work back, an unseen row stops. No decision needed.
+- **One verdict per kind.** Tea works out a verdict per kind of text (`stages/review/verdict.ts:42-43`) and posts one comment per kind (`stages/review/render.ts:71`, `:114`). Ours gives one verdict for the change (`review.ts:396`). The lane's next step is the same: any fail sends the work back, an unseen row stops (tea: `stages/review/verdict.ts:51-63`). What differs is what the PR shows. → **D8**.
 
 ## 3. Rubric — differs
 
@@ -113,3 +113,6 @@ Each one is a real choice or would touch more than one module, so it is not fixe
 - **D7. Support a merge queue, and pin the merge to the tested base?**
   - Options: (a) add `enqueue` and a second brand, as tea; (b) keep one straight merge door.
   - Lean: (b) until a repo using çırak has a merge queue. The tested-equals-tip check runs just before the merge. The gap is only the short window between that read and the write.
+- **D8. One review verdict per kind of text, as tea posts them?**
+  - Options: (a) work out and show a verdict for each kind (code, doc, skill), as tea does; (b) keep one verdict for the change.
+  - Lean: (b). The lane takes the same next step either way. Per-kind verdicts only change what the PR shows, and they touch the review, the lane events and the PR comment.
