@@ -32,26 +32,33 @@ describe("lane", () => {
     expect(shipping).toMatchObject({ _tag: "Ship", judged: [{ id: "c1", version: 1 }] });
   });
 
-  it("builds a split plan one task at a time, then opens the PR once", () => {
+  it("builds, checks and reviews a split plan one task at a time, then reviews every line once more", () => {
     const tasks = [
       { title: "a", criteria: ["c1"], files: ["a.ts"] },
-      { title: "b", criteria: ["c1"], files: ["b.ts"] },
+      { title: "b", criteria: ["c2"], files: ["b.ts"] },
     ];
     const split: ReadonlyArray<Event> = [
-      { _tag: "Triaged", doneWhen: ["x"] },
+      { _tag: "Triaged", doneWhen: ["x", "y"] },
       { _tag: "Planned", plan: "p", tasks },
       { _tag: "PlanApproved" },
     ];
     const first = fold(split, rules);
     expect(first).toMatchObject({ _tag: "Build", task: 0, brief: { tasks } });
     expect(() => apply(first, { _tag: "Built", pr: 7 }, rules)).toThrow(Refused);
-    const second = apply(first, { _tag: "TaskBuilt", deviations: ["one"] }, rules);
+    const checking = apply(first, { _tag: "TaskBuilt", deviations: ["one"] }, rules);
+    expect(checking).toMatchObject({ _tag: "Check", task: 0, pr: null });
+    const reviewing = apply(checking, { _tag: "ChecksPassed", sha: A }, rules);
+    const failed = apply(reviewing, { _tag: "ReviewFailed", sha: A, findings: ["[bug] a"], found: ["empty is fine"] }, rules);
+    expect(failed).toMatchObject({ _tag: "Fix", task: 0, brief: { tasks: [{ criteria: ["c1", "c3"] }, { criteria: ["c2"] }] } });
+    const again = apply(apply(failed, { _tag: "Fixed" }, rules), { _tag: "ChecksPassed", sha: B }, rules);
+    const second = apply(again, { _tag: "ReviewPassed", sha: B, judged: [{ id: "c1", version: 1 }, { id: "c3", version: 1 }] }, rules);
     expect(second).toMatchObject({ _tag: "Build", task: 1 });
     expect(() => apply(second, { _tag: "TaskBuilt" }, rules)).toThrow(Refused);
-    expect(apply(second, { _tag: "Built", pr: 7, deviations: ["two"] }, rules)).toMatchObject({
-      _tag: "Check",
-      brief: { deviations: ["one", "two"] },
-    });
+    const last = apply(apply(second, { _tag: "Built", deviations: ["two"] }, rules), { _tag: "ChecksPassed", sha: A }, rules);
+    expect(last).toMatchObject({ _tag: "Review", task: 1, brief: { deviations: ["one", "two"] } });
+    const whole = apply(last, { _tag: "ReviewPassed", sha: A, judged: [{ id: "c2", version: 1 }] }, rules);
+    expect(whole).toMatchObject({ _tag: "Review", task: null, sha: A });
+    expect(apply(whole, { _tag: "ReviewPassed", sha: A, judged: [] }, rules)).toMatchObject({ _tag: "Publish" });
   });
 
   it("stays at Check after a clean catch-up, and sends conflicts with main to a fix round", () => {

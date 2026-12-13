@@ -8,6 +8,10 @@
  *
  * A review that says one of the owner's decisions is wrong waits on the owner first (AwaitDecision).
  *
+ * A plan split into tasks runs each task as tea's plan lane does (stages/lane/view.ts): build, check, and a review of
+ * that task's done-when lines, fixed until it passes; then the next task. After the last, one review over every line
+ * (`task: null`) before Publish. A plan built as one gets only that last review.
+ *
  * Tests first: when the plan names tests and the repo has a test check, a test writer commits them before any build,
  * and code proves they fail now. The builder starts from that commit.
  *
@@ -209,10 +213,10 @@ export type Lane =
   | { readonly _tag: "ProveTests"; readonly brief: Brief; readonly tries: number; readonly sha: string; readonly files: ReadonlyArray<string> }
   /** `task`: which build this is, from 0, below `buildsOf(brief)`. */
   | { readonly _tag: "Build"; readonly brief: Brief; readonly task: number }
-  /** `pr`: null until Publish opens it. */
-  | { readonly _tag: "Check"; readonly brief: Brief; readonly pr: number | null; readonly round: number; readonly opens: Opens }
-  | { readonly _tag: "Review"; readonly brief: Brief; readonly pr: number | null; readonly round: number; readonly opens: Opens; readonly sha: string }
-  | { readonly _tag: "Fix"; readonly brief: Brief; readonly pr: number | null; readonly round: number; readonly opens: Opens; readonly problem: Problem }
+  /** `pr`: null until Publish opens it. `task`: the task whose review this loop works toward, or null for the last review over every line. */
+  | ({ readonly _tag: "Check" } & Looping)
+  | ({ readonly _tag: "Review"; readonly sha: string } & Looping)
+  | ({ readonly _tag: "Fix"; readonly problem: Problem } & Looping)
   /** Checks and review passed at `sha`, on this machine: code pushes it and opens the PR. */
   | { readonly _tag: "Publish"; readonly brief: Brief; readonly round: number; readonly opens: Opens; readonly sha: string; readonly judged: ReadonlyArray<Judged> }
   /** `judged`: what the passing review graded, at `sha`. `approved`: the owner said yes to merging this head. */
@@ -277,14 +281,28 @@ export class Refused extends Error {
   }
 }
 
-type Looping = { readonly brief: Brief; readonly pr: number | null; readonly round: number; readonly opens: Opens };
+type Looping = { readonly brief: Brief; readonly pr: number | null; readonly round: number; readonly opens: Opens; readonly task: number | null };
+
+/** A loop as a step hands it on: after Publish there is no task left (`task` missing means null). */
+type LoopFrom = Omit<Looping, "task"> & { readonly task?: number | null };
 
 /** Back to the checks, keeping the loop's count and history. */
-const checkAgain = (lane: Looping, brief: Brief = lane.brief): Lane => ({ _tag: "Check", brief, pr: lane.pr, round: lane.round, opens: lane.opens });
+const checkAgain = (lane: LoopFrom, brief: Brief = lane.brief): Lane => ({
+  _tag: "Check",
+  brief,
+  pr: lane.pr,
+  round: lane.round,
+  opens: lane.opens,
+  task: lane.task ?? null,
+});
 
-const fix = (lane: Looping, problem: Problem, rules: Rules): Lane => {
+/** The done-when ids a review judges: one task's, or every line when `task` is null. Pure. */
+export const judgedIds = (brief: Brief, task: number | null): ReadonlyArray<string> =>
+  task === null ? brief.criteria.map((c) => c.id) : (brief.tasks[task]?.criteria ?? []);
+
+const fix = (lane: LoopFrom, problem: Problem, rules: Rules): Lane => {
   const opens = [...lane.opens, { from: problem.from, open: openOf(problem) }];
-  const fixing: Resumable = { _tag: "Fix", brief: lane.brief, pr: lane.pr, round: lane.round + 1, opens, problem };
+  const fixing: Resumable = { _tag: "Fix", brief: lane.brief, pr: lane.pr, round: lane.round + 1, opens, task: lane.task ?? null, problem };
   if (fixing.round > rules.rounds) return { _tag: "Parked", reason: `${rules.rounds} fix rounds used and it still fails`, from: fixing };
   if (stalled(opens)) {
     const counts = opens.filter((o) => o.from === problem.from).map((o) => o.open);
@@ -296,6 +314,14 @@ const fix = (lane: Looping, problem: Problem, rules: Rules): Lane => {
     };
   }
   return fixing;
+};
+
+/** A review's findings no line covers, as lines of their own; under the task under review, when there is one (tea). Pure. */
+const withFoundIn = (brief: Brief, found: ReadonlyArray<string>, task: number | null): Brief => {
+  const criteria = withFound(brief.criteria, found);
+  const added = criteria.slice(brief.criteria.length).map((c) => c.id);
+  if (task === null || added.length === 0) return { ...brief, criteria };
+  return { ...brief, criteria, tasks: brief.tasks.map((t, i) => (i === task ? { ...t, criteria: [...t.criteria, ...added] } : t)) };
 };
 
 const isResumable = (lane: Lane): lane is Resumable =>
@@ -357,9 +383,10 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
     }
     case "Build": {
       const last = lane.task === buildsOf(lane.brief) - 1;
+      const split = lane.brief.tasks.length > 1;
       const brief = { ...lane.brief, deviations: [...lane.brief.deviations, ...("deviations" in event ? (event.deviations ?? []) : [])] };
-      if (event._tag === "TaskBuilt" && !last) return { _tag: "Build", brief, task: lane.task + 1 };
-      if (event._tag === "Built" && last) return { _tag: "Check", brief, pr: event.pr ?? null, round: 0, opens: [] };
+      if (event._tag === "TaskBuilt" && !last) return { _tag: "Check", brief, pr: null, round: 0, opens: [], task: lane.task };
+      if (event._tag === "Built" && last) return { _tag: "Check", brief, pr: event.pr ?? null, round: 0, opens: [], task: split ? lane.task : null };
       return refuse();
     }
     case "Check":
@@ -374,13 +401,17 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
       const after = (lane: Extract<Lane, { _tag: "Review" }>): Lane => {
         if (event._tag === "ReviewFailed") return fix(lane, { from: "review", findings: event.findings }, rules);
         if (event.sha !== lane.sha) return checkAgain(lane);
+        if (lane.task !== null)
+          return lane.task < buildsOf(lane.brief) - 1
+            ? { _tag: "Build", brief: lane.brief, task: lane.task + 1 }
+            : { ...lane, task: null };
         const judged = event.judged ?? [];
         if (lane.pr === null)
           return { _tag: "Publish", brief: lane.brief, round: lane.round, opens: lane.opens, sha: lane.sha, judged };
         return toShip({ ...lane, pr: lane.pr, judged }, rules);
       };
       const found = event._tag === "ReviewFailed" ? (event.found ?? []) : [];
-      const reviewed = found.length ? { ...lane, brief: { ...lane.brief, criteria: withFound(lane.brief.criteria, found) } } : lane;
+      const reviewed = found.length ? { ...lane, brief: withFoundIn(lane.brief, found, lane.task) } : lane;
       const then = after(reviewed);
       if (!event.disputes) return then;
       const findings = event._tag === "ReviewFailed" ? event.findings : [];
@@ -417,7 +448,7 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
       if (event._tag !== "Resumed") return refuse();
       const from = lane.from;
       if (event.recheck !== true) return from;
-      return "round" in from ? checkAgain({ pr: null, ...from }) : refuse();
+      return "round" in from ? checkAgain({ pr: null, task: null, ...from }) : refuse();
     }
     case "Done":
     case "Closed":

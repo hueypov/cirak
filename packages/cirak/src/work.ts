@@ -49,7 +49,7 @@ import { foundOf, type Found, mergedOf, modeOf, NONE, type RatingWord, talliesOf
 import { KINDS, rubricFor } from "./rubric.ts";
 import { type AgentStep, type Config, rulesOf, type Target as T3Target, targetOf, testCheckOf } from "./config.ts";
 import { Forge, type Repo } from "./forge.ts";
-import { agentEvents, buildsOf, type Event, type Lane, moverOf, personEvents, type Step } from "./lane.ts";
+import { agentEvents, buildsOf, type Event, judgedIds, type Lane, moverOf, personEvents, type Step } from "./lane.ts";
 import { type Kept, Store, StoreError } from "./store.ts";
 
 export type Target = {
@@ -106,7 +106,7 @@ const commentOf = (event: Event, lane: Lane): string => {
       case "PlanChangesAsked":
         return `Plan changes asked: ${event.note}`;
       case "TaskBuilt":
-        return `Task ${"task" in lane ? lane.task : "?"} built and pushed. The next task starts from it.${event.deviations?.length ? `\n\nWhere it left the plan:\n${deviationsText(event.deviations)}` : ""}`;
+        return `Task ${"task" in lane && lane.task !== null ? lane.task + 1 : "?"} built and saved on the lane. Checking and reviewing it before the next task.${event.deviations?.length ? `\n\nWhere it left the plan:\n${deviationsText(event.deviations)}` : ""}`;
       case "Built":
         return `${event.pr ? `Built: #${event.pr}.` : "Built. Checking and reviewing it on this machine; the PR opens once both pass."}${event.deviations?.length ? `\n\nWhere it left the plan:\n${deviationsText(event.deviations)}` : ""}`;
       case "Published":
@@ -257,9 +257,11 @@ const review = (t: Target, lane: Extract<Lane, { _tag: "Review" }>, issue: { tit
     const pack = yield* tryOr(() =>
       packReview(t.root, {
         issue: { number: t.issue, title: issue.title, body: issue.body },
-        change: lane.pr === null ? `the branch ${branchOf(t)} (no PR yet)` : `PR #${lane.pr}`,
+        change: `${lane.pr === null ? `the branch ${branchOf(t)} (no PR yet)` : `PR #${lane.pr}`}${
+          lane.task === null ? "" : `, task ${lane.task + 1} of ${lane.brief.tasks.length} ("${lane.brief.tasks[lane.task]!.title}"), against that task's done-when lines only`
+        }`,
         head: lane.sha,
-        criteria: lane.brief.criteria,
+        criteria: lane.brief.criteria.filter((c) => judgedIds(lane.brief, lane.task).includes(c.id)),
         plan: lane.brief.plan,
         deviations: lane.brief.deviations,
         decisions: decisionsOf(events),
@@ -341,9 +343,14 @@ const MAX_MUTANTS = 25;
  * The last passing review, carried to `sha` when only main moved under it (tea: stages/pipeline/carry.ts, `replayed`):
  * its diff, replayed onto the main `sha` was tested on, gives exactly `sha`'s tree. Null when it must be reviewed.
  */
-const carryOf = (t: Target, events: ReadonlyArray<Event>, sha: string): Event | null => {
+const carryOf = (t: Target, events: ReadonlyArray<Event>, lane: Extract<Lane, { _tag: "Review" }>): Event | null => {
+  const sha = lane.sha;
   const last = events.findLast((e) => e._tag === "ReviewPassed");
   if (last?._tag !== "ReviewPassed" || last.base === undefined || last.sha === sha) return null;
+  // Only a review of the same lines, at their versions now: a task's review never stands for another's, or the last one.
+  const now = lane.brief.criteria.filter((c) => judgedIds(lane.brief, lane.task).includes(c.id)).map((c) => `${c.id} v${c.version}`);
+  const then = (last.judged ?? []).map((j) => `${j.id} v${j.version}`);
+  if (now.length !== then.length || now.some((x) => !then.includes(x))) return null;
   const base = testedOn(t.root, sha);
   if (!replays(t.root, { head: last.sha, base: last.base }, { head: sha, base })) return null;
   const { carried: _, ...rest } = last;
@@ -473,7 +480,7 @@ const runCode = (t: Target, kept: Kept): Effect.Effect<CodeRan, unknown, Store |
       const head = yield* tryOr(() => tipOf(t.root, homeOf(t, lane.pr))).pipe(Effect.orElseSucceed(() => null));
       if (head === null) return yield* move(t, kept, { _tag: "Stuck", reason: `the lane's commits are gone (${laneRef(t.issue)})` });
       if (head !== lane.sha) return yield* move(t, kept, { _tag: "HeadMoved", sha: head });
-      const carried = yield* tryOr(() => carryOf(t, kept.events, lane.sha)).pipe(Effect.orElseSucceed(() => null));
+      const carried = yield* tryOr(() => carryOf(t, kept.events, lane)).pipe(Effect.orElseSucceed(() => null));
       if (carried !== null) return yield* move(t, kept, carried);
       const issue = yield* forge.issue(t.repo, t.issue);
       const judged = yield* review(t, lane, issue, kept.events);

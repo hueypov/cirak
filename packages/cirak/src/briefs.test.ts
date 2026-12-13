@@ -5,7 +5,7 @@ import { criteriaOf } from "./criteria.ts";
 
 const repo = { owner: "o", name: "r" };
 const brief = { criteria: criteriaOf(["it works"]), plan: "do it", tasks: [], deviations: [], tests: { _tag: "None" } as const };
-const fix = { _tag: "Fix", brief, pr: 7, round: 1, opens: [], problem: { from: "review", findings: ["a.ts:1 — x — y"] } } as const;
+const fix = { _tag: "Fix", brief, pr: 7, round: 1, opens: [], task: null, problem: { from: "review", findings: ["a.ts:1 — x — y"] } } as const;
 const same: Config = {
   ...defaults,
   agents: { ...defaults.agents, build: { ...defaults.agents.build, model: "claude:claude-opus-5-5" }, fix: { ...defaults.agents.fix, model: "claude:claude-opus-5-5" } },
