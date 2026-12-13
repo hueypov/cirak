@@ -80,6 +80,13 @@ export const committed = (root: string, path: string): string | null => {
 export const changedFiles = (root: string, sha: string): ReadonlyArray<string> =>
   must(root, "diff", "--name-only", `refs/cirak/base...${sha}`).split("\n").filter(Boolean);
 
+/** What `sha` changes against the default branch as last fetched, as a diff with no context lines. */
+export const diffOf = (root: string, sha: string): string => {
+  const done = spawnSync("git", ["-C", root, "diff", "-U0", "--no-color", `refs/cirak/base...${sha}`], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+  if (done.status !== 0) throw new GitError(`git diff failed: ${lastLine(done.stderr)}`);
+  return done.stdout;
+};
+
 /** Whether `path` is on the default branch as last fetched (`fetchBase`). Does not fetch: cheap enough to ask per path. */
 export const onBase = (root: string, path: string): boolean => git(root, "cat-file", "-e", `refs/cirak/base:${path}`).status === 0;
 

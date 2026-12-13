@@ -55,6 +55,7 @@ const File = Schema.Struct({
   review: Schema.optionalKey(
     Schema.Struct({ focus_from: Schema.optionalKey(Schema.Int.pipe(Schema.check(Schema.isGreaterThan(0)))) }),
   ),
+  exam: Schema.optionalKey(Schema.Struct({ paths: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)) })),
 });
 type File = typeof File.Type;
 
@@ -90,6 +91,8 @@ export type Config = {
   readonly rounds: number;
   /** A change that adds more lines than this gets several reviewers, each with its own focus. */
   readonly focusFrom: number;
+  /** More files that judge the work, beyond çırak's own list (exam.ts): changing one waits on the owner. */
+  readonly exam: ReadonlyArray<string>;
   /** Where each value came from, for `cirak config`. */
   readonly files: ReadonlyArray<string>;
 };
@@ -112,6 +115,7 @@ export const defaults: Config = {
   ship: { ask: false, method: "squash" },
   rounds: 10,
   focusFrom: 400,
+  exam: [],
   files: [],
 };
 
@@ -147,6 +151,7 @@ export const layer = (config: Config, file: File, path: string): Config => ({
   ship: { ask: file.ship?.ask ?? config.ship.ask, method: file.ship?.method ?? config.ship.method },
   rounds: file.fix?.rounds ?? config.rounds,
   focusFrom: file.review?.focus_from ?? config.focusFrom,
+  exam: file.exam?.paths ?? config.exam,
   files: [...config.files, path],
 });
 

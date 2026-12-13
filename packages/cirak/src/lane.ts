@@ -16,7 +16,6 @@
  * Any step can end Parked (a person must look) or Closed (triage found nothing to do).
  */
 import { Schema } from "effect";
-import type { Owned } from "./codeowners.ts";
 import { type Criteria, Criterion, CriterionId, criteriaOf, type Judged } from "./criteria.ts";
 
 const Sha = Schema.String.pipe(Schema.check(Schema.isPattern(/^[0-9a-f]{40}$/)));
@@ -83,8 +82,11 @@ export const Event = Schema.Union([
   Schema.TaggedStruct("ReviewFailed", { sha: Sha, findings: Schema.NonEmptyArray(Text) }),
   Schema.TaggedStruct("Fixed", { summary: Schema.optionalKey(Text), deviations: Schema.optionalKey(Schema.Array(Text)) }),
   Schema.TaggedStruct("HeadMoved", { sha: Sha }),
-  /** The change touches files CODEOWNERS gives to others: the owner says yes before it merges. */
-  Schema.TaggedStruct("OwnersAsked", { files: Schema.NonEmptyArray(Text), owners: Schema.NonEmptyArray(Text) }),
+  /**
+   * The owner must say yes before this merges, for these reasons: it touches files CODEOWNERS gives to others, or files
+   * that judge the work (exam.ts).
+   */
+  Schema.TaggedStruct("MergeAsked", { reasons: Schema.NonEmptyArray(Text) }),
   Schema.TaggedStruct("ShipApproved", {}),
   Schema.TaggedStruct("Merged", { sha: Sha }),
   Schema.TaggedStruct("Stuck", { reason: Text }),
@@ -157,8 +159,8 @@ export type Lane =
   | { readonly _tag: "Publish"; readonly brief: Brief; readonly round: number; readonly opens: Opens; readonly sha: string; readonly judged: ReadonlyArray<Judged> }
   /** `judged`: what the passing review graded, at `sha`. `approved`: the owner said yes to merging this head. */
   | ({ readonly _tag: "Ship"; readonly approved: boolean } & Shipping)
-  /** `owned`: why it asks, when CODEOWNERS gives changed files to others; null when the repo asks before every merge. */
-  | ({ readonly _tag: "AwaitShipOk"; readonly owned: Owned | null } & Shipping)
+  /** `reasons`: why this merge needs the owner; empty when the repo asks before every merge. */
+  | ({ readonly _tag: "AwaitShipOk"; readonly reasons: ReadonlyArray<string> } & Shipping)
   | { readonly _tag: "Done"; readonly pr: number; readonly sha: string }
   | { readonly _tag: "Closed"; readonly reason: string }
   | { readonly _tag: "Parked"; readonly reason: string; readonly from: Resumable };
@@ -176,7 +178,7 @@ type Shipping = {
 /** To the merge: straight to Ship, or through the owner's yes when the repo asks before every merge. */
 const toShip = (s: Shipping, rules: Rules): Lane => {
   const shipping: Shipping = { brief: s.brief, pr: s.pr, round: s.round, opens: s.opens, sha: s.sha, judged: s.judged };
-  return rules.askBeforeShip ? { _tag: "AwaitShipOk", ...shipping, owned: null } : { _tag: "Ship", ...shipping, approved: false };
+  return rules.askBeforeShip ? { _tag: "AwaitShipOk", ...shipping, reasons: [] } : { _tag: "Ship", ...shipping, approved: false };
 };
 
 /** A lane a person can send back to work: any step that is not finished or already parked. */
@@ -288,7 +290,7 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
       return event._tag === "Published" ? toShip({ ...lane, pr: event.pr }, rules) : refuse();
     case "AwaitShipOk":
       if (event._tag === "ShipApproved") {
-        const { owned: _, ...shipping } = lane;
+        const { reasons: _, ...shipping } = lane;
         return { ...shipping, _tag: "Ship", approved: true };
       }
       if (event._tag === "HeadMoved") return checkAgain(lane);
@@ -297,9 +299,9 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
       if (event._tag === "Merged") return { _tag: "Done", pr: lane.pr, sha: event.sha };
       if (event._tag === "HeadMoved" || event._tag === "MainMoved") return checkAgain(lane);
       if (event._tag === "CiFailed") return event.sha === lane.sha ? fix(lane, { from: "ci", output: event.output }, rules) : checkAgain(lane);
-      if (event._tag === "OwnersAsked" && !lane.approved) {
+      if (event._tag === "MergeAsked" && !lane.approved) {
         const { approved: _, ...shipping } = lane;
-        return { ...shipping, _tag: "AwaitShipOk", owned: { files: event.files, owners: event.owners } };
+        return { ...shipping, _tag: "AwaitShipOk", reasons: event.reasons };
       }
       return refuse();
     case "Parked": {

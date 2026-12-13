@@ -172,14 +172,14 @@ describe("lane", () => {
     expect(apply(shipping, { _tag: "CiFailed", sha: B, output: "x" }, rules)).toMatchObject({ _tag: "Check" });
   });
 
-  it("waits for the owner when CODEOWNERS gives changed files to others, once per head", () => {
+  it("waits for the owner when the merge needs their yes, once per head", () => {
     const shipping = fold([...toReview, { _tag: "ReviewPassed", sha: A }], rules);
-    const asked = apply(shipping, { _tag: "OwnersAsked", files: ["infra/main.tf"], owners: ["@acme/ops"] }, rules);
-    expect(asked).toMatchObject({ _tag: "AwaitShipOk", owned: { owners: ["@acme/ops"] } });
+    const asked = apply(shipping, { _tag: "MergeAsked", reasons: ["it changes AGENTS.md"] }, rules);
+    expect(asked).toMatchObject({ _tag: "AwaitShipOk", reasons: ["it changes AGENTS.md"] });
     const approved = apply(asked, { _tag: "ShipApproved" }, rules);
     expect(approved).toMatchObject({ _tag: "Ship", approved: true });
-    expect(approved).not.toHaveProperty("owned");
-    expect(() => apply(approved, { _tag: "OwnersAsked", files: ["x"], owners: ["@y"] }, rules)).toThrow(Refused);
+    expect(approved).not.toHaveProperty("reasons");
+    expect(() => apply(approved, { _tag: "MergeAsked", reasons: ["x"] }, rules)).toThrow(Refused);
     const moved = apply(approved, { _tag: "MainMoved" }, rules);
     expect(moved).not.toHaveProperty("approved");
   });
