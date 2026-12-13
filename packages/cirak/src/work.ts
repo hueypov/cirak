@@ -7,13 +7,13 @@ import { type AgentLane, briefOf, followUpOf } from "./briefs.ts";
 import { checkPr } from "./check.ts";
 import { Lean, type LeanAsk, type LeanError, READ_TOOLS } from "./lean.ts";
 import { childSpends } from "./logs.ts";
-import { aheadOfBase, catchUp, contains, hasFetchedMain, headOf, onBase, prHasMain, pushHead, sweep, uncommitted, workspace } from "./local.ts";
+import { aheadOfBase, catchUp, contains, fetchLane, hasFetchedMain, headOf, onBase, prHasMain, pushHead, sweep, uncommitted, workspace } from "./local.ts";
 import { deviationsText, prBodyOf, type Report } from "./report.ts";
 import { eventOfPlan, eventOfTriage, MAX_OTHERS, packIntake, planForm, planPrompt, triageForm, triagePrompt } from "./intake.ts";
 import { eventOfReview, gateReview, packReview, reviewForm, reviewPrompt } from "./review.ts";
 import { type AgentStep, type Config, rulesOf, type Target as T3Target, targetOf } from "./config.ts";
 import { Forge, type Repo } from "./forge.ts";
-import { agentEvents, type Event, type Lane, moverOf, personEvents, type Step } from "./lane.ts";
+import { agentEvents, buildsOf, type Event, type Lane, moverOf, personEvents, type Step } from "./lane.ts";
 import { type Kept, Store, StoreError } from "./store.ts";
 
 export type Target = {
@@ -52,6 +52,8 @@ const commentOf = (event: Event, lane: Lane): string => {
         return "Plan approved. Building.";
       case "PlanChangesAsked":
         return `Plan changes asked: ${event.note}`;
+      case "TaskBuilt":
+        return `Task ${"task" in lane ? lane.task : "?"} built and pushed. The next task starts from it.${event.deviations?.length ? `\n\nWhere it left the plan:\n${deviationsText(event.deviations)}` : ""}`;
       case "Built":
         return `Built: #${event.pr}.${event.deviations?.length ? `\n\nWhere it left the plan:\n${deviationsText(event.deviations)}` : ""}`;
       case "CaughtUp":
@@ -423,27 +425,43 @@ export const record = (t: Target, step: string, event: Event) =>
 
 const gitOr = <A>(f: () => A) => Effect.try({ try: f, catch: (e) => new StoreError({ why: e instanceof Error ? e.message : String(e) }) });
 
+/** The lane's branch on origin: every build of the lane pushes here, and the PR is opened from it. */
+export const branchOf = (t: Target): string => `${t.config.prefix}cirak-${t.issue}`;
+
 /**
- * The builder is done: code pushes its copy's commits to the lane's branch, opens the PR with the builder's report (the
- * summary and where it left the plan) and a real `Closes #N` line, and keeps Built. `at` is the builder's copy.
+ * A builder is done: code pushes its copy's commits to the lane's branch. After a split plan's last task, or a plan
+ * built as one, it opens the PR with the report (the summary, and every task's deviations) and a real `Closes #N`
+ * line, and keeps Built; after an earlier task it keeps TaskBuilt, and the next task's builder starts from the
+ * branch. `at` is the builder's copy.
  */
 export const built = (t: Target, at: string, report: Report) =>
   Effect.gen(function* () {
     const store = yield* Store;
     const forge = yield* Forge;
     const kept = yield* store.read(t.repo, t.issue, rulesOf(t.config));
-    if (kept.lane._tag !== "Build") return yield* refuse(`the lane is at ${kept.lane._tag}, not Build`);
+    const lane = kept.lane;
+    if (lane._tag !== "Build") return yield* refuse(`the lane is at ${lane._tag}, not Build`);
     const dirty = yield* gitOr(() => uncommitted(at));
     if (dirty.length > 0) return yield* refuse(`commit your changes first:\n${dirty.join("\n")}`);
-    if ((yield* gitOr(() => aheadOfBase(at))) === 0) return yield* refuse("nothing is committed on top of the default branch");
-    const branch = `${t.config.prefix}cirak-${t.issue}`;
+    const branch = branchOf(t);
+    if (lane.task === 0) {
+      if ((yield* gitOr(() => aheadOfBase(at))) === 0) return yield* refuse("nothing is committed on top of the default branch");
+    } else {
+      const tip = yield* gitOr(() => fetchLane(t.root, t.issue, branch));
+      if (!(yield* gitOr(() => contains(at, tip))))
+        return yield* refuse(`your copy does not have the last task's commits (${tip.slice(0, 7)}): start from \`cirak workspace\``);
+      if ((yield* gitOr(() => headOf(at))) === tip) return yield* refuse("nothing is committed on top of the last task");
+    }
     yield* gitOr(() => pushHead(at, branch));
+    const deviations = report.deviations.length ? { deviations: report.deviations } : {};
+    if (lane.task < buildsOf(lane.brief) - 1) return (yield* move(t, kept, { _tag: "TaskBuilt", ...deviations })).lane;
     const issue = yield* forge.issue(t.repo, t.issue);
     const into = yield* forge.defaultBranch(t.repo);
+    const all = { summary: report.summary, deviations: [...lane.brief.deviations, ...report.deviations] };
     const pr = yield* forge
-      .openPr(t.repo, { title: issue.title, head: branch, base: into, body: prBodyOf(report, t.issue) })
+      .openPr(t.repo, { title: issue.title, head: branch, base: into, body: prBodyOf(all, t.issue) })
       .pipe(Effect.mapError((e) => new StoreError({ why: `pushed ${branch}, but could not open the PR: ${e.why}` })));
-    return (yield* move(t, kept, { _tag: "Built", pr, ...(report.deviations.length ? { deviations: report.deviations } : {}) })).lane;
+    return (yield* move(t, kept, { _tag: "Built", pr, ...deviations })).lane;
   });
 
 /** The fixer is done: code pushes its copy to the PR's branch and keeps Fixed. Refused if the copy is behind the PR. */

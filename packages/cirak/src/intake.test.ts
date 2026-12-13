@@ -59,6 +59,7 @@ describe("eventOfPlan", () => {
     covers: [{ line: 1, by: "the regex in Models.swift" }, { line: 2, by: "ModelsTests" }],
     tests: ["E160B parses as a code"],
     noTestsWhy: null,
+    tasks: [{ title: "All of it", lines: [1, 2], files: ["App/Models.swift", "Tests/ModelsTests.swift"] }],
   };
   const problems = (form: object) => {
     const answer = eventOfPlan(form, doneWhen, exists);
@@ -89,6 +90,36 @@ describe("eventOfPlan", () => {
   it("needs a test, or a reason for none", () => {
     expect(problems({ ...good, tests: [] })).toContain("tests is empty");
     expect(eventOfPlan({ ...good, tests: [], noTestsWhy: "docs only" }, doneWhen, exists)).toHaveProperty("event");
+  });
+
+  it("keeps one task as a plain plan, and shows a split's tasks", () => {
+    const one = eventOfPlan(good, doneWhen, exists);
+    expect(one).toHaveProperty("event._tag", "Planned");
+    expect("event" in one && "tasks" in one.event).toBe(false);
+    const two = eventOfPlan(
+      {
+        ...good,
+        tasks: [
+          { title: "Model", lines: [1], files: ["App/Models.swift"] },
+          { title: "Tests", lines: [2], files: ["./Tests/ModelsTests.swift"] },
+        ],
+      },
+      doneWhen,
+      exists,
+    );
+    expect(two).toMatchObject({ event: { tasks: [{ title: "Model" }, { title: "Tests", files: ["Tests/ModelsTests.swift"] }] } });
+    const plan = "event" in two && two.event._tag === "Planned" ? two.event.plan : "";
+    expect(plan).toContain("1. Model (done-when 1)");
+  });
+
+  it("refuses tasks that miss a line or a file, name strangers, or are too many", () => {
+    const text = problems({ ...good, tasks: [{ title: "Model", lines: [1, 9], files: ["App/Models.swift", "x.ts"] }] });
+    expect(text).toContain("No task does done-when line 2");
+    expect(text).toContain("No task changes Tests/ModelsTests.swift");
+    expect(text).toContain("x.ts, which is not in files");
+    expect(text).toContain("done-when line 9");
+    expect(problems({ ...good, tasks: [] })).toContain("tasks is empty");
+    expect(problems({ ...good, tasks: Array.from({ length: 5 }, () => good.tasks[0]) })).toContain("at most 4 tasks");
   });
 
   it("lists every problem at once, and refuses an empty, sprawling or ill-shaped form", () => {

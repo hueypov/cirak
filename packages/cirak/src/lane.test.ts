@@ -13,6 +13,28 @@ const toBuild: ReadonlyArray<Event> = [
 const toReview: ReadonlyArray<Event> = [...toBuild, { _tag: "Built", pr: 7 }, { _tag: "ChecksPassed", sha: A }];
 
 describe("lane", () => {
+  it("builds a split plan one task at a time, then opens the PR once", () => {
+    const tasks = [
+      { title: "a", lines: [1], files: ["a.ts"] },
+      { title: "b", lines: [1], files: ["b.ts"] },
+    ];
+    const split: ReadonlyArray<Event> = [
+      { _tag: "Triaged", doneWhen: ["x"] },
+      { _tag: "Planned", plan: "p", tasks },
+      { _tag: "PlanApproved" },
+    ];
+    const first = fold(split, rules);
+    expect(first).toMatchObject({ _tag: "Build", task: 0, brief: { tasks } });
+    expect(() => apply(first, { _tag: "Built", pr: 7 }, rules)).toThrow(Refused);
+    const second = apply(first, { _tag: "TaskBuilt", deviations: ["one"] }, rules);
+    expect(second).toMatchObject({ _tag: "Build", task: 1 });
+    expect(() => apply(second, { _tag: "TaskBuilt" }, rules)).toThrow(Refused);
+    expect(apply(second, { _tag: "Built", pr: 7, deviations: ["two"] }, rules)).toMatchObject({
+      _tag: "Check",
+      brief: { deviations: ["one", "two"] },
+    });
+  });
+
   it("stays at Check after a clean catch-up, and sends conflicts with main to a fix round", () => {
     const checking = fold([...toBuild, { _tag: "Built", pr: 7 }], rules);
     expect(apply(checking, { _tag: "CaughtUp", sha: A }, rules)).toEqual(checking);

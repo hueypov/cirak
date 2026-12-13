@@ -5,7 +5,7 @@
 import { spawnSync } from "node:child_process";
 import { Schema } from "effect";
 import type { IssueLine } from "./forge.ts";
-import type { Event } from "./lane.ts";
+import { type Event, MAX_TASKS, type Task } from "./lane.ts";
 import { fetchBase } from "./local.ts";
 import { fenced, RULE_FILES } from "./review.ts";
 
@@ -76,10 +76,11 @@ export const planPrompt = (pack: IntakePack, doneWhen: ReadonlyArray<string>, no
     `You plan one pull request. ${READ_ONLY} Read the code the change touches, and the decisions and glossary the rules point at, before you plan.`,
     `Write a plan of at most 40 lines of Markdown: the files to change and how, the tests to add or change, and the risks. Keep to what "done when" needs; nothing more. ${CODE_DOES}`,
     `With the plan, fill in: files (every file you will change or add, with new: true for a file that does not exist yet), covers (for each done-when line by its number, what in the plan does it), and tests (what each new or changed test proves). If the change needs no test, leave tests empty and say why in noTestsWhy. Code checks these against the repo.`,
+    `Then tasks. Most plans are one task: its title, every done-when line, every file. Split into 2–${MAX_TASKS} tasks only when the plan has parts a builder can build and test one at a time, each a real step on its own (for example, a model change, then the screen that uses it). Each task gets a fresh builder that starts from the last task's commits, so order them so each builds on the one before. Every done-when line and every file belongs to some task.`,
     `## Done when\n\n${doneWhen.map((d, i) => `${i + 1}. ${d}`).join("\n")}`,
     note ? `## The owner asked for changes to the last plan\n\n${fenced(note)}` : "",
     context(pack),
-    `Answer with the form: the plan as Markdown, then files, covers, tests and noTestsWhy.`,
+    `Answer with the form: the plan as Markdown, then files, covers, tests, noTestsWhy and tasks.`,
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -120,8 +121,21 @@ export const planForm = {
     },
     tests: { type: "array", items: { type: "string" } },
     noTestsWhy: { type: ["string", "null"] },
+    tasks: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          title: { type: "string" },
+          lines: { type: "array", items: { type: "integer" } },
+          files: { type: "array", items: { type: "string" } },
+        },
+        required: ["title", "lines", "files"],
+        additionalProperties: false,
+      },
+    },
   },
-  required: ["plan", "files", "covers", "tests", "noTestsWhy"],
+  required: ["plan", "files", "covers", "tests", "noTestsWhy", "tasks"],
   additionalProperties: false,
 } as const;
 
@@ -137,6 +151,7 @@ const Plan = Schema.Struct({
   covers: Schema.Array(Schema.Struct({ line: Schema.Int, by: Schema.String })),
   tests: Schema.Array(Schema.String),
   noTestsWhy: Schema.NullOr(Schema.String),
+  tasks: Schema.Array(Schema.Struct({ title: Schema.String, lines: Schema.Array(Schema.Int), files: Schema.Array(Schema.String) })),
 });
 export type PlanForm = typeof Plan.Type;
 const decodeTriage = Schema.decodeUnknownSync(Triage);
@@ -171,6 +186,8 @@ export const eventOfTriage = (form: unknown, others: ReadonlyArray<IssueLine>): 
   return reason ? { event: { _tag: "NotActionable", reason } } : { refused: "say in one line why it is not actionable" };
 };
 
+const pathOf = (path: string) => path.trim().replace(/^\.\//, "");
+
 /** Longest plan code takes; the prompt asks for 40 lines and this leaves room. */
 export const MAX_PLAN_LINES = 60;
 
@@ -196,7 +213,7 @@ export const checkPlan = (form: PlanForm, doneWhen: ReadonlyArray<string>, exist
     if (!covered.has(i + 1)) problems.push(`Nothing in covers does done-when line ${i + 1} ("${d}").`);
   });
 
-  const paths = form.files.map((f) => ({ path: f.path.trim().replace(/^\.\//, ""), new: f.new }));
+  const paths = form.files.map((f) => ({ path: pathOf(f.path), new: f.new }));
   if (paths.length === 0) problems.push("files is empty: name every file you will change or add.");
   for (const f of paths) {
     if (!f.path) problems.push("files has an empty path.");
@@ -206,6 +223,24 @@ export const checkPlan = (form: PlanForm, doneWhen: ReadonlyArray<string>, exist
 
   if (form.tests.every((t) => !t.trim()) && !form.noTestsWhy?.trim())
     problems.push("tests is empty: name what each test proves, or say in noTestsWhy why the change needs none.");
+
+  if (form.tasks.length === 0) problems.push("tasks is empty: give one task for the whole plan, or split it.");
+  if (form.tasks.length > MAX_TASKS) problems.push(`Split into at most ${MAX_TASKS} tasks, not ${form.tasks.length}.`);
+  const planned = new Set(paths.map((f) => f.path));
+  form.tasks.forEach((task, i) => {
+    const name = `Task ${i + 1}`;
+    if (!task.title.trim()) problems.push(`${name} has no title.`);
+    if (task.lines.length === 0 && task.files.length === 0) problems.push(`${name} has no done-when lines and no files.`);
+    for (const line of task.lines)
+      if (line < 1 || line > doneWhen.length) problems.push(`${name} names done-when line ${line}, but there are only ${doneWhen.length}.`);
+    for (const file of task.files) if (!planned.has(pathOf(file))) problems.push(`${name} names ${file}, which is not in files.`);
+  });
+  if (form.tasks.length > 0) {
+    doneWhen.forEach((_, i) => {
+      if (!form.tasks.some((task) => task.lines.includes(i + 1))) problems.push(`No task does done-when line ${i + 1}.`);
+    });
+    for (const path of planned) if (!form.tasks.some((task) => task.files.some((f) => pathOf(f) === path))) problems.push(`No task changes ${path}.`);
+  }
   return problems;
 };
 
@@ -215,8 +250,13 @@ export const planTextOf = (form: PlanForm, doneWhen: ReadonlyArray<string>): str
     const by = form.covers.filter((c) => c.line === i + 1).map((c) => c.by.trim());
     return `${i + 1}. ${d} — ${by.join("; ")}`;
   });
-  return `${form.plan.trim()}\n\n**Covers**\n\n${covers.join("\n")}`;
+  const tasks = form.tasks.length > 1 ? `\n\n**Tasks**, each built by a fresh builder, in order\n\n${tasksOf(form).map((t, i) => `${i + 1}. ${t.title} (done-when ${t.lines.join(", ") || "none"})`).join("\n")}` : "";
+  return `${form.plan.trim()}\n\n**Covers**\n\n${covers.join("\n")}${tasks}`;
 };
+
+/** The form's tasks as the lane keeps them: trimmed, paths cleaned. Pure. */
+const tasksOf = (form: PlanForm): ReadonlyArray<Task> =>
+  form.tasks.map((t) => ({ title: t.title.trim(), lines: t.lines, files: t.files.map(pathOf) }));
 
 /** The lane's event for a plan form, or every reason it is refused. Pure. */
 export const eventOfPlan = (form: unknown, doneWhen: ReadonlyArray<string>, exists: (path: string) => boolean): Answer => {
@@ -229,5 +269,5 @@ export const eventOfPlan = (form: unknown, doneWhen: ReadonlyArray<string>, exis
   const problems = checkPlan(read, doneWhen, exists);
   return problems.length
     ? { refused: `fix each of these:\n${problems.map((p) => `- ${p}`).join("\n")}\n` }
-    : { event: { _tag: "Planned", plan: planTextOf(read, doneWhen) } };
+    : { event: { _tag: "Planned", plan: planTextOf(read, doneWhen), ...(read.tasks.length > 1 ? { tasks: tasksOf(read) } : {}) } };
 };

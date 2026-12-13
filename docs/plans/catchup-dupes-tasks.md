@@ -73,14 +73,16 @@ big issues, so the planner is told to split rarely.
 
 ## Steps
 
-1. Catch up: `CaughtUp` and `MainConflicts` events, the `main` problem, the fix brief, `cirak fixed` check, Ship's
+1. ✅ Catch up: `CaughtUp` and `MainConflicts` events, the `main` problem, the fix brief, `cirak fixed` check, Ship's
    conflict path. Tests with a real git world (as in `local.test.ts`).
-2. Duplicates: `Forge.issues`, the triage pack and form. Tests.
-3. Tasks: the plan form and checks, `Build {task}`, `TaskBuilt`, workspace at the lane's branch, `built` per task.
+2. ✅ Duplicates: `Forge.issues`, the triage pack and form. Tests.
+3. ✅ Tasks: the plan form and checks, `Build {task}`, `TaskBuilt`, workspace at the lane's branch, `built` per task.
    Tests.
 4. Docs and skill. Then one real lane with two issues at once, to see a catch-up.
 
+Built as planned. Also: after code pushes a catch-up, it waits up to 30 seconds for GitHub to show the new head, so the
+checks read the right commit.
+
 ## Unresolved questions
 
-- Conflict counts as fix round? (plan says yes)
-- Max 4 tasks ok?
+None. (Owner: a conflict counts as a fix round; at most 4 tasks.)

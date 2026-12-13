@@ -162,6 +162,14 @@ describe("catchUp", () => {
     expect(sh(origin, "rev-list", "--parents", "-n", "1", pushed).split(" ")).toHaveLength(3);
   });
 
+  it("starts a later task's copy from the lane's branch, and sweep drops its ref", () => {
+    const { project } = forked();
+    const at = workspace(project, repo, 1, "Build", { _tag: "Lane", branch: "feat" });
+    expect(readFileSync(join(at, "a"), "utf8")).toBe("feat");
+    sweep(project, repo, 1, null);
+    expect(sh(project, "for-each-ref", "refs/cirak/lane")).toBe("");
+  });
+
   it("names the conflicting files and pushes nothing", () => {
     const { origin, project, onMain } = forked();
     const before = sh(origin, "rev-parse", "refs/heads/feat");
