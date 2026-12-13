@@ -99,4 +99,4 @@ Expected: about $1.50 per lane like IngredientScanner#3, down from $3.10. Confid
 
 ## Unresolved questions
 
-- Budgets: defaults ok (triage $0.10, plan $1, review $1)?
+None.
