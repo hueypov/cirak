@@ -52,6 +52,10 @@ export class Store extends Context.Service<
     readonly rate: (repo: Repo, rating: Rating) => Effect.Effect<void, StoreError>;
     /** Every rating in the repo, oldest first. */
     readonly ratings: (repo: Repo) => Effect.Effect<ReadonlyArray<Rating>, StoreError>;
+    /** Every lane on the ledger, by repo ("owner/name") and issue. */
+    readonly lanes: () => Effect.Effect<ReadonlyArray<{ readonly repo: string; readonly issue: number }>, StoreError>;
+    /** A lane's events, oldest first, not folded: what `cirak report` reads across repos with other settings. */
+    readonly history: (repo: Repo, issue: number) => Effect.Effect<ReadonlyArray<Event>, StoreError>;
     /** The operator that holds the issue's lane, or null. */
     readonly holder: (repo: Repo, issue: number) => Effect.Effect<string | null, StoreError>;
     /** Gives the lane to `holder`, or frees it with null. */
@@ -161,11 +165,34 @@ const make = Effect.gen(function* () {
   const rate: Store["Service"]["rate"] = (repo, rating) => add(ratingsOf(repo), "Rating", rating, "rating");
   const ratings: Store["Service"]["ratings"] = (repo) => all(ratingsOf(repo), decodeRating, "ratings");
 
+  const lanes: Store["Service"]["lanes"] = () =>
+    ledger.streams("lane/").pipe(
+      Stream.runCollect,
+      Effect.map((names) =>
+        [...names].flatMap((name) => {
+          const [, owner, repo, issue] = name.split("/");
+          return owner && repo && /^\d+$/.test(issue ?? "") ? [{ repo: `${owner}/${repo}`, issue: Number(issue) }] : [];
+        }),
+      ),
+      Effect.mapError((e) => new StoreError({ why: `could not list the lanes: ${e._tag}` })),
+    );
+  const history: Store["Service"]["history"] = (repo, issue) =>
+    ledger.read(streamOf(repo, issue), Revision.make(0)).pipe(
+      Stream.runCollect,
+      Effect.mapError((e) => new StoreError({ why: `could not read the lane: ${e._tag}` })),
+      Effect.flatMap((entries) =>
+        Effect.try({
+          try: () => [...entries].map((entry) => decodeEvent({ _tag: entry.type, ...(entry.body as object) })),
+          catch: (e) => new StoreError({ why: `a lane event does not decode: ${e instanceof Error ? e.message : e}` }),
+        }),
+      ),
+    );
+
   const holder: Store["Service"]["holder"] = (repo, issue) =>
     all(lockOf(repo, issue), decodeHold, "lock").pipe(Effect.map((holds) => holds.at(-1)?.holder ?? null));
   const hold: Store["Service"]["hold"] = (repo, issue, who) => add(lockOf(repo, issue), "Hold", { holder: who }, "lock");
 
-  return Store.of({ read, append, spend, spent, rate, ratings, holder, hold });
+  return Store.of({ read, append, spend, spent, rate, ratings, lanes, history, holder, hold });
 });
 
 /** The store over whatever Ledger is given: the memory ledger in tests. */

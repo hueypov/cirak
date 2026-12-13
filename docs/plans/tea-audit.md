@@ -1,0 +1,26 @@
+# Tea audit: çırak's 19 features against tea-fabrika's code
+
+Checked against tea-fabrika at `17ece7ecf`, mostly `frozen/packages/pipeline/src` (tea's running pipeline).
+Before this, the 19 were built from the plan, not from tea's code; this is the first side-by-side.
+
+| # | Feature | Tea | çırak | Gap |
+|---|---|---|---|---|
+| 1 | Named "no" | 7 rules, each with an example; `needsCode` rules need proof in the ticket; **4 "still yes" rules** (looks done ≠ done, not now ≠ no, …) | 6 rules, no examples, no still-yes | Add still-yes rules and examples. Small. |
+| 2 | Triage asks | Ruling = question **plus ≥ 2 options**; "a question the plan can carry with a lean is a plan, not a ruling" | Question only | Add options and the lean rule. Small. |
+| 18 | Criteria ids | Same ids and versions, plus every verdict kept, and **a review finding no criterion covers becomes a criterion** (`by: review`), failed at that head, blocking until a later review passes it | Findings are a list; the next review does not know them | **Findings become criteria.** Medium. |
+| 5 | Review sheet | Same rows and grades. Findings carry `from` (criterion, check, deviation, rule, decision), `fault`, `proof`, `wants`, `seen`; a `skipped` list; a finding against an owner decision fails nothing | `{rule, path, line, what, why}` | Add `proof` / `wants`, deviation source. Medium-small. |
+| 6 | Rubric | Same five checks, word for word. Also `doc.md` and `skill.md` rubrics by file kind | Code rubric only | Doc rubric for doc-only changes. Small. |
+| 10 | Merge proof | Rows per criterion at head, checks green, **head must contain main's tip** (second brand), rows **carry** to a new head when only main was merged and the change's diff is the same | Rows and head; CI. **Can merge a head never tested with main's newest commits.** Re-reviews after every catch-up | **Require main in head before merge.** Carry saves ~$0.30 a catch-up. |
+| 9 | Stall rule | Ask after 2 rounds in a row no shorter, or 3 with no new lowest; no round cap; "keep going N" | Same in effect; cap 10 (owner's call) | None needed. |
+| 7 | Rate findings | **A rule advises until it has enough ratings and zero noise** (Google's no-false-positives); one noise → advise; unrated finding on a shipped change counts as noise | Blocks until noise > fix and noise ≥ 2 (owner approved) | Opposite default. Owner's call. |
+| 8 | Focused reviewers | A `focus` option on the reviewer (experiment 113); **no pipeline runs several**, no size trigger | 3 reviewers from 400 added lines | Ours goes beyond tea. Keep or drop. |
+| 9→15 | Mutation | Pipeline stage after build, before review: Stryker's instrumenter lists mutants, **exactly 150 sampled** by seed, error/console-text ignorer plugin, **each survivor typechecked alone and dropped if it does not compile**; **every survivor blocks** and goes to the test writer, who answers test (checked to kill it), cannot (owner asked) or noise (owner rates). Tea's own CI job only advises | Now advice only; lines capped, not mutants; no typecheck filter | I said tea only advises: that was its CI job, not its pipeline. Choose. |
+| 3 | Tests first | Per Property: **each new test must fail on base, each named existing one pass**, read from vitest's JSON report; writer returns whole new files only where `includes` allows; code commits | Whole test check must fail; writer commits; test paths by name | Per-test check. Medium. |
+| 19 | Rule changes | **Exam step first**: rule changes the plan lists land in their own PR, by an agent that builds nothing, and the owner says yes before any test or code. CODEOWNERS rows are the exam list. Mutation scope asks on exam files and Stryker disables | Asks at Ship, after build and review are paid for | Earlier is cheaper. Medium. |
+| 11 | CODEOWNERS | Same matching; reads **GitHub's approval state** (given, missing → ask, unknown → stuck) | Asks the owner in chat; excludes their own login | Read real approval. Small. |
+| 12 | CI wait | green on, pending waits, red → builder, unreadable → stuck | Same | None. |
+| 13 | Review before PR | Same: push step pushes the reviewed head, opens or finds the PR, posts verdicts. Also **a review per task**, then one over all criteria | One review at the end | Per-task review. Medium. |
+| 16 | Lane lock | **Lease with expiry**, renewed; a dead host's lane is taken over on its own | Holder with no expiry; manual `--take-over` | Lease would need > build time. Low. |
+| 17 | Safe retries | Every outside write has an idempotency key: intent row, send, done row; a retry reads the world first | Find the open PR first | Enough for now. Low. |
+| 4 | Builder guard | PreToolUse hook (tea starts `claude` itself): shell held to its copy, no push, **no `gh pr review --approve` / merge**; flock so one builder per copy; kills the whole process tree | Push URL that fails | **A child can still run `gh pr merge`.** T3 children take no hook we set. |
+| 14 | Report | Status line per job, list price per run; no cross-lane summary found | `cirak report` | Ours goes beyond tea. |

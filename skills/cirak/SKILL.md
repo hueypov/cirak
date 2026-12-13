@@ -79,6 +79,9 @@ that is still running.
   `cirak rate --issue <N> --finding <K> --as noise` (or `--as fix`). Say in one line what it answered: the rule, its
   count, and whether it still blocks. A rule with more noise than fix, and at least 2 noise, only advises from then on.
 - "which rules block?": `cirak rules`, as a short table.
+- "how is çırak doing?" / "report": `cirak report`. Sum it up in a few lines: lanes merged, closed and parked, total
+  and per-merge spend, the costliest step, fix rounds and stalls, the rules that found most, mutants no test caught
+  (advice), and any runs off their model.
 
 ## Rules
 
