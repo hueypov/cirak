@@ -10,6 +10,7 @@ describe("overviewOf", () => {
     const merged: ReadonlyArray<Event> = [
       { _tag: "ReviewFailed", sha: A, findings: ["[bug] a.ts:1 off by one", "c1 not met"] },
       { _tag: "ChecksFailed", sha: A, output: "red" },
+      { _tag: "ChecksPassed", sha: A, mutants: ["a.ts:2 x", "a.ts:3 y"] },
       { _tag: "Merged", sha: A },
     ];
     const parked: ReadonlyArray<Event> = [{ _tag: "Stuck", reason: "fixing has stalled: …" }];
@@ -22,7 +23,7 @@ describe("overviewOf", () => {
       new Map([["o/r", [{ issue: 1, at: 1, finding: 1, rule: "bug", as: "fix" as const }]]]),
       { Triage: "claude:claude-haiku-5-5", Plan: "claude:claude-opus-5-5", Build: "claude:claude-opus-5-5" },
     );
-    expect(overview.totals).toMatchObject({ lanes: 3, merged: 1, parked: 1, closed: 1, usd: 1, usdPerMerged: 1, fixRounds: 2, stalls: 1 });
+    expect(overview.totals).toMatchObject({ lanes: 3, merged: 1, parked: 1, closed: 1, usd: 1, usdPerMerged: 1, fixRounds: 2, stalls: 1, mutants: 2 });
     expect(overview.rules).toEqual([{ repo: "o/r", rule: "bug", found: 1, fix: 1, noise: 0, mode: "block" }]);
     expect(overview.offModel).toEqual([{ step: "Triage", model: "claude:claude-sonnet-5-5", runs: 1 }]);
   });

@@ -80,8 +80,8 @@ that is still running.
   count, and whether it still blocks. A rule with more noise than fix, and at least 2 noise, only advises from then on.
 - "which rules block?": `cirak rules`, as a short table.
 - "how is çırak doing?" / "report": `cirak report`. Sum it up in a few lines: lanes merged, closed and parked, total
-  and per-merge spend, the costliest step, fix rounds and stalls, the rules that found most, and any runs off their
-  model.
+  and per-merge spend, the costliest step, fix rounds and stalls, the rules that found most, mutants no test caught
+  (advice), and any runs off their model.
 
 ## Rules
 

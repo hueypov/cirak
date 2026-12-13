@@ -17,7 +17,7 @@ export type LaneFacts = {
 /** Where a lane ended up, read from its last deciding event. */
 export type Outcome = "merged" | "closed" | "parked" | "open";
 
-const ROUND_STARTS: ReadonlySet<Event["_tag"]> = new Set(["ChecksFailed", "ReviewFailed", "MainConflicts", "CiFailed", "MutantsSurvived"]);
+const ROUND_STARTS: ReadonlySet<Event["_tag"]> = new Set(["ChecksFailed", "ReviewFailed", "MainConflicts", "CiFailed"]);
 
 const outcomeOf = (events: ReadonlyArray<Event>): Outcome => {
   const last = events.findLast((e) => e._tag === "Merged" || e._tag === "NotActionable" || e._tag === "Stuck" || e._tag === "Resumed");
@@ -50,6 +50,8 @@ export type Overview = {
     readonly byStep: Record<string, number>;
     readonly fixRounds: number;
     readonly stalls: number;
+    /** Mutants no test caught, at each lane's last passing checks: advice only. */
+    readonly mutants: number;
   };
   readonly lanes: ReadonlyArray<{
     readonly lane: string;
@@ -58,6 +60,7 @@ export type Overview = {
     readonly byStep: Record<string, number>;
     readonly fixRounds: number;
     readonly stalls: number;
+    readonly mutants: number;
     readonly parks: ReadonlyArray<string>;
   }>;
   /** Every rule review findings were filed under, how often, and the owner's ratings of it in that repo. */
@@ -85,6 +88,10 @@ export const overviewOf = (
       byStep: byStep(l.spends),
       fixRounds: l.events.filter((e) => ROUND_STARTS.has(e._tag)).length,
       stalls: parks.filter((p) => p.startsWith("fixing has stalled")).length,
+      mutants: (() => {
+        const passed = l.events.findLast((e) => e._tag === "ChecksPassed");
+        return passed?._tag === "ChecksPassed" ? (passed.mutants?.length ?? 0) : 0;
+      })(),
       parks,
     };
   });
@@ -124,6 +131,7 @@ export const overviewOf = (
       byStep: byStep(lanes.flatMap((l) => l.spends)),
       fixRounds: rows.reduce((sum, r) => sum + r.fixRounds, 0),
       stalls: rows.reduce((sum, r) => sum + r.stalls, 0),
+      mutants: rows.reduce((sum, r) => sum + r.mutants, 0),
     },
     lanes: rows,
     rules: rules.sort((a, b) => b.found - a.found),
