@@ -4,6 +4,7 @@
  */
 import { spawnSync } from "node:child_process";
 import { Schema } from "effect";
+import type { IssueLine } from "./forge.ts";
 import type { Event } from "./lane.ts";
 import { fetchBase } from "./local.ts";
 import { fenced, RULE_FILES } from "./review.ts";
@@ -14,7 +15,12 @@ export type IntakePack = {
   /** Every tracked path at the default branch's tip, up to `MAX_PATHS`. */
   readonly paths: ReadonlyArray<string>;
   readonly morePaths: number;
+  /** The repo's other issues, newest first, open and closed: for triage to spot a duplicate. */
+  readonly others: ReadonlyArray<IssueLine>;
 };
+
+/** How many other issues triage is shown. */
+export const MAX_OTHERS = 200;
 
 export const MAX_PATHS = 1500;
 
@@ -22,7 +28,7 @@ const git = (root: string, ...args: ReadonlyArray<string>) =>
   spawnSync("git", ["-C", root, ...args], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
 
 /** Reads the pack from the project's git at the default branch's tip. Throws if git cannot. */
-export const packIntake = (root: string, issue: IntakePack["issue"]): IntakePack => {
+export const packIntake = (root: string, issue: IntakePack["issue"], others: ReadonlyArray<IssueLine>): IntakePack => {
   const base = fetchBase(root);
   const listed = git(root, "ls-tree", "-r", "--name-only", base);
   if (listed.status !== 0) throw new Error(`git ls-tree failed: ${listed.stderr.trim()}`);
@@ -31,7 +37,13 @@ export const packIntake = (root: string, issue: IntakePack["issue"]): IntakePack
     const shown = git(root, "show", `${base}:${file}`);
     return shown.status === 0 && shown.stdout.trim() ? [{ file, text: shown.stdout }] : [];
   });
-  return { issue, rules, paths: all.slice(0, MAX_PATHS), morePaths: Math.max(0, all.length - MAX_PATHS) };
+  return {
+    issue,
+    rules,
+    paths: all.slice(0, MAX_PATHS),
+    morePaths: Math.max(0, all.length - MAX_PATHS),
+    others: others.filter((o) => o.number !== issue.number).slice(0, MAX_OTHERS),
+  };
 };
 
 const context = (pack: IntakePack) =>
@@ -52,9 +64,10 @@ const CODE_DOES = `Code does the rest of the work around the change: it makes th
 export const triagePrompt = (pack: IntakePack): string =>
   [
     `You triage one issue. ${READ_ONLY} Read just enough code to judge it.`,
-    `Decide if it is real, clear, and one pull request's worth of work. If yes, write 1–6 "done when" lines a reviewer can check against a diff. ${CODE_DOES} If it is a duplicate, already done, or not something to build, say why in one line.`,
+    `Decide if it is real, clear, and one pull request's worth of work. If one of the other issues below is the same change or the same problem, open or closed, it is a duplicate: not actionable, with duplicateOf set to its number. If yes, write 1–6 "done when" lines a reviewer can check against a diff. ${CODE_DOES} If it is a duplicate, already done, or not something to build, say why in one line.`,
     context(pack),
-    `Answer with the form: actionable, then doneWhen (empty when not actionable) and reason (null when actionable).`,
+    `## The repo's other issues\n\n${pack.others.length ? fenced(pack.others.map((o) => `#${o.number} (${o.open ? "open" : "closed"}) ${o.title}`).join("\n")) : "(none)"}`,
+    `Answer with the form: actionable, then doneWhen (empty when not actionable), reason (null when actionable) and duplicateOf (an issue number, or null).`,
   ].join("\n\n");
 
 /** What the planner is sent. Pure. */
@@ -77,8 +90,9 @@ export const triageForm = {
     actionable: { type: "boolean" },
     doneWhen: { type: "array", items: { type: "string" } },
     reason: { type: ["string", "null"] },
+    duplicateOf: { type: ["integer", "null"] },
   },
-  required: ["actionable", "doneWhen", "reason"],
+  required: ["actionable", "doneWhen", "reason", "duplicateOf"],
   additionalProperties: false,
 } as const;
 
@@ -111,7 +125,12 @@ export const planForm = {
   additionalProperties: false,
 } as const;
 
-const Triage = Schema.Struct({ actionable: Schema.Boolean, doneWhen: Schema.Array(Schema.String), reason: Schema.NullOr(Schema.String) });
+const Triage = Schema.Struct({
+  actionable: Schema.Boolean,
+  doneWhen: Schema.Array(Schema.String),
+  reason: Schema.NullOr(Schema.String),
+  duplicateOf: Schema.NullOr(Schema.Int),
+});
 const Plan = Schema.Struct({
   plan: Schema.String,
   files: Schema.Array(Schema.Struct({ path: Schema.String, new: Schema.Boolean })),
@@ -128,7 +147,7 @@ type Answer = { readonly event: Event } | { readonly refused: string };
 const doesNotFit = (e: unknown): Answer => ({ refused: `the form does not fit: ${e instanceof Error ? e.message : String(e)}` });
 
 /** The lane's event for a triage form, or why it is refused. Pure. */
-export const eventOfTriage = (form: unknown): Answer => {
+export const eventOfTriage = (form: unknown, others: ReadonlyArray<IssueLine>): Answer => {
   let read: typeof Triage.Type;
   try {
     read = decodeTriage(form);
@@ -136,6 +155,13 @@ export const eventOfTriage = (form: unknown): Answer => {
     return doesNotFit(e);
   }
   const lines = read.doneWhen.map((d) => d.trim()).filter(Boolean);
+  if (read.duplicateOf !== null) {
+    if (read.actionable) return { refused: "a duplicate is not actionable: set actionable to false, or duplicateOf to null" };
+    const same = others.find((o) => o.number === read.duplicateOf);
+    if (!same) return { refused: `#${read.duplicateOf} is not one of the other issues listed` };
+    const why = read.reason?.trim();
+    return { event: { _tag: "NotActionable", reason: `duplicate of #${same.number} (${same.title})${why ? `: ${why}` : ""}` } };
+  }
   if (read.actionable) {
     if (lines.length === 0) return { refused: "an actionable issue needs at least one done-when line" };
     if (lines.length > 6) return { refused: `give at most 6 done-when lines, not ${lines.length}` };

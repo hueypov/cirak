@@ -9,7 +9,7 @@ import { Lean, type LeanAsk, type LeanError, READ_TOOLS } from "./lean.ts";
 import { childSpends } from "./logs.ts";
 import { aheadOfBase, catchUp, contains, hasFetchedMain, headOf, onBase, prHasMain, pushHead, sweep, uncommitted, workspace } from "./local.ts";
 import { deviationsText, prBodyOf, type Report } from "./report.ts";
-import { eventOfPlan, eventOfTriage, packIntake, planForm, planPrompt, triageForm, triagePrompt } from "./intake.ts";
+import { eventOfPlan, eventOfTriage, MAX_OTHERS, packIntake, planForm, planPrompt, triageForm, triagePrompt } from "./intake.ts";
 import { eventOfReview, gateReview, packReview, reviewForm, reviewPrompt } from "./review.ts";
 import { type AgentStep, type Config, rulesOf, type Target as T3Target, targetOf } from "./config.ts";
 import { Forge, type Repo } from "./forge.ts";
@@ -193,10 +193,14 @@ const PLAN_ASKS = 2;
 /** Triage or plan, run lean at the default branch's tip. */
 const intake = (t: Target, lane: Extract<Lane, { _tag: "Triage" | "Plan" }>, issue: { title: string; body: string }) =>
   Effect.gen(function* () {
-    const pack = yield* tryOr(() => packIntake(t.root, { number: t.issue, title: issue.title, body: issue.body }));
+    const forge = yield* Forge;
+    const others = lane._tag === "Triage" ? yield* forge.issues(t.repo, MAX_OTHERS).pipe(Effect.mapError((e) => e.why)) : [];
+    const pack = yield* tryOr(() => packIntake(t.root, { number: t.issue, title: issue.title, body: issue.body }, others));
     const cwd = yield* tryOr(() => workspace(t.root, t.repo, t.issue, lane._tag, { _tag: "Default" }));
     return lane._tag === "Triage"
-      ? yield* runLean(t, "Triage", "triage", { cwd, tools: READ_TOOLS, prompt: triagePrompt(pack), form: triageForm }, eventOfTriage)
+      ? yield* runLean(t, "Triage", "triage", { cwd, tools: READ_TOOLS, prompt: triagePrompt(pack), form: triageForm }, (form) =>
+          eventOfTriage(form, pack.others),
+        )
       : yield* runLean(
           t,
           "Plan",

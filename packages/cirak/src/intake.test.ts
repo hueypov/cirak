@@ -6,6 +6,7 @@ const pack: IntakePack = {
   rules: [{ file: "AGENTS.md", text: "Swift only." }],
   paths: ["App/Models.swift", "README.md"],
   morePaths: 0,
+  others: [{ number: 5, title: "Match names too", open: false }],
 };
 
 describe("prompts", () => {
@@ -20,15 +21,31 @@ describe("prompts", () => {
 
 describe("eventOfTriage", () => {
   it("takes an actionable form with 1–6 lines, or a reason", () => {
-    expect(eventOfTriage({ actionable: true, doneWhen: [" a ", ""], reason: null })).toEqual({ event: { _tag: "Triaged", doneWhen: ["a"] } });
-    expect(eventOfTriage({ actionable: false, doneWhen: [], reason: "dup of #1" })).toEqual({ event: { _tag: "NotActionable", reason: "dup of #1" } });
+    expect(eventOfTriage({ actionable: true, doneWhen: [" a ", ""], reason: null, duplicateOf: null }, [])).toEqual({ event: { _tag: "Triaged", doneWhen: ["a"] } });
+    expect(eventOfTriage({ actionable: false, doneWhen: [], reason: "dup of #1", duplicateOf: null }, [])).toEqual({ event: { _tag: "NotActionable", reason: "dup of #1" } });
   });
 
   it("refuses an empty, too long or reasonless form", () => {
-    expect(eventOfTriage({ actionable: true, doneWhen: [], reason: null })).toHaveProperty("refused");
-    expect(eventOfTriage({ actionable: true, doneWhen: ["1", "2", "3", "4", "5", "6", "7"], reason: null })).toHaveProperty("refused");
-    expect(eventOfTriage({ actionable: false, doneWhen: [], reason: " " })).toHaveProperty("refused");
-    expect(eventOfTriage({ actionable: "yes" })).toHaveProperty("refused");
+    expect(eventOfTriage({ actionable: true, doneWhen: [], reason: null, duplicateOf: null }, [])).toHaveProperty("refused");
+    expect(eventOfTriage({ actionable: true, doneWhen: ["1", "2", "3", "4", "5", "6", "7"], reason: null, duplicateOf: null }, [])).toHaveProperty("refused");
+    expect(eventOfTriage({ actionable: false, doneWhen: [], reason: " ", duplicateOf: null }, [])).toHaveProperty("refused");
+    expect(eventOfTriage({ actionable: "yes" }, [])).toHaveProperty("refused");
+  });
+});
+
+describe("duplicates", () => {
+  it("shows triage the other issues", () => {
+    expect(triagePrompt(pack)).toContain("#5 (closed) Match names too");
+    expect(planPrompt(pack, ["x"], null)).not.toContain("Match names too");
+  });
+
+  it("closes a duplicate of a listed issue, and refuses an unknown or actionable one", () => {
+    const others = pack.others;
+    expect(eventOfTriage({ actionable: false, doneWhen: [], reason: "same change", duplicateOf: 5 }, others)).toEqual({
+      event: { _tag: "NotActionable", reason: "duplicate of #5 (Match names too): same change" },
+    });
+    expect(eventOfTriage({ actionable: false, doneWhen: [], reason: null, duplicateOf: 9 }, others)).toHaveProperty("refused");
+    expect(eventOfTriage({ actionable: true, doneWhen: ["a"], reason: null, duplicateOf: 5 }, others)).toHaveProperty("refused");
   });
 });
 
