@@ -70,3 +70,16 @@ IngredientScanner#2 (unit tests for matching), at the default branch's tip, code
 
 Both answers were sound: six checkable done-when lines (one of them flags a bullet with no code behind it), and a
 40-line plan that names the files, five tests, the check command and the risks.
+
+## IngredientScanner#2 — 2026-12-13, first lane on lean steps
+
+Triaged → Planned → PlanChangesAsked → Planned → PlanApproved → Built (#14, opened by `cirak built`) → ChecksPassed →
+ReviewPassed → Merged. **$0.90** for the lane (#3: $3.09 with a fix round): triage $0.003, plan $0.14 + $0.12,
+build $0.51, review $0.13. Operator and the owner's chat are not counted.
+
+Hard to start:
+
+1. Each owner answer started a new Haiku operator, and the third one refused: the task came from the chat, not the
+   owner. Now the chat keeps its one operator per issue and sends it `continue`.
+2. `cirak approve` demanded `--recheck`. Fixed: the flag defaults to false.
+3. The plan said "Refs #2", but çırak always closes the issue it ran. Left as is: a lane is one issue, done.

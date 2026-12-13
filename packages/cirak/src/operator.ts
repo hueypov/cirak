@@ -33,5 +33,8 @@ Loop:
 
 3. If \`mover\` is "person" or "nobody": stop. Your final answer is the JSON from \`cirak next\`, on one line, and nothing else.
 
+4. If you are later sent \`continue\`: the owner answered in their chat and the lane moved on. Go back to step 1. You still
+   have the threadIds of the children you started, so a \`followUp\` still works.
+
 If a \`cirak\` command fails, stop, and make your final answer its one-line error, prefixed with "cirak failed: ".`;
 };
