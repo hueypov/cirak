@@ -1,0 +1,7 @@
+# Where each kind of record lives. Agents find records with `kalfa records`.
+[records]
+
+[[records.kinds]]
+name = "decisions"
+path = ".kalfa/decisions/"
+prompt = "One hard-to-reverse, surprising choice with a real trade-off per file. Write one with the adr skill."
