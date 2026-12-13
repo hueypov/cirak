@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { criteriaOf } from "./criteria.ts";
-import { readyToMerge } from "./ready.ts";
+import { type ReadyToMerge, readyRules, readyToMerge } from "./ready.ts";
 
 const sha = "a".repeat(40);
 const criteria = criteriaOf(["one", "two"]);
@@ -36,5 +36,20 @@ describe("readyToMerge", () => {
 
   it("is never ready on an old review that judged nothing", () => {
     expect(readyToMerge({ ...proof, judged: [] })).toHaveProperty("not");
+  });
+
+  it("is never ready when the lane has no done-when line, as tea's proof needs one", () => {
+    expect(readyToMerge({ ...proof, criteria: [], judged: [] })).toEqual({ not: ["the lane has no done-when line to prove"] });
+  });
+
+  it("still readies the rules PR, which has no done-when lines", () => {
+    const { criteria: _c, judged: _j, ...rest } = proof;
+    expect(readyRules(rest)).toEqual({ ready: { pr: 7, sha } });
+  });
+
+  it("makes no ReadyToMerge from a plain object: forge.merge takes only the proof", () => {
+    // @ts-expect-error a plain {pr, sha} lacks the brand only ready.ts can put on
+    const plain: ReadyToMerge = { pr: 7, sha };
+    expect(plain.pr).toBe(7);
   });
 });
