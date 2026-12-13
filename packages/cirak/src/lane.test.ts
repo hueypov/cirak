@@ -129,7 +129,20 @@ describe("lane", () => {
     const going = fold([...toBuild, { _tag: "Built", pr: 7 }, ...review(5), ...review(4), ...review(3)], rules);
     expect(going).toMatchObject({ _tag: "Check", round: 3, opens: [{ from: "review", open: 5 }, { from: "review", open: 4 }, { from: "review", open: 3 }] });
     const capped = fold([...toBuild, { _tag: "Built", pr: 7 }, ...review(5), ...review(4), ...review(3), ...review(2).slice(0, 2)], rules);
-    expect(capped).toMatchObject({ _tag: "Parked", reason: "3 fix rounds used and it still fails" });
+    expect(capped).toMatchObject({ _tag: "Parked", reason: "rounds spent: the build and 3 fixes, and it still fails. Resume for one more round, or close it." });
+  });
+
+  it("gives one more round per resume once the rounds are spent, as tea's `again`", () => {
+    const review = (n: number): ReadonlyArray<Event> => [
+      { _tag: "ChecksPassed", sha: A },
+      { _tag: "ReviewFailed", sha: A, findings: Array.from({ length: n }, (_, i) => `f${i}`) as [string, ...string[]] },
+      { _tag: "Fixed" },
+    ];
+    const spent = [...toBuild, { _tag: "Built", pr: 7 } as const, ...review(5), ...review(4), ...review(3), ...review(2).slice(0, 2)];
+    const again = fold([...spent, { _tag: "Resumed" }], rules);
+    expect(again).toMatchObject({ _tag: "Fix", round: 4 });
+    const parked = fold([...spent, { _tag: "Resumed" }, { _tag: "Fixed" }, ...review(1).slice(0, 2)], rules);
+    expect(parked).toMatchObject({ _tag: "Parked", from: { _tag: "Fix", round: 5 } });
   });
 
   it("makes what a review found that no line covers a line of its own, which merge then needs", () => {

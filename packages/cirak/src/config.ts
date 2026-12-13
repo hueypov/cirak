@@ -99,6 +99,7 @@ export type Config = {
   /** Seconds each check may run. */
   readonly within: number;
   readonly ship: { readonly ask: boolean; readonly method: "merge" | "squash" | "rebase" };
+  /** Fix rounds before the owner is asked: tea's MAX_ROUNDS is 3 builds (machine.ts:91), the first build and 2 fixes. */
   readonly rounds: number;
   /** More files that judge the work, beyond çırak's own list (exam.ts): changing one waits on the owner. */
   readonly exam: ReadonlyArray<string>;
@@ -135,7 +136,7 @@ export const defaults: Config = {
   checks: [],
   within: 1200,
   ship: { ask: false, method: "squash" },
-  rounds: 10,
+  rounds: 2,
   exam: [],
   tests: { run: null, includes: ["**/*.test.ts", "fixtures/**"] },
   mutation: { on: true, most: 150, typecheck: null },

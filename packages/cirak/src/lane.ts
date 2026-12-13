@@ -354,7 +354,7 @@ export type Step = Lane["_tag"];
 export const start: Lane = { _tag: "Triage", answers: [] };
 
 export type Rules = {
-  /** The most fix rounds a lane ever takes, stalled or not: a safety cap. The stall rule stops it first. */
+  /** Fix rounds before a person is asked, as tea's `rounds_spent` (machine.ts:577): each resume gives one more. */
   readonly rounds: number;
   /** Ask a person before merging, even when checks and review pass. */
   readonly askBeforeShip: boolean;
@@ -397,7 +397,7 @@ export const judgedIds = (brief: Brief, task: number | null): ReadonlyArray<stri
 const fix = (lane: LoopFrom, problem: Problem, rules: Rules): Lane => {
   const opens = [...lane.opens, { from: problem.from, open: openOf(problem) }];
   const fixing: Resumable = { _tag: "Fix", brief: lane.brief, pr: lane.pr, round: lane.round + 1, opens, task: lane.task ?? null, problem };
-  if (fixing.round > rules.rounds) return { _tag: "Parked", reason: `${rules.rounds} fix rounds used and it still fails`, from: fixing };
+  if (fixing.round > rules.rounds) return { _tag: "Parked", reason: `rounds spent: the build and ${rules.rounds} fixes, and it still fails. Resume for one more round, or close it.`, from: fixing };
   if (stalled(opens)) {
     const counts = opens.filter((o) => o.from === problem.from).map((o) => o.open);
     const where = { review: "review", main: "merge with main", checks: "checks", ci: "GitHub CI" }[problem.from];
