@@ -9,8 +9,7 @@
  *   cirak status --issue N                   the lane and its history (JSON)
  *   cirak check --pr N                       run the repo's checks at a PR's head, no lane
  *   cirak config                             the settings in force here, and the files they came from
- *   cirak workspace --issue N --step S       a fresh worktree for one agent step; prints its path
- *   cirak tested --issue N                   the test writer is done: save its commit on the lane, keep TestsWritten
+ *   cirak workspace --issue N --step S       a fresh worktree for one agent step; prints its path, and guards a Claude caller there
  *   cirak built --issue N --report-file F    the builder is done: save its commits on the lane, keep Built
  *   cirak fixed --issue N --report-file F    the fixer is done: save it on the lane (push, once the PR is open), keep Fixed
  *   cirak operator --issue N                 the operator's T3 target and its fixed prompt (JSON)
@@ -28,8 +27,9 @@ import { readFileSync } from "node:fs";
 import { Console, Effect, Layer, Option, Schema } from "effect";
 import { Command, Flag } from "effect/cli";
 import { checkPr } from "./check.ts";
+import { guard, handedOn, newerCopy } from "./guard.ts";
+import { stopLeftIn } from "./strays.ts";
 import { committed, type Place, workspace } from "./local.ts";
-import { RUBRIC_FILE } from "./rubric.ts";
 import { load, loadCommitted, targetOf } from "./config.ts";
 import { githubPath, readFacts } from "./facts.ts";
 import * as ForgeLive from "./forge.ts";
@@ -155,26 +155,29 @@ const readReport = (file: string) =>
     return "report" in read ? read.report : yield* Effect.fail(new UsageError({ why: `${read.refused}. Fix the file, then run this again.` }));
   });
 
+/** A child whose step went to a newer copy saves nothing (./guard.ts, `newerCopy`). */
+const ownStep = Effect.suspend(() => {
+  const newer = newerCopy(here());
+  return newer === null ? Effect.void : Effect.fail(new UsageError({ why: handedOn(newer) }));
+});
+
 const built = Command.make("built", { repo: repoFlag, issue: issueFlag, report: reportFlag }, ({ repo, issue, report }) =>
   Effect.gen(function* () {
+    yield* ownStep;
     const t = yield* target(repo, issue);
     const lane = yield* Work.built(t, here(), yield* readReport(report));
+    // The copy's work is saved: what the child left running there stops.
+    stopLeftIn([here()]);
     yield* Console.log(`saved your commits; the lane is at ${lane._tag}`);
-  }).pipe(Effect.provide(live)),
-);
-
-const tested = Command.make("tested", { repo: repoFlag, issue: issueFlag }, ({ repo, issue }) =>
-  Effect.gen(function* () {
-    const t = yield* target(repo, issue);
-    const lane = yield* Work.tested(t, here());
-    yield* Console.log(`saved your tests; the lane is at ${lane._tag}`);
   }).pipe(Effect.provide(live)),
 );
 
 const fixed = Command.make("fixed", { repo: repoFlag, issue: issueFlag, report: reportFlag }, ({ repo, issue, report }) =>
   Effect.gen(function* () {
+    yield* ownStep;
     const t = yield* target(repo, issue);
     const lane = yield* Work.fixed(t, here(), yield* readReport(report));
+    stopLeftIn([here()]);
     yield* Console.log(`saved your fix; the lane is at ${lane._tag}`);
   }).pipe(Effect.provide(live)),
 );
@@ -246,7 +249,7 @@ const rate = Command.make(
 
 const rules = Command.make("rules", { repo: repoFlag }, ({ repo }) =>
   target(repo, 0).pipe(
-    Effect.flatMap((t) => Work.rubricRules(t, committed(t.root, RUBRIC_FILE))),
+    Effect.flatMap((t) => Work.rubricRules(t, (file) => committed(t.root, file))),
     Effect.flatMap(json),
     Effect.provide(live),
   ),
@@ -292,13 +295,16 @@ const work = Command.make(
       const place: Place =
         lane._tag === "Fix"
           ? { _tag: "Lane", home: { ...home, published: lane.pr !== null } }
-          : lane._tag === "Build" && (lane.task > 0 || lane.brief.tests._tag === "Proven")
+          : lane._tag === "Build" && (lane.task > 0 || lane.brief.tests !== null)
             ? { _tag: "Lane", home: { ...home, published: false } }
             : { _tag: "Default" };
       const path = yield* Effect.try({
         try: () => workspace(t.root, t.repo, issue, step, place),
         catch: (e) => new UsageError({ why: e instanceof Error ? e.message : String(e) }),
       });
+      // The child is guarded in its copy from here on (./guard.ts), by its agent's session id.
+      for (const session of [process.env.CLAUDE_CODE_SESSION_ID, process.env.CODEX_THREAD_ID])
+        if (session !== undefined) guard(session, path);
       yield* Console.log(path);
     }).pipe(Effect.provide(live)),
 );
@@ -333,7 +339,6 @@ export const command = Command.make("cirak").pipe(
     init,
     next,
     record,
-    tested,
     built,
     fixed,
     rate,

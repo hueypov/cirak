@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { ConfigError, defaults, load, testCheckOf } from "./config.ts";
+import { ConfigError, defaults, load, rulesOf } from "./config.ts";
 
 let home: string;
 let repo: string;
@@ -50,12 +50,11 @@ describe("load", () => {
   });
 });
 
-describe("testCheckOf", () => {
-  const check = (name: string) => ({ name, run: ["x"] });
-  it("finds the one check named for tests, or the one the repo names", () => {
-    expect(testCheckOf({ ...defaults, checks: [check("build"), check("unit tests")] })?.name).toBe("unit tests");
-    expect(testCheckOf({ ...defaults, checks: [check("build"), check("test"), check("e2e test")] })).toBeNull();
-    expect(testCheckOf({ ...defaults, checks: [check("build"), check("verify")], testCheck: "verify" })?.name).toBe("verify");
-    expect(testCheckOf({ ...defaults, checks: [check("build")] })).toBeNull();
+describe("[tests] and [mutation]", () => {
+  it("turn on tests first and mutation only with a test command", () => {
+    expect(rulesOf(defaults)).toMatchObject({ testsFirst: false, mutation: false });
+    const on = { ...defaults, tests: { ...defaults.tests, run: ["pnpm", "vitest", "run", "--reporter=json", "--outputFile={out}"] } };
+    expect(rulesOf(on)).toMatchObject({ testsFirst: true, mutation: true });
+    expect(rulesOf({ ...on, mutation: { ...on.mutation, on: false } })).toMatchObject({ testsFirst: true, mutation: false });
   });
 });

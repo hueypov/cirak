@@ -8,8 +8,13 @@ description: Hand an issue to çırak and carry it to a merged PR — triage, pl
 You are the owner's chat. You file the issue, start the operator, and relay what only the owner can answer. You never
 build, review or merge yourself: `cirak` decides every step. Triage, plan, checks and review run inside `cirak next` as
 lean runs; build and fix run as T3 children on their own models. A big plan may split into up to 4 tasks, each
-built by a fresh child, one after another; the owner still approves the plan once. When the plan names tests and
-the repo has a test check, a child writes the tests first and code proves they fail before any build. The work stays on this machine
+built by a fresh child, one after another; the owner still approves the plan once. Rule changes the plan lists
+(AGENTS.md, `.cirak.toml`, CI, CODEOWNERS, …) land first, in a PR of their own: code checks and reviews it, then it merges only after the owner's yes.
+When the plan has properties and
+the repo sets `[tests] run`, a lean test writer writes one test per property before any build, and code runs them on the
+default branch: a new property's test must fail there, an existing one's must pass. After the checks pass, code mutates
+the added lines (Stryker); every mutant that lives goes back to the test writer. A failed review goes to the test
+writer first too: one test per finding, which must fail, and the fix may not change them. The work stays on this machine
 until checks and review pass; only then does code push it and open the PR. Before the checks, code merges the default
 branch into the work; a conflict becomes a fix round.
 
@@ -48,6 +53,16 @@ Its answer is one line of JSON from `cirak next` (or `cirak failed: …`). Act o
 - **person, step AwaitPlanOk** — show the plan (`ask`) to the owner, short, and ask: "Build this?" On their yes, run
   `cirak approve --issue <N>`; on changes, `cirak changes --issue <N> --note "<their words>"`. Then continue the
   operator.
+- **person, step AwaitExamOk** — the plan's rule changes are open as their own PR, and its checks and review passed. Give the owner its link and the
+  changes (`ask`), and ask: "Merge these first?" On yes, `cirak approve --issue <N>`; on changes,
+  `cirak changes --issue <N> --note "<their words>"`. Then continue the operator.
+- **person, step AwaitTestsOk** — the tests written first (or for a review's findings) surprised: a new property's test already passes, an
+  existing one's fails, or the writer says no test can check one. Show `ask` as it is. On "build on them", run
+  `cirak approve --issue <N>`; on what the writer should do instead, `cirak changes --issue <N> --note "<their words>"`.
+  Then continue the operator.
+- **person, step AwaitMutantsOk** — the test writer says no test can tell some mutants apart from the code. Show
+  `ask`. On "let them live", `cirak approve --issue <N>`; on why a test can, `cirak changes --issue <N> --note "<their
+  words>"`. Then continue the operator.
 - **person, step AwaitShipOk** — ask "Merge #<pr>?" If `ask` says why it needs their yes (files CODEOWNERS gives to
   others, or changes to what judges the work: AGENTS.md, CLAUDE.md, `.cirak.toml`, the rubric, CI, Stryker), say that
   in one line. On yes, `cirak approve --issue <N>`, then continue the operator.
@@ -80,8 +95,8 @@ that is still running.
   count, and whether it still blocks. A rule with more noise than fix, and at least 2 noise, only advises from then on.
 - "which rules block?": `cirak rules`, as a short table.
 - "how is çırak doing?" / "report": `cirak report`. Sum it up in a few lines: lanes merged, closed and parked, total
-  and per-merge spend, the costliest step, fix rounds and stalls, the rules that found most, mutants no test caught
-  (advice), and any runs off their model.
+  and per-merge spend, the costliest step, fix rounds and stalls, the rules that found most, mutants that lived at
+  the last mutation step, and any runs off their model.
 
 ## Rules
 

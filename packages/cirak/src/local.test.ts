@@ -6,8 +6,14 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   aheadOfBase,
   catchUp,
+  commitFiles,
   committed,
+  filesAt,
+  textAt,
   contains,
+  fetchBase,
+  replays,
+  testedOn,
   headOf,
   type LaneHome,
   prHasMain,
@@ -176,6 +182,28 @@ const forked = () => {
 
 const feat: LaneHome = { issue: 1, branch: "feat", published: true };
 
+describe("carrying a review across a moved main (tea's carry)", () => {
+  it("carries it when the head only took main in, and not after a hand edit", () => {
+    const { origin, project, onMain } = forked();
+    const oldBase = fetchBase(project);
+    const reviewed = sh(origin, "rev-parse", "refs/heads/feat");
+    expect(testedOn(project, reviewed)).toBe(oldBase);
+    onMain("b", "new on main");
+    const caught = catchUp(project, feat);
+    if (caught._tag !== "Merged") throw new Error(caught._tag);
+    const newBase = sh(project, "rev-parse", "refs/cirak/base");
+    expect(newBase).not.toBe(oldBase);
+    expect(testedOn(project, caught.sha)).toBe(newBase);
+    const given = { head: reviewed, base: oldBase };
+    expect(replays(project, given, { head: caught.sha, base: newBase })).toBe(true);
+    sh(project, "fetch", "-q", "origin", "refs/heads/feat:refs/test/feat");
+    sh(project, "switch", "-q", "--detach", "refs/test/feat");
+    writeFileSync(join(project, "a"), "edited by hand");
+    sh(project, "commit", "-q", "-am", "hand edit");
+    expect(replays(project, given, { head: sh(project, "rev-parse", "HEAD"), base: newBase })).toBe(false);
+  });
+});
+
 describe("catchUp", () => {
   it("does nothing when the default branch is already in the PR", () => {
     const { project } = forked();
@@ -223,5 +251,32 @@ describe("catchUp", () => {
     expect(catchUp(project, feat)).toEqual({ _tag: "Conflicts", files: ["a"] });
     expect(sh(origin, "rev-parse", "refs/heads/feat")).toBe(before);
     expect(sh(project, "worktree", "list").split("\n")).toHaveLength(1);
+  });
+});
+
+describe("commitFiles", () => {
+  it("commits whole files on a commit with no checkout, and moves nothing", () => {
+    const { project } = world();
+    const base = fetchBase(project);
+    const head = sh(project, "rev-parse", "HEAD");
+    const sha = commitFiles(project, base, [{ path: "src/a.test.ts", text: "it works\n" }, { path: "who", text: "tests\n" }], "Tests first");
+    expect(sh(project, "rev-parse", `${sha}^`)).toBe(base);
+    expect(textAt(project, sha, "src/a.test.ts")).toBe("it works\n");
+    expect(textAt(project, sha, "who")).toBe("tests\n");
+    expect(textAt(project, sha, "gone")).toBeNull();
+    expect(filesAt(project, sha)).toEqual(["src/a.test.ts", "who"]);
+    expect(sh(project, "rev-parse", "HEAD")).toBe(head);
+    expect(uncommitted(project)).toEqual(["M who"]);
+  });
+
+  it("makes a merge commit: the first commit's tree with the files on it, and both as parents", () => {
+    const { project } = world();
+    const base = fetchBase(project);
+    const pr2 = sh(project, "rev-parse", "origin/lane-2");
+    const ours = commitFiles(project, base, [{ path: "rules.md", text: "v1\n" }], "rules");
+    const merged = commitFiles(project, pr2, [{ path: "rules.md", text: "v1\n" }], "take main in", [ours, pr2]);
+    expect(sh(project, "rev-list", "--parents", "-n", "1", merged).split(" ").slice(1)).toEqual([ours, pr2]);
+    expect(textAt(project, merged, "who")).toBe("pr2");
+    expect(textAt(project, merged, "rules.md")).toBe("v1\n");
   });
 });

@@ -7,7 +7,7 @@ import { Store, testLayer } from "./store.ts";
 
 const repo: Repo = { owner: "acme", name: "web" };
 const other: Repo = { owner: "acme", name: "api" };
-const rules: Rules = { rounds: 3, askBeforeShip: false, testsFirst: false };
+const rules: Rules = { rounds: 3, askBeforeShip: false, testsFirst: false, mutation: false };
 const run = <A, E>(effect: Effect.Effect<A, E, Store>) =>
   Effect.runPromise(effect.pipe(Effect.provide(testLayer.pipe(Layer.provide(MemoryLedger.layer())))));
 
@@ -64,18 +64,23 @@ describe("store", () => {
     expect(kept.map((r) => r.as)).toEqual(["noise", "fix"]);
   });
 
-  it("keeps who holds a lane, per issue, until it is freed", async () => {
+  it("keeps each issue's lease, and takes a new one only at the revision it was read at", async () => {
     const seen = await run(
       Effect.gen(function* () {
         const store = yield* Store;
-        const before = yield* store.holder(repo, 7);
-        yield* store.hold(repo, 7, "op-a");
-        yield* store.hold(repo, 8, "op-b");
-        const held = yield* store.holder(repo, 7);
-        yield* store.hold(repo, 7, null);
-        return { before, held, after: yield* store.holder(repo, 7), other: yield* store.holder(repo, 8) };
+        const before = yield* store.lease(repo, 7);
+        yield* store.hold(repo, 7, { holder: "op-a", until: 10, fence: 1 }, before.rev);
+        yield* store.hold(repo, 8, { holder: "op-b", until: 10, fence: 1 }, 0);
+        const held = yield* store.lease(repo, 7);
+        const raced = yield* store.hold(repo, 7, { holder: "op-c", until: 10, fence: 2 }, before.rev).pipe(Effect.flip);
+        return { before: before.lease, held: held.lease, raced: raced.why, other: (yield* store.lease(repo, 8)).lease?.holder };
       }),
     );
-    expect(seen).toEqual({ before: null, held: "op-a", after: null, other: "op-b" });
+    expect(seen).toEqual({
+      before: null,
+      held: { holder: "op-a", until: 10, fence: 1 },
+      raced: "another operator took the lane at the same moment",
+      other: "op-b",
+    });
   });
 });

@@ -4,10 +4,13 @@
  * worktree outside the project, at `~/.cirak/work/<owner>-<name>-<issue>-<step>-<n>`.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Repo } from "./forge.ts";
-import { home } from "./store.ts";
+import { unguardGone } from "./guard.ts";
+import { stopLeftIn } from "./strays.ts";
+import { workRoot } from "./home.ts";
 
 export class GitError extends Error {
   readonly _tag = "GitError";
@@ -66,6 +69,11 @@ export const saveLane = (root: string, home: LaneHome, sha: string): void => {
   must(root, "update-ref", laneRef(home.issue), sha);
 };
 
+/** Puts `sha` on origin's `branch`. Never forced: a branch that moved elsewhere is refused. */
+export const pushTo = (root: string, branch: string, sha: string): void => {
+  must(root, "push", "--quiet", "origin", `${sha}:refs/heads/${branch}`);
+};
+
 /** Puts the lane on origin, at `sha`, from where its PR is opened. Never forced. */
 export const publishLane = (root: string, home: LaneHome, sha: string): void => saveLane(root, { ...home, published: true }, sha);
 
@@ -80,6 +88,10 @@ export const committed = (root: string, path: string): string | null => {
 export const changedFiles = (root: string, sha: string): ReadonlyArray<string> =>
   must(root, "diff", "--name-only", `refs/cirak/base...${sha}`).split("\n").filter(Boolean);
 
+/** Every file that differs between commits `from` and `to`. */
+export const changedBetween = (root: string, from: string, to: string): ReadonlyArray<string> =>
+  must(root, "diff", "--name-only", from, to).split("\n").filter(Boolean);
+
 /** Every file `at`'s HEAD changes since commit `from`. */
 export const changedAll = (at: string, from: string): ReadonlyArray<string> =>
   must(at, "diff", "--name-only", from, "HEAD").split("\n").filter(Boolean);
@@ -93,6 +105,43 @@ export const diffOf = (root: string, sha: string): string => {
   const done = spawnSync("git", ["-C", root, "diff", "-U0", "--no-color", `refs/cirak/base...${sha}`], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
   if (done.status !== 0) throw new GitError(`git diff failed: ${lastLine(done.stderr)}`);
   return done.stdout;
+};
+
+/** Every file at commit `sha`. */
+export const filesAt = (root: string, sha: string): ReadonlyArray<string> => must(root, "ls-tree", "-r", "--name-only", sha).split("\n").filter(Boolean);
+
+/** A file's text at commit `sha`, or null when it has none there. */
+export const textAt = (root: string, sha: string, path: string): string | null => {
+  const done = git(root, "show", `${sha}:${path}`);
+  return done.status === 0 ? done.stdout : null;
+};
+
+/**
+ * Commits whole files on top of `parent`'s tree, in the project's git, with no checkout: a scratch index, then
+ * `commit-tree`. `parents`: the new commit's parents, `[parent]` unless a merge names more. Moves no ref and touches no
+ * folder. Answers the new commit.
+ */
+export const commitFiles = (
+  root: string,
+  parent: string,
+  files: ReadonlyArray<{ readonly path: string; readonly text: string }>,
+  message: string,
+  parents: ReadonlyArray<string> = [parent],
+): string => {
+  const at = mkdtempSync(join(tmpdir(), "cirak-index-"));
+  const env = { ...process.env, GIT_INDEX_FILE: join(at, "index") };
+  const run = (args: ReadonlyArray<string>, input?: string): string => {
+    const done = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", env, ...(input === undefined ? {} : { input }) });
+    if (done.status !== 0) throw new GitError(`git ${args[0]} failed: ${lastLine(done.stderr || done.stdout)}`);
+    return done.stdout.trim();
+  };
+  try {
+    run(["read-tree", parent]);
+    for (const f of files) run(["update-index", "--add", "--cacheinfo", `100644,${run(["hash-object", "-w", "--stdin"], f.text)},${f.path}`]);
+    return run(["commit-tree", run(["write-tree"]), ...parents.flatMap((p) => ["-p", p]), "-m", message]);
+  } finally {
+    rmSync(at, { recursive: true, force: true });
+  }
 };
 
 /** Whether `path` is on the default branch as last fetched (`fetchBase`). Does not fetch: cheap enough to ask per path. */
@@ -113,6 +162,30 @@ export const contains = (at: string, older: string): boolean => git(at, "merge-b
 /** Is the default branch's tip on origin in PR `pr`'s head. Fetches both. */
 export const prHasMain = (root: string, pr: number): boolean =>
   git(root, "merge-base", "--is-ancestor", fetchBase(root), fetchPr(root, pr)).status === 0;
+
+/** The default branch's tip as last fetched (`fetchBase`). */
+export const baseTip = (root: string): string => must(root, "rev-parse", "refs/cirak/base");
+
+/**
+ * The main `sha` was built and checked on: where it left the default branch as last fetched (their merge base). Tea's
+ * `Main.tested`: when it is not the tip, main moved on, and the head was never tested with what landed since.
+ */
+export const testedOn = (root: string, sha: string): string => must(root, "merge-base", "refs/cirak/base", sha);
+
+/**
+ * Tea's carry, `replayed` (tea: stages/pipeline/carry.ts): the diff a review judged (`given`, from its base to its
+ * head) replays cleanly onto `now.base` to exactly `now.head`'s tree. Then only main moved under it, and the review's
+ * yes still stands. Anything else, a fix or a conflict resolved by hand, needs a new review.
+ */
+export const replays = (
+  root: string,
+  given: { readonly head: string; readonly base: string },
+  now: { readonly head: string; readonly base: string },
+): boolean => {
+  const done = git(root, "merge-tree", "--write-tree", `--merge-base=${given.base}`, now.base, given.head);
+  if (done.status !== 0) return false;
+  return done.stdout.trim().split("\n")[0] === must(root, "rev-parse", `${now.head}^{tree}`);
+};
 
 /** Is code's last fetch of the default branch (`refs/cirak/base`) in `at`'s HEAD. Does not fetch. */
 export const hasFetchedMain = (at: string): boolean => contains(at, "refs/cirak/base");
@@ -155,20 +228,23 @@ export const catchUp = (root: string, home: LaneHome): CatchUp => {
 export type Place =
   | { readonly _tag: "Default" }
   /** The lane's head: where a split plan's later tasks, the fixers and the reviewers start. */
-  | { readonly _tag: "Lane"; readonly home: LaneHome };
+  | { readonly _tag: "Lane"; readonly home: LaneHome }
+  /** One commit the project has: where the rule changes' PR is reviewed. */
+  | { readonly _tag: "At"; readonly sha: string };
 
-const workRoot = () => join(home(), "work");
 const stemOf = (repo: Repo, issue: number) => `${repo.owner}-${repo.name}-${issue}-`;
 
-/** A fresh worktree for one agent step, detached at the default branch's tip or the lane's head. Answers its path. */
+/** A fresh worktree for one agent step, detached at the default branch's tip, the lane's head, or one commit. Answers its path. */
 export const workspace = (root: string, repo: Repo, issue: number, step: string, place: Place): string => {
   mkdirSync(workRoot(), { recursive: true });
   const stem = `${stemOf(repo, issue)}${step.toLowerCase()}-`;
   const n = readdirSync(workRoot()).filter((name) => name.startsWith(stem)).length + 1;
   const at = join(workRoot(), `${stem}${n}`);
-  const commit = place._tag === "Lane" ? tipOf(root, place.home) : fetchBase(root);
+  const commit = place._tag === "Lane" ? tipOf(root, place.home) : place._tag === "At" ? place.sha : fetchBase(root);
   must(root, "worktree", "add", "--detach", "--quiet", at, commit);
   guard(root, at);
+  // The step is this copy's now: what still runs in its older copies is a child that was handed on.
+  stopLeftIn(Array.from({ length: n - 1 }, (_, i) => join(workRoot(), `${stem}${i + 1}`)));
   return at;
 };
 
@@ -191,7 +267,9 @@ export const sweep = (root: string, repo: Repo, issue: number, pr: number | null
   git(root, "update-ref", "-d", `refs/cirak/lane/${issue}`);
   if (!existsSync(workRoot())) return 0;
   const gone = readdirSync(workRoot()).filter((name) => name.startsWith(stemOf(repo, issue)));
+  stopLeftIn(gone.map((name) => join(workRoot(), name)));
   for (const name of gone) git(root, "worktree", "remove", "--force", join(workRoot(), name));
   git(root, "worktree", "prune");
+  unguardGone();
   return gone.length;
 };

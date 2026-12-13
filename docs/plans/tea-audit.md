@@ -24,3 +24,58 @@ Before this, the 19 were built from the plan, not from tea's code; this is the f
 | 17 | Safe retries | Every outside write has an idempotency key: intent row, send, done row; a retry reads the world first | Find the open PR first | Enough for now. Low. |
 | 4 | Builder guard | PreToolUse hook (tea starts `claude` itself): shell held to its copy, no push, **no `gh pr review --approve` / merge**; flock so one builder per copy; kills the whole process tree | Push URL that fails | **A child can still run `gh pr merge`.** T3 children take no hook we set. |
 | 14 | Report | Status line per job, list price per run; no cross-lane summary found | `cirak report` | Ours goes beyond tea. |
+
+## Fixed on `huey/tea-audit`
+
+Each follows tea's code, read first.
+
+- **Named "no", triage asks** (1, 2): tea's 7 rules with examples and 4 still-yes rules; an ask needs ≥ 2 options; a
+  question the plan can carry with a lean is a yes.
+- **Criteria, review sheet, rubrics** (18, 5, 6): findings no line covers become lines (`by: review`); tea's sheet
+  (`from`, fault, proof, wants, seen, skipped); a finding against an owner decision waits on the owner; rubrics by file
+  kind (code, doc, skill), from `.cirak/rubrics/<kind>.md`.
+- **Merge proof** (10): merges only a head tested on main's tip; a review carries to a head where only main moved.
+- **Ratings** (7): tea's count (fix, noise, open). Tea's review never uses it, so ours only counts too.
+- **Focused reviewers** (8): dropped; one reviewer, as tea runs.
+- **Mutation** (9→15): tea's stage after the checks: instrumenter list, arid ignorer, 150 sampled by seed, Stryker on
+  those only, each survivor typechecked alone. Every survivor blocks and goes to the test writer: a test (checked to
+  kill it: green on the code, gone when Stryker runs again), cannot (the owner says), or noise (rated under
+  `test_writer/noise`).
+- **Tests first** (3): the plan writes properties (`p1`…, new or existing, with the code each checks) and an `api`
+  block; a lean writer returns whole new files where `[tests] includes` allows; code commits them on main and reads
+  vitest's JSON report: new must be red, existing green; a surprise asks the owner.
+- **CODEOWNERS** (11): GitHub's approval state at the head: given, missing (ask), unknown (stuck).
+- **Per-task review** (13): each task reviewed on its own lines, then one review over all.
+- **Rule changes first** (19): the plan lists rule changes (`exam`) and keeps rule files out of its own files; a
+  lean writer writes them whole; code opens their own PR; the owner says yes; code takes main in (a main that changed
+  one of them sends them back), runs the checks and CI, and merges, before any test or code. A red check or the owner's
+  note sends them back to their writer, three times at most.
+- **Lane lock** (16): a lease with expiry and a fence, renewed while code runs.
+- **Safe retries** (17): opening the PR and merging go through an intent row, a look, and a done row.
+
+- **Builder guard** (4), for Claude and Codex children: `cirak workspace` marks the child's session
+  (`CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID`); one PreToolUse hook (`src/guard-hook.ts`, set in
+  `~/.claude/settings.json` and `~/.codex/config.toml`) checks each tool call of a marked session with tea's rules:
+  reads and writes (Codex's `apply_patch` too) in the copy and the temp folders, links followed; no command that talks
+  to GitHub or the network (`gh`, `git push`, `curl`…); no write outside by a command's shape; no second copy.
+  Unmarked sessions pass at once. Codex runs a hook only once the owner trusts it (`/hooks` in Codex).
+  - One child per step (tea: a flock per copy): T3 starts our children, and the operator starts a new one only once the
+    last ended, so the newest copy for a step owns it. The guard refuses every call of a child whose step went to a
+    newer copy, and `cirak built` / `cirak fixed` refuse to save from it.
+  - Stray processes (tea: its guard stops the builder's whole tree): code stops every process whose folder is in a copy,
+    and what runs under it, once that copy's work is over: after `cirak built` / `cirak fixed`, for older copies when a
+    newer one is made, and when a lane's copies are swept (`src/strays.ts`).
+
+- **Exam review** (19, tea's `exam_review`): after the rule changes' PR lands, code runs the checks at its head (red
+  goes back to the writer), then one lean review against a line per change (`examCriteria`), judged by main's rules. A
+  finding goes back to the writer; only a pass reaches the owner.
+
+Nothing from the audit is left unbuilt.
+
+Choices that differ from tea, for the owner:
+
+- No CODEOWNERS file: no approval needed. Tea's default is unknown (stuck) unless its settings say none.
+- The code rubric keeps a `bug` check tea does not have.
+- A mutant the owner lets live is not marked in the code: the lane remembers it. Tea's way is a `Stryker disable`
+  comment the owner approves.
+- Mutation spans are the added lines only. Tea adds the lines of each existing property's code.

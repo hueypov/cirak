@@ -6,7 +6,6 @@
  * refused and must read again.
  */
 import { mkdirSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { EntryId, Ledger, Revision } from "@kalfa/ledger";
@@ -14,6 +13,8 @@ import * as SqliteLedger from "@kalfa/ledger/sqlite";
 import { Context, Effect, Layer, Schema, Stream } from "effect";
 import { type Repo, repoText } from "./forge.ts";
 import { apply, Event, type Lane, type Rules, start } from "./lane.ts";
+import type { Lease } from "./lock.ts";
+import { home } from "./home.ts";
 import { Rating } from "./ratings.ts";
 
 /** One run's spend, kept beside the lane on `cost/<owner>/<repo>/<n>`. */
@@ -56,10 +57,14 @@ export class Store extends Context.Service<
     readonly lanes: () => Effect.Effect<ReadonlyArray<{ readonly repo: string; readonly issue: number }>, StoreError>;
     /** A lane's events, oldest first, not folded: what `cirak report` reads across repos with other settings. */
     readonly history: (repo: Repo, issue: number) => Effect.Effect<ReadonlyArray<Event>, StoreError>;
-    /** The operator that holds the issue's lane, or null. */
-    readonly holder: (repo: Repo, issue: number) => Effect.Effect<string | null, StoreError>;
-    /** Gives the lane to `holder`, or frees it with null. */
-    readonly hold: (repo: Repo, issue: number, holder: string | null) => Effect.Effect<void, StoreError>;
+    /** The lease on the issue's lane (lock.ts), and the revision it was read at. */
+    readonly lease: (repo: Repo, issue: number) => Effect.Effect<{ readonly lease: Lease | null; readonly rev: number }, StoreError>;
+    /** The rows of the lane's outside writes (writes.ts), oldest first. */
+    readonly writes: (repo: Repo, issue: number) => Effect.Effect<ReadonlyArray<WriteRow>, StoreError>;
+    /** Keeps one row of an outside write. The same row kept twice is kept once. */
+    readonly wrote: (repo: Repo, issue: number, row: WriteRow) => Effect.Effect<void, StoreError>;
+    /** Keeps a new lease, only if the lease is still at `rev`: two claims never both win. */
+    readonly hold: (repo: Repo, issue: number, lease: Lease, rev: number) => Effect.Effect<void, StoreError>;
   }
 >()("cirak/Store") {}
 
@@ -70,7 +75,22 @@ const decodeSpend = Schema.decodeUnknownSync(Spend);
 const ratingsOf = (repo: Repo) => `ratings/${repoText(repo)}`;
 const decodeRating = Schema.decodeUnknownSync(Rating);
 const lockOf = (repo: Repo, issue: number) => `lock/${repoText(repo)}/${issue}`;
-const Hold = Schema.Struct({ holder: Schema.NullOr(Schema.String) });
+const writesOf = (repo: Repo, issue: number) => `writes/${repoText(repo)}/${issue}`;
+/** One row of an outside write: its intent, or that it is done and what it answered. */
+export const WriteRow = Schema.Struct({
+  kind: Schema.Literals(["intent", "done"]),
+  key: Schema.String,
+  answer: Schema.optionalKey(Schema.String),
+});
+export type WriteRow = typeof WriteRow.Type;
+const decodeWriteRow = Schema.decodeUnknownSync(WriteRow);
+
+/** `until` and `fence` are missing on holds from before leases: those never bind (until 0). */
+const Hold = Schema.Struct({
+  holder: Schema.NullOr(Schema.String),
+  until: Schema.optionalKey(Schema.Number),
+  fence: Schema.optionalKey(Schema.Int),
+});
 const decodeHold = Schema.decodeUnknownSync(Hold);
 const encodeEvent = Schema.encodeSync(Event);
 
@@ -188,17 +208,44 @@ const make = Effect.gen(function* () {
       ),
     );
 
-  const holder: Store["Service"]["holder"] = (repo, issue) =>
-    all(lockOf(repo, issue), decodeHold, "lock").pipe(Effect.map((holds) => holds.at(-1)?.holder ?? null));
-  const hold: Store["Service"]["hold"] = (repo, issue, who) => add(lockOf(repo, issue), "Hold", { holder: who }, "lock");
+  const lease: Store["Service"]["lease"] = (repo, issue) =>
+    ledger.read(lockOf(repo, issue), Revision.make(0)).pipe(
+      Stream.runCollect,
+      Effect.mapError((e) => new StoreError({ why: `could not read the lock: ${e._tag}` })),
+      Effect.flatMap((entries) =>
+        Effect.try({
+          try: () => {
+            const last = [...entries].at(-1);
+            if (last === undefined) return { lease: null, rev: 0 };
+            const h = decodeHold(last.body);
+            return { lease: { holder: h.holder, until: h.until ?? 0, fence: h.fence ?? 0 }, rev: last.revision };
+          },
+          catch: (e) => new StoreError({ why: `the lock on the ledger does not read: ${e instanceof Error ? e.message : e}` }),
+        }),
+      ),
+    );
+  const writes: Store["Service"]["writes"] = (repo, issue) => all(writesOf(repo, issue), decodeWriteRow, "writes");
+  const wrote: Store["Service"]["wrote"] = (repo, issue, row) =>
+    ledger.append(writesOf(repo, issue), EntryId.make(`${row.kind}.${row.key}`), { type: "Write", body: row }).pipe(
+      Effect.asVoid,
+      Effect.catchTag("IdReused", () => Effect.void),
+      Effect.mapError((e) => new StoreError({ why: `could not keep the write: ${e._tag}` })),
+    );
+  const hold: Store["Service"]["hold"] = (repo, issue, next, rev) =>
+    ledger
+      .append(lockOf(repo, issue), EntryId.make(`${rev + 1}-hold`), { type: "Hold", body: next }, { expectedRevision: Revision.make(rev) })
+      .pipe(
+        Effect.asVoid,
+        Effect.mapError((e) => new StoreError({ why: e._tag === "RevisionConflict" || e._tag === "IdReused" ? "another operator took the lane at the same moment" : `could not keep the lock: ${e._tag}` })),
+      );
 
-  return Store.of({ read, append, spend, spent, rate, ratings, lanes, history, holder, hold });
+  return Store.of({ read, append, spend, spent, rate, ratings, lanes, history, writes, wrote, lease, hold });
 });
 
 /** The store over whatever Ledger is given: the memory ledger in tests. */
 export const testLayer = Layer.effect(Store, make);
 
-export const home = () => process.env.CIRAK_HOME ?? join(homedir(), ".cirak");
+export { home } from "./home.ts";
 
 /** The store on this machine's SQLite file. The file stays open for the process. */
 export const layer = Layer.unwrap(

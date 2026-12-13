@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { criteriaOf } from "./criteria.ts";
+import { isRuleOf } from "./exam.ts";
 import { eventOfPlan, eventOfTriage, type IntakePack, planPrompt, triagePrompt } from "./intake.ts";
 
 const pack: IntakePack = {
@@ -21,7 +22,7 @@ describe("prompts", () => {
 });
 
 const triage = (form: object, others: IntakePack["others"] = pack.others) =>
-  eventOfTriage({ answer: "yes", doneWhen: [], rule: null, reason: null, duplicateOf: null, question: null, ...form }, others);
+  eventOfTriage({ answer: "yes", doneWhen: [], rule: null, reason: null, duplicateOf: null, question: null, options: [], ...form }, others);
 
 describe("eventOfTriage", () => {
   it("takes a yes with 1–6 lines", () => {
@@ -32,16 +33,19 @@ describe("eventOfTriage", () => {
 
   it("takes a no only under one of the bar's rules, opening with its words", () => {
     expect(triage({ answer: "no", rule: "already_fixed", reason: "#12 did it" })).toEqual({
-      event: { _tag: "NotActionable", rule: "already_fixed", reason: "superseded: already done on the default branch. #12 did it" },
+      event: { _tag: "NotActionable", rule: "already_fixed", reason: "superseded: already fixed on the default branch. #12 did it" },
     });
     expect(triage({ answer: "no", rule: "because", reason: "x" })).toHaveProperty("refused");
     expect(triage({ answer: "no", rule: null, reason: "x" })).toHaveProperty("refused");
     expect(triage({ answer: "no", rule: "not_work", reason: " " })).toHaveProperty("refused");
   });
 
-  it("takes an ask with its question", () => {
-    expect(triage({ answer: "ask", question: "Who are the users?" })).toEqual({ event: { _tag: "Asked", question: "Who are the users?" } });
-    expect(triage({ answer: "ask", question: null })).toHaveProperty("refused");
+  it("takes an ask only with its question and at least two options", () => {
+    expect(triage({ answer: "ask", question: "Who are the users?", options: ["cooks", " shops ", ""] })).toEqual({
+      event: { _tag: "Asked", question: "Who are the users?", options: ["cooks", "shops"] },
+    });
+    expect(triage({ answer: "ask", question: "Who?", options: ["cooks"] })).toMatchObject({ refused: expect.stringContaining("answer \"yes\"") });
+    expect(triage({ answer: "ask", question: null, options: ["a", "b"] })).toHaveProperty("refused");
     expect(triage({ answer: "maybe" })).toHaveProperty("refused");
   });
 });
@@ -50,16 +54,19 @@ describe("duplicates", () => {
   it("shows triage the other issues, the bar, and what the owner answered", () => {
     expect(triagePrompt(pack)).toContain("#5 (closed) Match names too");
     expect(triagePrompt(pack)).toContain("`settled_no`");
+    expect(triagePrompt(pack)).toContain("Not now is not no.");
+    expect(triagePrompt(pack)).toContain("`already_fixed`: The issue asks for a fix or bump that a merged change on the default branch already made. This often means it was filed from an old checkout or against an older pinned tool. Use it only when the issue itself shows it.");
     expect(triagePrompt(pack, [{ question: "Who?", answer: "Cooks" }])).toContain("Q: Who?\nA: Cooks");
     expect(planPrompt(pack, criteriaOf(["x"]), null)).not.toContain("Match names too");
   });
 
   it("closes a duplicate of a listed issue, and refuses an unknown one", () => {
-    expect(triage({ answer: "no", rule: "duplicate", reason: "same change", duplicateOf: 5 })).toEqual({
+    expect(triage({ answer: "duplicate", reason: "same change", duplicateOf: 5 })).toEqual({
       event: { _tag: "NotActionable", rule: "duplicate", reason: "duplicate of #5 (Match names too): same change" },
     });
-    expect(triage({ answer: "no", rule: "duplicate", reason: null, duplicateOf: 9 })).toHaveProperty("refused");
-    expect(triage({ answer: "no", rule: "duplicate", reason: null, duplicateOf: null })).toHaveProperty("refused");
+    expect(triage({ answer: "duplicate", reason: null, duplicateOf: 9 })).toHaveProperty("refused");
+    expect(triage({ answer: "duplicate", reason: null, duplicateOf: null })).toHaveProperty("refused");
+    expect(triage({ answer: "no", rule: "duplicate", reason: "x" })).toHaveProperty("refused");
   });
 });
 
@@ -72,12 +79,17 @@ describe("eventOfPlan", () => {
     plan: "- change Models.swift\n- add a test",
     files: [{ path: "./App/Models.swift", new: false }, { path: "Tests/ModelsTests.swift", new: true }],
     covers: [{ criterion: "c1", by: "the regex in Models.swift" }, { criterion: "c2", by: "ModelsTests" }],
-    tests: ["E160B parses as a code"],
+    properties: [
+      { when: "E160B is read", result: "it parses as a code", why: "else additives read as words", behavior: "new", code: [] },
+      { when: "a plain word is read", result: "it stays a word", why: "else words break", behavior: "existing", code: [{ file: "App/Models.swift", name: "parse" }] },
+    ],
     noTestsWhy: null,
+    api: null,
+    exam: [],
     doneWhen: asGiven,
     tasks: [{ title: "All of it", criteria: ["c1", "c2"], files: ["App/Models.swift", "Tests/ModelsTests.swift"] }],
   };
-  const plan = (form: object, ownerAsked = false) => eventOfPlan(form, criteria, ownerAsked, exists);
+  const plan = (form: object, ownerAsked = false) => eventOfPlan(form, criteria, ownerAsked, { exists, isRule: isRuleOf([]) });
   const problems = (form: object, ownerAsked = false) => {
     const answer = plan(form, ownerAsked);
     return "refused" in answer ? answer.refused : "";
@@ -105,11 +117,29 @@ describe("eventOfPlan", () => {
     expect(problems({ ...good, files: [] })).toContain("files is empty");
   });
 
-  it("needs a test, or a reason for none", () => {
-    expect(problems({ ...good, tests: [] })).toContain("tests is empty");
-    expect(plan({ ...good, tests: [], noTestsWhy: "docs only" })).toHaveProperty("event");
-    expect(plan(good)).toMatchObject({ event: { tests: ["E160B parses as a code"] } });
-    expect(plan({ ...good, tests: [], noTestsWhy: "docs only" })).not.toHaveProperty("event.tests");
+  it("needs properties, or a reason for none, and numbers them p1…", () => {
+    expect(problems({ ...good, properties: [] })).toContain("properties is empty");
+    expect(plan({ ...good, properties: [], noTestsWhy: "docs only" })).toHaveProperty("event");
+    expect(plan({ ...good, properties: [], noTestsWhy: "docs only" })).not.toHaveProperty("event.properties");
+    expect(plan({ ...good, api: "export const parse: (s: string) => Code" })).toMatchObject({
+      event: { properties: [{ id: "p1", behavior: "new" }, { id: "p2", behavior: "existing", code: [{ file: "App/Models.swift", name: "parse" }] }], api: "export const parse: (s: string) => Code" },
+    });
+    const text = "event" in plan(good) ? (plan(good) as { event: { plan: string } }).event.plan : "";
+    expect(text).toContain("- p1 (new): when E160B is read, it parses as a code.");
+  });
+
+  it("lands rule changes first, and keeps rule files out of the build", () => {
+    const exam = [{ path: "./AGENTS.md", change: "say how tests are named", why: "the writer needs it" }];
+    expect(plan({ ...good, exam })).toMatchObject({ event: { exam: [{ path: "AGENTS.md", change: "say how tests are named" }] } });
+    expect(problems({ ...good, exam: [{ path: "App/Models.swift", change: "x", why: "y" }] })).toContain("App/Models.swift is not a rule file");
+    expect(problems({ ...good, exam: [...exam, ...exam] })).toContain("AGENTS.md is in exam twice");
+    expect(problems({ ...good, files: [...good.files, { path: "CLAUDE.md", new: true }] })).toContain("CLAUDE.md judges the work");
+  });
+
+  it("refuses an existing property with no code, and one that checks a file nowhere", () => {
+    const [first, second] = good.properties;
+    expect(problems({ ...good, properties: [first, { ...second, code: [] }] })).toContain("Property 2 is existing");
+    expect(problems({ ...good, properties: [{ ...first, code: [{ file: "App/Gone.swift", name: "x" }] }, second] })).toContain("App/Gone.swift, which is neither");
   });
 
   it("changes the done-when list only when the owner asked, keeping ids and bumping versions", () => {
@@ -147,7 +177,7 @@ describe("eventOfPlan", () => {
   });
 
   it("lists every problem at once, and refuses an empty, sprawling or ill-shaped form", () => {
-    const text = problems({ ...good, plan: "x\n".repeat(80), tests: [], covers: [] });
+    const text = problems({ ...good, plan: "x\n".repeat(80), properties: [], covers: [] });
     expect(text.split("\n- ").length).toBeGreaterThanOrEqual(4);
     expect(problems({ ...good, plan: "  " })).toContain("empty");
     expect(problems({ plan: "only this" })).toContain("does not fit");

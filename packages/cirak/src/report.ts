@@ -29,8 +29,6 @@ export const reportOf = (text: string): { readonly report: Report } | { readonly
 export const deviationsText = (deviations: ReadonlyArray<string>): string =>
   deviations.length ? deviations.map((d) => `- ${d}`).join("\n") : "Followed the plan.";
 
-/** The PR's body: the summary, where it left the plan, mutants no test caught (advice), and the line that closes the issue. Pure. */
-export const prBodyOf = (report: Report, issue: number, mutants: ReadonlyArray<string> = []): string =>
-  `${report.summary}\n\n## Where this left the plan\n\n${deviationsText(report.deviations)}\n\n${
-    mutants.length ? `## Mutants no test caught (advice)\n\n${mutants.map((m) => `- ${m}`).join("\n")}\n\n` : ""
-  }Closes #${issue}\n`;
+/** The PR's body: the summary, where it left the plan, and the line that closes the issue. Pure. */
+export const prBodyOf = (report: Report, issue: number): string =>
+  `${report.summary}\n\n## Where this left the plan\n\n${deviationsText(report.deviations)}\n\nCloses #${issue}\n`;

@@ -39,19 +39,59 @@ export const ownerRulesOf = (text: string): ReadonlyArray<OwnerRule> =>
 export const ownersOf = (rules: ReadonlyArray<OwnerRule>, path: string): ReadonlyArray<string> =>
   rules.findLast((rule) => rule.match.test(path))?.owners ?? [];
 
-export type Owned = { readonly files: readonly [string, ...string[]]; readonly owners: readonly [string, ...string[]] };
+/** A review on GitHub, as the approval reads it. */
+export type Review = { readonly login: string | null; readonly state: string; readonly commit: string | null };
 
 /**
- * The changed files someone other than `me` (a GitHub login, without `@`) owns, and those owners; null when there are
- * none. `me` is who runs çırak: a repo where they own everything never waits on this. Pure.
+ * Whose yes a merge needs, from CODEOWNERS, by tea's rule (code-host-github.ts, `approvedBy`; ship/gate.ts
+ * `BY_APPROVAL`). For each changed file with owners:
+ *
+ *   only `me` owns it        my own yes, in my chat (tea: the sole owner's self-approval at the head)
+ *   someone else owns it     an approving GitHub review of `head` by one of its owners, not by `me` (the PR's author)
+ *
+ *   not_needed   no changed file has an owner
+ *   given        every file has its yes (`mine`: whether I said mine)
+ *   missing      some file waits: `wants` says on whom
+ *   unknown      a file only a team owns has no approving review: code cannot tell who is in the team
+ *
+ * Pure.
  */
-export const ownedOf = (rules: ReadonlyArray<OwnerRule>, files: ReadonlyArray<string>, me: string): Owned | null => {
+export type Approval =
+  | { readonly _tag: "not_needed" | "given" }
+  | { readonly _tag: "missing" | "unknown"; readonly wants: readonly [string, ...string[]] };
+
+export const approvalOf = (
+  rules: ReadonlyArray<OwnerRule>,
+  files: ReadonlyArray<string>,
+  me: string,
+  mine: boolean,
+  reviews: ReadonlyArray<Review>,
+  head: string,
+): Approval => {
   const self = `@${me}`.toLowerCase();
-  const hits = files.flatMap((path) => {
-    const others = ownersOf(rules, path).filter((o) => o.toLowerCase() !== self);
-    return others.length ? [{ path, others }] : [];
-  });
-  const [first, ...rest] = hits.map((h) => h.path);
-  const [owner, ...more] = [...new Set(hits.flatMap((h) => h.others))];
-  return first !== undefined && owner !== undefined ? { files: [first, ...rest], owners: [owner, ...more] } : null;
+  const approvers = new Set(
+    reviews
+      .filter((r) => r.state === "APPROVED" && r.commit === head && r.login !== null && r.login.toLowerCase() !== me.toLowerCase())
+      .map((r) => `@${r.login!.toLowerCase()}`),
+  );
+  const owned = files.map((path) => ({ path, owners: ownersOf(rules, path) })).filter((f) => f.owners.length > 0);
+  if (owned.length === 0) return { _tag: "not_needed" };
+  const missing: Array<string> = [];
+  const unknown: Array<string> = [];
+  for (const f of owned) {
+    const lower = f.owners.map((o) => o.toLowerCase());
+    if (lower.every((o) => o === self)) {
+      if (!mine) missing.push(`your yes for ${f.path} (CODEOWNERS gives it to you)`);
+      continue;
+    }
+    if (lower.some((o) => approvers.has(o))) continue;
+    const others = f.owners.filter((o) => o.toLowerCase() !== self);
+    const line = `an approving GitHub review at ${head.slice(0, 7)} from ${others.join(" or ")} for ${f.path}`;
+    if (others.every((o) => o.includes("/"))) unknown.push(line);
+    else missing.push(line);
+  }
+  const [u, ...us] = unknown;
+  if (u !== undefined) return { _tag: "unknown", wants: [u, ...us] };
+  const [m, ...ms] = missing;
+  return m !== undefined ? { _tag: "missing", wants: [m, ...ms] } : { _tag: "given" };
 };

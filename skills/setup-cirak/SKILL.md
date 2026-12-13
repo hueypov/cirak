@@ -56,12 +56,25 @@ With none, use tea's layout (`.kalfa/…`). Create a folder only when a file goe
   name = "typecheck"
   run = ["npm", "run", "typecheck"]
 
+  [tests]               # TS/JS repos tested with vitest; leave out otherwise
+  # From the repo root; vitest's JSON report goes where {out} stands. Turns on tests first and mutation.
+  run = ["npx", "vitest", "run", "--reporter=json", "--outputFile={out}"]
+  includes = ["**/*.test.ts", "fixtures/**"]   # where the test writer may add files
+
+  [mutation]
+  most = 150           # mutants sampled per run
+  typecheck = ["npx", "tsc", "--noEmit"]       # rejects mutants no build could ship
+
   [ship]
   ask = false          # true: ask the owner before merging
 
   [fix]
-  rounds = 3
+  rounds = 2          # fixes before the owner is asked (tea: 3 builds)
   ```
+
+- **`.cirak/rubrics/<kind>.md`** — only if the owner wants the review to hold more than çırak's default checks: one
+  rubric per kind of file (`code`, `doc`, `skill`), each check as `- **name** — what it asks`. Left out, the default
+  holds. An old `.cirak/rubric.md` still counts for code.
 
 - **`.kalfa/kalfa.toml`** — where records live. In a fabrika-layout repo the paths are `.decisions/`, `.glossary/`,
   `.patterns/`.
