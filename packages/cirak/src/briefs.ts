@@ -75,10 +75,17 @@ If you cannot finish, instead: ${r([])}`;
 
 type FixLane = Extract<Lane, { _tag: "Fix" }>;
 
-const problemOf = (lane: FixLane) =>
-  lane.problem.from === "checks"
-    ? `The checks failed:\n\`\`\`\n${lane.problem.output}\n\`\`\``
-    : `The review asked for these fixes:\n${list(lane.problem.findings)}`;
+const problemOf = (lane: FixLane) => {
+  const problem = lane.problem;
+  switch (problem.from) {
+    case "checks":
+      return `The checks failed:\n\`\`\`\n${problem.output}\n\`\`\``;
+    case "review":
+      return `The review asked for these fixes:\n${list(problem.findings)}`;
+    case "main":
+      return `The default branch moved, and merging it into the PR conflicts in:\n${list(problem.files)}\nRun \`git merge refs/cirak/base\`: code's copy of the default branch, as fetched when it found the conflict. Resolve only the conflicts: keep what both sides meant, change nothing else. Make the checks pass, and commit the merge.`;
+  }
+};
 
 /**
  * A fix sent into the builder's own chat: it already knows the code and its folder. Only

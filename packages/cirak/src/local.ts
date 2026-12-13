@@ -64,6 +64,47 @@ export const pushHead = (at: string, branch: string): void => {
   must(at, "push", "--quiet", "origin", `HEAD:refs/heads/${branch}`);
 };
 
+/** Is the default branch's tip on origin in PR `pr`'s head. Fetches both. */
+export const prHasMain = (root: string, pr: number): boolean =>
+  git(root, "merge-base", "--is-ancestor", fetchBase(root), fetchPr(root, pr)).status === 0;
+
+/** Is code's last fetch of the default branch (`refs/cirak/base`) in `at`'s HEAD. Does not fetch. */
+export const hasFetchedMain = (at: string): boolean => contains(at, "refs/cirak/base");
+
+/** Where a PR stands against the default branch, after `catchUp`. */
+export type CatchUp =
+  /** The default branch is already in the PR. */
+  | { readonly _tag: "Current"; readonly head: string }
+  /** It was not; a clean merge of it was pushed to the PR's branch as `sha`. */
+  | { readonly _tag: "Merged"; readonly sha: string }
+  /** It was not, and merging it conflicts in `files`: nothing was pushed. */
+  | { readonly _tag: "Conflicts"; readonly files: ReadonlyArray<string> };
+
+/**
+ * Takes the default branch into PR `pr` by a merge, never a rebase: the commits checks and review judged stay those
+ * commits, and the branch only moves forward. Merges in a throwaway worktree, so nothing of the owner's moves.
+ */
+export const catchUp = (root: string, pr: number, branch: string): CatchUp => {
+  const base = fetchBase(root);
+  const head = fetchPr(root, pr);
+  if (git(root, "merge-base", "--is-ancestor", base, head).status === 0) return { _tag: "Current", head };
+  mkdirSync(workRoot(), { recursive: true });
+  const at = join(workRoot(), `catchup-${pr}-${process.pid}-${Date.now()}`);
+  must(root, "worktree", "add", "--detach", "--quiet", at, head);
+  try {
+    const merged = git(at, "merge", "--no-ff", "--no-edit", "-m", `Merge the default branch into #${pr}`, base);
+    if (merged.status !== 0) {
+      const files = must(at, "diff", "--name-only", "--diff-filter=U").split("\n").filter(Boolean);
+      if (files.length === 0) throw new GitError(`git merge failed: ${lastLine(merged.stderr || merged.stdout)}`);
+      return { _tag: "Conflicts", files };
+    }
+    pushHead(at, branch);
+    return { _tag: "Merged", sha: headOf(at) };
+  } finally {
+    git(root, "worktree", "remove", "--force", at);
+  }
+};
+
 export type Place = { readonly _tag: "Default" } | { readonly _tag: "Pr"; readonly pr: number };
 
 const workRoot = () => join(home(), "work");

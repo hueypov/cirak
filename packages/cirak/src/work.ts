@@ -7,7 +7,7 @@ import { type AgentLane, briefOf, followUpOf } from "./briefs.ts";
 import { checkPr } from "./check.ts";
 import { Lean, type LeanAsk, type LeanError, READ_TOOLS } from "./lean.ts";
 import { childSpends } from "./logs.ts";
-import { aheadOfBase, contains, headOf, onBase, pushHead, sweep, uncommitted, workspace } from "./local.ts";
+import { aheadOfBase, catchUp, contains, hasFetchedMain, headOf, onBase, prHasMain, pushHead, sweep, uncommitted, workspace } from "./local.ts";
 import { deviationsText, prBodyOf, type Report } from "./report.ts";
 import { eventOfPlan, eventOfTriage, packIntake, planForm, planPrompt, triageForm, triagePrompt } from "./intake.ts";
 import { eventOfReview, gateReview, packReview, reviewForm, reviewPrompt } from "./review.ts";
@@ -54,6 +54,12 @@ const commentOf = (event: Event, lane: Lane): string => {
         return `Plan changes asked: ${event.note}`;
       case "Built":
         return `Built: #${event.pr}.${event.deviations?.length ? `\n\nWhere it left the plan:\n${deviationsText(event.deviations)}` : ""}`;
+      case "CaughtUp":
+        return `Merged the default branch into the PR (no conflicts) at ${short(event.sha)}. Checking again.`;
+      case "MainConflicts":
+        return `The default branch moved and conflicts with the PR in:\n${event.files.map((f) => `- ${f}`).join("\n")}`;
+      case "MainMoved":
+        return "GitHub would not merge: the default branch moved. Catching up and checking again.";
       case "ChecksPassed":
         return `Checks passed at ${short(event.sha)}.`;
       case "ChecksFailed":
@@ -201,6 +207,17 @@ const intake = (t: Target, lane: Extract<Lane, { _tag: "Triage" | "Plan" }>, iss
         );
   }).pipe(Effect.catch((why: string) => Effect.succeed({ _tag: "Stuck", reason: `could not ${lane._tag.toLowerCase()}: ${why}` } satisfies Event)));
 
+/** After code pushes to a PR, GitHub takes a moment to show the new head. Waits up to 30 seconds for it. */
+const untilHeadIs = (t: Target, pr: number, sha: string) =>
+  Effect.gen(function* () {
+    const forge = yield* Forge;
+    for (let tries = 0; tries < 15; tries++) {
+      const seen = yield* forge.pr(t.repo, pr).pipe(Effect.map((p) => p.head), Effect.orElseSucceed(() => null));
+      if (seen === sha) return;
+      yield* Effect.sleep("2 seconds");
+    }
+  });
+
 const runCode = (t: Target, kept: Kept) =>
   Effect.gen(function* () {
     const forge = yield* Forge;
@@ -208,6 +225,22 @@ const runCode = (t: Target, kept: Kept) =>
     if (lane._tag === "Check") {
       const pr = yield* forge.pr(t.repo, lane.pr);
       if (pr.state !== "open") return yield* move(t, kept, { _tag: "Stuck", reason: `PR #${lane.pr} is ${pr.state}` });
+      const caught = yield* tryOr(() => catchUp(t.root, lane.pr, pr.branch)).pipe(
+        Effect.catch((why: string) => Effect.succeed({ _tag: "Failed", why } as const)),
+      );
+      switch (caught._tag) {
+        case "Failed":
+          return yield* move(t, kept, { _tag: "Stuck", reason: `could not take the default branch into PR #${lane.pr}: ${caught.why}` });
+        case "Conflicts": {
+          const [first, ...rest] = caught.files;
+          return yield* move(t, kept, { _tag: "MainConflicts", files: [first!, ...rest] });
+        }
+        case "Merged":
+          yield* untilHeadIs(t, lane.pr, caught.sha);
+          return yield* move(t, kept, { _tag: "CaughtUp", sha: caught.sha });
+        case "Current":
+          break;
+      }
       const result = checkPr(t.root, lane.pr, pr.head, t.config);
       switch (result._tag) {
         case "Green":
@@ -245,7 +278,12 @@ const runCode = (t: Target, kept: Kept) =>
         Effect.tap(() =>
           forge.closeIssue(t.repo, t.issue).pipe(Effect.catch((e) => Effect.logWarning(`merged, but could not close the issue: ${e.why}`))),
         ),
-        Effect.catchTag("ForgeError", (e) => move(t, kept, { _tag: "Stuck", reason: `merge refused: ${e.why}` })),
+        Effect.catchTag("ForgeError", (e) =>
+          Effect.gen(function* () {
+            const behind = yield* tryOr(() => !prHasMain(t.root, lane.pr)).pipe(Effect.orElseSucceed(() => false));
+            return yield* move(t, kept, behind ? { _tag: "MainMoved" } : { _tag: "Stuck", reason: `merge refused: ${e.why}` });
+          }),
+        ),
       );
     }
     return kept;
@@ -421,6 +459,8 @@ export const fixed = (t: Target, at: string, report: Report) =>
       return yield* refuse(
         `your copy does not have the PR's head ${pr.head.slice(0, 7)}: run \`git fetch origin pull/${lane.pr}/head && git rebase FETCH_HEAD\`, then again`,
       );
+    if (lane.problem.from === "main" && !(yield* gitOr(() => hasFetchedMain(at))))
+      return yield* refuse("the default branch is not merged in yet: run `git merge refs/cirak/base`, resolve, commit, then again");
     yield* gitOr(() => pushHead(at, pr.branch));
     return (yield* move(t, kept, { _tag: "Fixed", summary: report.summary, ...(report.deviations.length ? { deviations: report.deviations } : {}) })).lane;
   });

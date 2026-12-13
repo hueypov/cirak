@@ -6,6 +6,9 @@
  *
  *   Triage → Plan → AwaitPlanOk → Build → Check ⇄ Fix ⇄ Review → Ship (→ AwaitShipOk) → Done
  *
+ * Check first takes the default branch in (CaughtUp, or MainConflicts to a fix round); Ship goes back to Check when
+ * GitHub will not merge because the default branch moved (MainMoved).
+ *
  * Any step can end Parked (a person must look) or Closed (triage found nothing to do).
  */
 import { Schema } from "effect";
@@ -22,6 +25,12 @@ export const Event = Schema.Union([
   Schema.TaggedStruct("PlanApproved", {}),
   Schema.TaggedStruct("PlanChangesAsked", { note: Text }),
   Schema.TaggedStruct("Built", { pr: Pr, deviations: Schema.optionalKey(Schema.Array(Text)) }),
+  /** Code merged the default branch into the PR, cleanly, and pushed it as `sha`. */
+  Schema.TaggedStruct("CaughtUp", { sha: Sha }),
+  /** Merging the default branch into the PR conflicts in these files. */
+  Schema.TaggedStruct("MainConflicts", { files: Schema.NonEmptyArray(Text) }),
+  /** GitHub would not merge, and the default branch is not in the PR: catch up and check again. */
+  Schema.TaggedStruct("MainMoved", {}),
   Schema.TaggedStruct("ChecksPassed", { sha: Sha }),
   Schema.TaggedStruct("ChecksFailed", { sha: Sha, output: Text }),
   Schema.TaggedStruct("ReviewPassed", { sha: Sha }),
@@ -43,7 +52,8 @@ export type Brief = { readonly doneWhen: ReadonlyArray<string>; readonly plan: s
 /** Why a fix round was started. */
 export type Problem =
   | { readonly from: "checks"; readonly output: string }
-  | { readonly from: "review"; readonly findings: ReadonlyArray<string> };
+  | { readonly from: "review"; readonly findings: ReadonlyArray<string> }
+  | { readonly from: "main"; readonly files: ReadonlyArray<string> };
 
 export type Lane =
   | { readonly _tag: "Triage" }
@@ -121,6 +131,8 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
     case "Check":
       if (event._tag === "ChecksPassed") return { ...lane, _tag: "Review", sha: event.sha };
       if (event._tag === "ChecksFailed") return fix(lane, { from: "checks", output: event.output }, rules);
+      if (event._tag === "CaughtUp") return lane;
+      if (event._tag === "MainConflicts") return fix(lane, { from: "main", files: event.files }, rules);
       return refuse();
     case "Review":
       if (event._tag === "ReviewPassed") {
@@ -140,7 +152,7 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
       return refuse();
     case "Ship":
       if (event._tag === "Merged") return { _tag: "Done", pr: lane.pr, sha: event.sha };
-      if (event._tag === "HeadMoved") return { _tag: "Check", brief: lane.brief, pr: lane.pr, round: lane.round };
+      if (event._tag === "HeadMoved" || event._tag === "MainMoved") return { _tag: "Check", brief: lane.brief, pr: lane.pr, round: lane.round };
       return refuse();
     case "Parked": {
       if (event._tag !== "Resumed") return refuse();
