@@ -2,7 +2,8 @@
  * What the commands do with a lane: move it by one event and tell GitHub, run the code steps, and say what is next.
  * `next` runs every code step (checks, merge) itself and stops only where an agent or a person must act.
  */
-import { Effect } from "effect";
+import { Effect, Fiber } from "effect";
+import { CODE_TTL, claimOf, holds, WAIT_TTL } from "./lock.ts";
 import { type AgentLane, briefOf, followUpOf } from "./briefs.ts";
 import { checkAt, runCheck } from "./check.ts";
 import { isTestPath, silentTestChanges } from "./tests.ts";
@@ -702,42 +703,78 @@ const keepChildSpends = (t: Target) =>
     for (const spend of childSpends(t.root, issue.url)) yield* store.spend(t.repo, t.issue, spend);
   }).pipe(Effect.catch((e) => Effect.logWarning(`could not read the children's spend: ${e.why}`)));
 
-/** Runs code steps until an agent or a person must act, and says what that is. */
 /**
- * Gives the issue's lane to the operator `id`, so two operators never run one lane. Refused while another holds it,
- * unless `takeOver`: the owner says the other is gone.
+ * Gives the issue's lane to the operator `id` for `ttl`, by its lease (lock.ts), so two operators never run one lane.
+ * Refused while another holds a lease that has not run out, unless `takeOver`: the owner says the other is gone.
+ * Answers the lease's fence.
  */
-export const claim = (t: Target, id: string, takeOver: boolean) =>
+export const claim = (t: Target, id: string, takeOver: boolean, ttl = CODE_TTL) =>
   Effect.gen(function* () {
     const store = yield* Store;
-    const now = yield* store.holder(t.repo, t.issue);
-    if (now !== null && now !== id && !takeOver)
+    const { lease, rev } = yield* store.lease(t.repo, t.issue);
+    const got = claimOf(lease, id, Date.now(), ttl, takeOver);
+    if ("held" in got)
       return yield* refuse(
-        `issue #${t.issue} is run by another operator (${now.slice(0, 8)}). If that one is gone, take it over: cirak operator --issue ${t.issue} --take-over`,
+        `issue #${t.issue} is run by another operator (${got.held.slice(0, 8)}) until ${new Date(got.until).toISOString()}. If that one is gone, wait for its lease to run out, or take it over now: cirak operator --issue ${t.issue} --take-over`,
       );
-    if (now !== id) yield* store.hold(t.repo, t.issue, id);
+    yield* store.hold(t.repo, t.issue, got.lease, rev);
+    return got.lease.fence;
   });
 
-/** `operator`: the id of the operator running `next`, which must hold the lane; null when the owner runs it by hand. */
+/** Lets the lane go, if `id` holds it. */
+const release = (t: Target, id: string) =>
+  Effect.gen(function* () {
+    const store = yield* Store;
+    const { lease, rev } = yield* store.lease(t.repo, t.issue);
+    if (lease?.holder === id) yield* store.hold(t.repo, t.issue, { holder: null, until: 0, fence: lease.fence }, rev);
+  });
+
+/** Refused when `id` no longer holds the lane under `fence`: another operator took it, and this one must write nothing more. */
+const stillHolds = (t: Target, id: string, fence: number) =>
+  Effect.gen(function* () {
+    const { lease } = yield* (yield* Store).lease(t.repo, t.issue);
+    if (!holds(lease, id, fence, Date.now()))
+      return yield* refuse(`this operator no longer holds issue #${t.issue}'s lane: ${lease?.holder ? `operator ${lease.holder.slice(0, 8)} took it over` : "its lease ran out"}. Stop here.`);
+  });
+
+/**
+ * Runs code steps until an agent or a person must act, and says what that is. `operator`: the id of the operator
+ * running it, which must hold the lane; null when the owner runs it by hand. While code runs, the lease is renewed every
+ * third of its time; when an agent or a person has the step, it is held for as long as they may take.
+ */
 export const next = (t: Target, operator: string | null = null) =>
   Effect.gen(function* () {
     const store = yield* Store;
     const forge = yield* Forge;
-    if (operator !== null) yield* claim(t, operator, false);
+    const fence = operator === null ? null : yield* claim(t, operator, false);
+    const renewing =
+      operator === null
+        ? null
+        : yield* Effect.forkChild(Effect.forever(Effect.sleep(CODE_TTL / 3).pipe(Effect.andThen(claim(t, operator, false)))));
+    const guard = operator === null || fence === null ? Effect.void : stillHolds(t, operator, fence);
     let kept = yield* store.read(t.repo, t.issue, rulesOf(t.config));
     if (kept.events.length === 0) {
       yield* forge
         .setLabel(t.repo, t.issue, labelOf(kept.lane), LABEL_PREFIX)
         .pipe(Effect.catch((e) => Effect.logWarning(`could not label the issue: ${e.why}`)));
     }
+    let waiting: string | null = null;
     while (moverOf(kept.lane) === "code") {
+      yield* guard;
       const ran = yield* runCode(t, kept);
-      if ("waiting" in ran) return { mover: "wait", step: kept.lane._tag, at: kept.events.length, why: ran.waiting } satisfies Next;
+      if ("waiting" in ran) {
+        waiting = ran.waiting;
+        break;
+      }
       kept = ran;
     }
-    if (moverOf(kept.lane) === "nobody") yield* keepChildSpends(t);
-    if (moverOf(kept.lane) === "nobody") sweep(t.root, t.repo, t.issue, kept.lane._tag === "Done" ? kept.lane.pr : null);
-    if (moverOf(kept.lane) === "nobody" && operator !== null) yield* store.hold(t.repo, t.issue, null);
+    if (renewing !== null) yield* Fiber.interrupt(renewing);
+    yield* guard;
+    const mover = moverOf(kept.lane);
+    if (mover === "nobody") yield* keepChildSpends(t);
+    if (mover === "nobody") sweep(t.root, t.repo, t.issue, kept.lane._tag === "Done" ? kept.lane.pr : null);
+    if (operator !== null) yield* mover === "nobody" ? release(t, operator) : claim(t, operator, false, waiting === null ? WAIT_TTL : CODE_TTL);
+    if (waiting !== null) return { mover: "wait", step: kept.lane._tag, at: kept.events.length, why: waiting } satisfies Next;
     return yield* answer(t, kept);
   });
 
