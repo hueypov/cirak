@@ -161,11 +161,11 @@ export type Mover = "agent" | "code" | "person" | "nobody";
 
 export const moverOf = (lane: Lane): Mover => {
   switch (lane._tag) {
-    case "Triage":
-    case "Plan":
     case "Build":
     case "Fix":
       return "agent";
+    case "Triage":
+    case "Plan":
     case "Check":
     case "Review":
     case "Ship":
@@ -180,10 +180,8 @@ export const moverOf = (lane: Lane): Mover => {
   }
 };
 
-/** The events an agent may record at each agent step (Review is run by code, lean, and answers a form instead). Anything else is refused before it reaches the ledger. */
+/** The events an agent may record at each agent step (Triage, Plan and Review are run by code, lean, and answer a form instead). Anything else is refused before it reaches the ledger. */
 export const agentEvents = {
-  Triage: ["Triaged", "NotActionable", "Stuck"],
-  Plan: ["Planned", "Stuck"],
   Build: ["Built", "Stuck"],
   Fix: ["Fixed", "Stuck"],
 } as const satisfies Partial<Record<Step, ReadonlyArray<EventTag>>>;

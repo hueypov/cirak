@@ -27,7 +27,7 @@ export type ReviewPack = {
   readonly rules: ReadonlyArray<{ readonly file: string; readonly text: string }>;
 };
 
-const RULE_FILES = ["AGENTS.md", "CLAUDE.md", ".kalfa/kalfa.toml"];
+export const RULE_FILES = ["AGENTS.md", "CLAUDE.md", ".kalfa/kalfa.toml"];
 
 /** A diff longer than this is not one review's work: the lane stops and asks. */
 export const MAX_DIFF = 300_000;
@@ -69,7 +69,7 @@ export const gateReview = (pack: ReviewPack): string | null => {
 };
 
 /** A fence longer than any run of backticks in the text, so nothing inside can close it. */
-const fenced = (text: string, lang = "") => {
+export const fenced = (text: string, lang = "") => {
   const longest = Math.max(2, ...[...text.matchAll(/`+/g)].map((run) => run[0].length));
   const fence = "`".repeat(longest + 1);
   return `${fence}${lang}\n${text.replace(/\n+$/, "")}\n${fence}`;

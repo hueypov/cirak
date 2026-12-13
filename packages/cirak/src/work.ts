@@ -7,6 +7,7 @@ import { type AgentLane, briefOf, followUpOf } from "./briefs.ts";
 import { checkPr } from "./check.ts";
 import { Lean, type LeanAsk, type LeanError, READ_TOOLS } from "./lean.ts";
 import { sweep, workspace } from "./local.ts";
+import { eventOfPlan, eventOfTriage, packIntake, planForm, planPrompt, triageForm, triagePrompt } from "./intake.ts";
 import { eventOfReview, gateReview, packReview, reviewForm, reviewPrompt } from "./review.ts";
 import { type AgentStep, type Config, rulesOf, type Target as T3Target, targetOf } from "./config.ts";
 import { Forge, type Repo } from "./forge.ts";
@@ -172,6 +173,16 @@ const review = (t: Target, lane: Extract<Lane, { _tag: "Review" }>, issue: { tit
     );
   }).pipe(Effect.catch((why: string) => Effect.succeed({ _tag: "Stuck", reason: `could not review: ${why}` } satisfies Event)));
 
+/** Triage or plan, run lean at the default branch's tip. */
+const intake = (t: Target, lane: Extract<Lane, { _tag: "Triage" | "Plan" }>, issue: { title: string; body: string }) =>
+  Effect.gen(function* () {
+    const pack = yield* tryOr(() => packIntake(t.root, { number: t.issue, title: issue.title, body: issue.body }));
+    const cwd = yield* tryOr(() => workspace(t.root, t.repo, t.issue, lane._tag, { _tag: "Default" }));
+    return lane._tag === "Triage"
+      ? yield* runLean(t, "Triage", "triage", { cwd, tools: READ_TOOLS, prompt: triagePrompt(pack), form: triageForm }, eventOfTriage)
+      : yield* runLean(t, "Plan", "plan", { cwd, tools: READ_TOOLS, prompt: planPrompt(pack, lane.doneWhen, lane.note), form: planForm }, eventOfPlan);
+  }).pipe(Effect.catch((why: string) => Effect.succeed({ _tag: "Stuck", reason: `could not ${lane._tag.toLowerCase()}: ${why}` } satisfies Event)));
+
 const runCode = (t: Target, kept: Kept) =>
   Effect.gen(function* () {
     const forge = yield* Forge;
@@ -193,6 +204,11 @@ const runCode = (t: Target, kept: Kept) =>
         case "Broken":
           return yield* move(t, kept, { _tag: "Stuck", reason: result.why });
       }
+    }
+    if (lane._tag === "Triage" || lane._tag === "Plan") {
+      const issue = yield* forge.issue(t.repo, t.issue);
+      if (!issue.open) return yield* move(t, kept, { _tag: "Stuck", reason: `issue #${t.issue} is closed` });
+      return yield* move(t, kept, yield* intake(t, lane, issue));
     }
     if (lane._tag === "Review") {
       const pr = yield* forge.pr(t.repo, lane.pr);
@@ -243,8 +259,6 @@ export type Next =
   | { readonly mover: "nobody"; readonly step: Step; readonly at: number; readonly result: string };
 
 const stepModel: Record<AgentLane["_tag"], AgentStep> = {
-  Triage: "triage",
-  Plan: "plan",
   Build: "build",
   Fix: "fix",
 };
@@ -255,8 +269,6 @@ const answer = (t: Target, kept: Kept) =>
     const lane = kept.lane;
     const at = kept.events.length;
     switch (lane._tag) {
-      case "Triage":
-      case "Plan":
       case "Build":
       case "Fix": {
         const info = yield* forge.issue(t.repo, t.issue);
@@ -298,6 +310,8 @@ const answer = (t: Target, kept: Kept) =>
         } satisfies Next;
       case "Closed":
         return { mover: "nobody", step: lane._tag, at, result: `closed: ${lane.reason}` } satisfies Next;
+      case "Triage":
+      case "Plan":
       case "Check":
       case "Review":
       case "Ship":

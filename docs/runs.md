@@ -58,3 +58,15 @@ The lean reviewer (`claude -p`, Read/Grep/Glob only, code-packed diff and rules,
 | lean, Opus, high effort | $0.34 | yes, same finding plus E150B/E472B |
 
 So review defaults to high effort. One sample: watch the next lanes.
+
+## Lean triage and plan trial — 2026-12-13
+
+IngredientScanner#2 (unit tests for matching), at the default branch's tip, code-packed issue + rules + file list:
+
+| Step | Model | T3 child (#3's lane) | Lean |
+|---|---|---|---|
+| triage | Haiku | $0.01 | $0.004 |
+| plan | Opus | $0.55 | $0.15 |
+
+Both answers were sound: six checkable done-when lines (one of them flags a bullet with no code behind it), and a
+40-line plan that names the files, five tests, the check command and the risks.
