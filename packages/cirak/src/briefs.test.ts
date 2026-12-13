@@ -4,8 +4,8 @@ import { type Config, defaults } from "./config.ts";
 import { criteriaOf } from "./criteria.ts";
 
 const repo = { owner: "o", name: "r" };
-const brief = { criteria: criteriaOf(["it works"]), plan: "do it", tasks: [], deviations: [] };
-const fix = { _tag: "Fix", brief, pr: 7, round: 1, problem: { from: "review", findings: ["a.ts:1 — x — y"] } } as const;
+const brief = { criteria: criteriaOf(["it works"]), plan: "do it", tasks: [], deviations: [], properties: [], api: null, tests: null };
+const fix = { _tag: "Fix", brief, pr: 7, round: 1, opens: [], task: null, problem: { from: "review", findings: ["a.ts:1 — x — y"] } } as const;
 const same: Config = {
   ...defaults,
   agents: { ...defaults.agents, build: { ...defaults.agents.build, model: "claude:claude-opus-5-5" }, fix: { ...defaults.agents.fix, model: "claude:claude-opus-5-5" } },
@@ -32,7 +32,7 @@ describe("briefOf", () => {
     { title: "Model", criteria: ["c1"], files: ["a.ts"] },
     { title: "Screen", criteria: ["c2"], files: ["b.ts"] },
   ];
-  const split = { criteria: criteriaOf(["one", "two"]), plan: "plan", tasks, deviations: [] };
+  const split = { criteria: criteriaOf(["one", "two"]), plan: "plan", tasks, deviations: [], properties: [], api: null, tests: null };
 
   it("gives a whole plan to one builder", () => {
     const text = briefOf({ _tag: "Build", brief, task: 0 }, repo, 3, info, same);
@@ -43,7 +43,7 @@ describe("briefOf", () => {
   it("gives each task of a split plan its own builder, building on the last", () => {
     const first = briefOf({ _tag: "Build", brief: split, task: 0 }, repo, 3, info, same);
     expect(first).toContain('Build task 1 only: "Model"');
-    expect(first).toContain("starts the next task from your commits");
+    expect(first).toContain("starts the next task from them");
     const second = briefOf({ _tag: "Build", brief: split, task: 1 }, repo, 3, info, same);
     expect(second).toContain("tasks 1–1 built and committed");
     expect(second).toContain("This is the last task");

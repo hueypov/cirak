@@ -3,7 +3,27 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { aheadOfBase, catchUp, committed, contains, headOf, prHasMain, pushHead, sweep, uncommitted, workspace } from "./local.ts";
+import {
+  aheadOfBase,
+  catchUp,
+  commitFiles,
+  committed,
+  filesAt,
+  textAt,
+  contains,
+  fetchBase,
+  replays,
+  testedOn,
+  headOf,
+  type LaneHome,
+  prHasMain,
+  publishLane,
+  saveLane,
+  sweep,
+  tipOf,
+  uncommitted,
+  workspace,
+} from "./local.ts";
 
 const made: Array<string> = [];
 const sh = (cwd: string, ...args: ReadonlyArray<string>) =>
@@ -22,7 +42,7 @@ afterEach(() => {
   made.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true }));
 });
 
-/** An origin with main and PRs #1 and #2, each writing its own `who`, and the owner's project folder on a branch of their own. */
+/** An origin with main and lanes 1 and 2 (PRs #1 and #2), each writing its own `who`, and the owner's project folder on a branch of their own. */
 const world = () => {
   const dir = mkdtempSync(join(tmpdir(), "cirak-local-test-"));
   made.push(dir);
@@ -38,10 +58,10 @@ const world = () => {
   commit("main");
   sh(work, "push", "-q", origin, "main");
   commit("pr1");
-  sh(work, "push", "-q", origin, "HEAD:refs/pull/1/head");
+  sh(work, "push", "-q", origin, "HEAD:refs/pull/1/head", "HEAD:refs/heads/lane-1");
   sh(work, "reset", "-q", "--hard", "HEAD~1");
   commit("pr2");
-  sh(work, "push", "-q", origin, "HEAD:refs/pull/2/head");
+  sh(work, "push", "-q", origin, "HEAD:refs/pull/2/head", "HEAD:refs/heads/lane-2");
   const project = join(dir, "project");
   execFileSync("git", ["clone", "-q", origin, project]);
   sh(project, "switch", "-q", "-c", "mine");
@@ -50,12 +70,14 @@ const world = () => {
 };
 
 const repo = { owner: "o", name: "r" };
+const published = (issue: number): LaneHome => ({ issue, branch: `lane-${issue}`, published: true });
+const onLane = (issue: number) => ({ _tag: "Lane", home: published(issue) }) as const;
 
 describe("workspace", () => {
-  it("gives each PR's step its own copy at that PR's head, and leaves the owner's folder alone", () => {
+  it("gives each lane's step its own copy at that lane's head, and leaves the owner's folder alone", () => {
     const { project } = world();
-    const one = workspace(project, repo, 1, "Fix", { _tag: "Pr", pr: 1 });
-    const two = workspace(project, repo, 2, "Fix", { _tag: "Pr", pr: 2 });
+    const one = workspace(project, repo, 1, "Fix", onLane(1));
+    const two = workspace(project, repo, 2, "Fix", onLane(2));
     const base = workspace(project, repo, 3, "Build", { _tag: "Default" });
     expect(readFileSync(join(one, "who"), "utf8")).toBe("pr1");
     expect(readFileSync(join(two, "who"), "utf8")).toBe("pr2");
@@ -64,14 +86,14 @@ describe("workspace", () => {
     expect(readFileSync(join(project, "who"), "utf8")).toBe("my own edit");
   });
 
-  it("sweep removes one issue's copies and its PR ref, and no other", () => {
+  it("sweep removes one issue's copies and its lane ref, and no other", () => {
     const { project } = world();
-    const one = workspace(project, repo, 1, "Fix", { _tag: "Pr", pr: 1 });
-    const two = workspace(project, repo, 2, "Fix", { _tag: "Pr", pr: 2 });
+    const one = workspace(project, repo, 1, "Fix", onLane(1));
+    const two = workspace(project, repo, 2, "Fix", onLane(2));
     expect(sweep(project, repo, 1, 1)).toBe(1);
     expect(existsSync(one)).toBe(false);
     expect(existsSync(two)).toBe(true);
-    expect(sh(project, "for-each-ref", "--format=%(refname)", "refs/cirak/pr")).toBe("refs/cirak/pr/2");
+    expect(sh(project, "for-each-ref", "--format=%(refname)", "refs/cirak/lane")).toBe("refs/cirak/lane/2");
   });
 });
 
@@ -83,8 +105,8 @@ describe("committed", () => {
   });
 });
 
-describe("pushing a step's work", () => {
-  it("sees uncommitted work, counts commits on top of main, and pushes HEAD to a branch", () => {
+describe("saving a step's work", () => {
+  it("keeps a lane on this machine until it is published, then on origin", () => {
     const { project } = world();
     const at = workspace(project, repo, 4, "Build", { _tag: "Default" });
     expect(aheadOfBase(at)).toBe(0);
@@ -93,15 +115,31 @@ describe("pushing a step's work", () => {
     sh(at, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qam", "build");
     expect(uncommitted(at)).toEqual([]);
     expect(aheadOfBase(at)).toBe(1);
-    pushHead(at, "huey/cirak-4");
+    const home: LaneHome = { issue: 4, branch: "huey/cirak-4", published: false };
+    saveLane(project, home, headOf(at));
+    expect(tipOf(project, home)).toBe(headOf(at));
+    expect(sh(project, "ls-remote", "origin", "refs/heads/huey/cirak-4")).toBe("");
+    publishLane(project, home, headOf(at));
     expect(sh(project, "ls-remote", "origin", "refs/heads/huey/cirak-4").split("\t")[0]).toBe(headOf(at));
+    expect(tipOf(project, { ...home, published: true })).toBe(headOf(at));
   });
 
-  it("knows whether a copy has a PR's head", () => {
+  it("refuses a push from an agent's copy, and leaves code's own pushes alone", () => {
     const { project } = world();
-    const one = workspace(project, repo, 1, "Fix", { _tag: "Pr", pr: 1 });
+    const at = workspace(project, repo, 5, "Build", { _tag: "Default" });
+    writeFileSync(join(at, "who"), "built");
+    sh(at, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qam", "build");
+    expect(() => sh(at, "push", "-q", "origin", "HEAD:refs/heads/sneaky")).toThrow();
+    expect(sh(project, "ls-remote", "origin", "refs/heads/sneaky")).toBe("");
+    publishLane(project, { issue: 5, branch: "lane-5", published: false }, headOf(at));
+    expect(sh(project, "ls-remote", "origin", "refs/heads/lane-5").split("\t")[0]).toBe(headOf(at));
+  });
+
+  it("knows whether a copy has a lane's head", () => {
+    const { project } = world();
+    const one = workspace(project, repo, 1, "Fix", onLane(1));
     const pr1 = headOf(one);
-    const two = workspace(project, repo, 2, "Fix", { _tag: "Pr", pr: 2 });
+    const two = workspace(project, repo, 2, "Fix", onLane(2));
     expect(contains(one, pr1)).toBe(true);
     expect(contains(two, pr1)).toBe(false);
   });
@@ -142,10 +180,34 @@ const forked = () => {
   return { origin, project, onMain };
 };
 
+const feat: LaneHome = { issue: 1, branch: "feat", published: true };
+
+describe("carrying a review across a moved main (tea's carry)", () => {
+  it("carries it when the head only took main in, and not after a hand edit", () => {
+    const { origin, project, onMain } = forked();
+    const oldBase = fetchBase(project);
+    const reviewed = sh(origin, "rev-parse", "refs/heads/feat");
+    expect(testedOn(project, reviewed)).toBe(oldBase);
+    onMain("b", "new on main");
+    const caught = catchUp(project, feat);
+    if (caught._tag !== "Merged") throw new Error(caught._tag);
+    const newBase = sh(project, "rev-parse", "refs/cirak/base");
+    expect(newBase).not.toBe(oldBase);
+    expect(testedOn(project, caught.sha)).toBe(newBase);
+    const given = { head: reviewed, base: oldBase };
+    expect(replays(project, given, { head: caught.sha, base: newBase })).toBe(true);
+    sh(project, "fetch", "-q", "origin", "refs/heads/feat:refs/test/feat");
+    sh(project, "switch", "-q", "--detach", "refs/test/feat");
+    writeFileSync(join(project, "a"), "edited by hand");
+    sh(project, "commit", "-q", "-am", "hand edit");
+    expect(replays(project, given, { head: sh(project, "rev-parse", "HEAD"), base: newBase })).toBe(false);
+  });
+});
+
 describe("catchUp", () => {
   it("does nothing when the default branch is already in the PR", () => {
     const { project } = forked();
-    expect(catchUp(project, 1, "feat")._tag).toBe("Current");
+    expect(catchUp(project, feat)._tag).toBe("Current");
     expect(prHasMain(project, 1)).toBe(true);
   });
 
@@ -153,7 +215,7 @@ describe("catchUp", () => {
     const { origin, project, onMain } = forked();
     onMain("b", "new on main");
     expect(prHasMain(project, 1)).toBe(false);
-    const caught = catchUp(project, 1, "feat");
+    const caught = catchUp(project, feat);
     expect(caught._tag).toBe("Merged");
     const pushed = sh(origin, "rev-parse", "refs/heads/feat");
     expect(caught).toEqual({ _tag: "Merged", sha: pushed });
@@ -162,9 +224,21 @@ describe("catchUp", () => {
     expect(sh(origin, "rev-list", "--parents", "-n", "1", pushed).split(" ")).toHaveLength(3);
   });
 
+  it("merges into a lane not yet published on this machine only", () => {
+    const { origin, project, onMain } = forked();
+    const before = sh(origin, "rev-parse", "refs/heads/feat");
+    const home: LaneHome = { issue: 9, branch: "feat", published: false };
+    saveLane(project, home, sh(project, "rev-parse", "origin/feat"));
+    onMain("b", "new on main");
+    const caught = catchUp(project, home);
+    expect(caught._tag).toBe("Merged");
+    expect(tipOf(project, home)).toBe(caught._tag === "Merged" ? caught.sha : "");
+    expect(sh(origin, "rev-parse", "refs/heads/feat")).toBe(before);
+  });
+
   it("starts a later task's copy from the lane's branch, and sweep drops its ref", () => {
     const { project } = forked();
-    const at = workspace(project, repo, 1, "Build", { _tag: "Lane", branch: "feat" });
+    const at = workspace(project, repo, 1, "Build", { _tag: "Lane", home: feat });
     expect(readFileSync(join(at, "a"), "utf8")).toBe("feat");
     sweep(project, repo, 1, null);
     expect(sh(project, "for-each-ref", "refs/cirak/lane")).toBe("");
@@ -174,8 +248,35 @@ describe("catchUp", () => {
     const { origin, project, onMain } = forked();
     const before = sh(origin, "rev-parse", "refs/heads/feat");
     onMain("a", "main's own change");
-    expect(catchUp(project, 1, "feat")).toEqual({ _tag: "Conflicts", files: ["a"] });
+    expect(catchUp(project, feat)).toEqual({ _tag: "Conflicts", files: ["a"] });
     expect(sh(origin, "rev-parse", "refs/heads/feat")).toBe(before);
     expect(sh(project, "worktree", "list").split("\n")).toHaveLength(1);
+  });
+});
+
+describe("commitFiles", () => {
+  it("commits whole files on a commit with no checkout, and moves nothing", () => {
+    const { project } = world();
+    const base = fetchBase(project);
+    const head = sh(project, "rev-parse", "HEAD");
+    const sha = commitFiles(project, base, [{ path: "src/a.test.ts", text: "it works\n" }, { path: "who", text: "tests\n" }], "Tests first");
+    expect(sh(project, "rev-parse", `${sha}^`)).toBe(base);
+    expect(textAt(project, sha, "src/a.test.ts")).toBe("it works\n");
+    expect(textAt(project, sha, "who")).toBe("tests\n");
+    expect(textAt(project, sha, "gone")).toBeNull();
+    expect(filesAt(project, sha)).toEqual(["src/a.test.ts", "who"]);
+    expect(sh(project, "rev-parse", "HEAD")).toBe(head);
+    expect(uncommitted(project)).toEqual(["M who"]);
+  });
+
+  it("makes a merge commit: the first commit's tree with the files on it, and both as parents", () => {
+    const { project } = world();
+    const base = fetchBase(project);
+    const pr2 = sh(project, "rev-parse", "origin/lane-2");
+    const ours = commitFiles(project, base, [{ path: "rules.md", text: "v1\n" }], "rules");
+    const merged = commitFiles(project, pr2, [{ path: "rules.md", text: "v1\n" }], "take main in", [ours, pr2]);
+    expect(sh(project, "rev-list", "--parents", "-n", "1", merged).split(" ").slice(1)).toEqual([ours, pr2]);
+    expect(textAt(project, merged, "who")).toBe("pr2");
+    expect(textAt(project, merged, "rules.md")).toBe("v1\n");
   });
 });

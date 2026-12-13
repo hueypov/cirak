@@ -7,7 +7,7 @@ import { Store, testLayer } from "./store.ts";
 
 const repo: Repo = { owner: "acme", name: "web" };
 const other: Repo = { owner: "acme", name: "api" };
-const rules: Rules = { rounds: 3, askBeforeShip: false };
+const rules: Rules = { rounds: 3, askBeforeShip: false, testsFirst: false, mutation: false };
 const run = <A, E>(effect: Effect.Effect<A, E, Store>) =>
   Effect.runPromise(effect.pipe(Effect.provide(testLayer.pipe(Layer.provide(MemoryLedger.layer())))));
 
@@ -49,5 +49,38 @@ describe("store", () => {
     );
     expect(outcome.refused.why).toMatch(/does not take Built/);
     expect(outcome.after).toBe(0);
+  });
+
+  it("keeps ratings per repo, oldest first", async () => {
+    const kept = await run(
+      Effect.gen(function* () {
+        const store = yield* Store;
+        yield* store.rate(repo, { issue: 1, at: 5, finding: 1, rule: "bug", as: "noise" });
+        yield* store.rate(repo, { issue: 1, at: 5, finding: 2, rule: "bug", as: "fix" });
+        yield* store.rate(other, { issue: 1, at: 5, finding: 1, rule: "bug", as: "fix" });
+        return yield* store.ratings(repo);
+      }),
+    );
+    expect(kept.map((r) => r.as)).toEqual(["noise", "fix"]);
+  });
+
+  it("keeps each issue's lease, and takes a new one only at the revision it was read at", async () => {
+    const seen = await run(
+      Effect.gen(function* () {
+        const store = yield* Store;
+        const before = yield* store.lease(repo, 7);
+        yield* store.hold(repo, 7, { holder: "op-a", until: 10, fence: 1 }, before.rev);
+        yield* store.hold(repo, 8, { holder: "op-b", until: 10, fence: 1 }, 0);
+        const held = yield* store.lease(repo, 7);
+        const raced = yield* store.hold(repo, 7, { holder: "op-c", until: 10, fence: 2 }, before.rev).pipe(Effect.flip);
+        return { before: before.lease, held: held.lease, raced: raced.why, other: (yield* store.lease(repo, 8)).lease?.holder };
+      }),
+    );
+    expect(seen).toEqual({
+      before: null,
+      held: { holder: "op-a", until: 10, fence: 1 },
+      raced: "another operator took the lane at the same moment",
+      other: "op-b",
+    });
   });
 });

@@ -4,7 +4,7 @@ import { readyToMerge } from "./ready.ts";
 
 const sha = "a".repeat(40);
 const criteria = criteriaOf(["one", "two"]);
-const proof = { pr: 7, sha, criteria, judged: [{ id: "c1", version: 1 }, { id: "c2", version: 1 }], head: sha };
+const proof = { pr: 7, sha, criteria, judged: [{ id: "c1", version: 1 }, { id: "c2", version: 1 }], head: sha, ci: "Green" as const, tested: "m", tip: "m" };
 
 describe("readyToMerge", () => {
   it("is ready only with a pass for every line at its current version, at the reviewed head", () => {
@@ -15,11 +15,23 @@ describe("readyToMerge", () => {
     const answer = readyToMerge({
       ...proof,
       head: "b".repeat(40),
+      ci: "Pending",
       criteria: [criteria[0]!, { ...criteria[1]!, version: 2 }, { id: "c3", version: 1, text: "three" }],
     });
     expect(answer).toEqual({
-      not: ["the PR is at bbbbbbb, not the reviewed aaaaaaa", "c2 passed at v1, but it is v2 now", "no passing review row for c3"],
+      not: ["the PR is at bbbbbbb, not the reviewed aaaaaaa", "GitHub's CI is still running", "c2 passed at v1, but it is v2 now", "no passing review row for c3"],
     });
+  });
+
+  it("is never ready when main moved on after the head was tested", () => {
+    expect(readyToMerge({ ...proof, tested: "1111111aaa", tip: "2222222bbb" })).toEqual({
+      not: ["main moved to 2222222 after the head was tested on 1111111"],
+    });
+  });
+
+  it("is ready on a repo with no CI, and never on red CI", () => {
+    expect(readyToMerge({ ...proof, ci: "None" })).toHaveProperty("ready");
+    expect(readyToMerge({ ...proof, ci: "Red" })).toEqual({ not: ["GitHub's CI is red"] });
   });
 
   it("is never ready on an old review that judged nothing", () => {

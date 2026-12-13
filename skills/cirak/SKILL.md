@@ -8,8 +8,15 @@ description: Hand an issue to çırak and carry it to a merged PR — triage, pl
 You are the owner's chat. You file the issue, start the operator, and relay what only the owner can answer. You never
 build, review or merge yourself: `cirak` decides every step. Triage, plan, checks and review run inside `cirak next` as
 lean runs; build and fix run as T3 children on their own models. A big plan may split into up to 4 tasks, each
-built by a fresh child, one after another; the owner still approves the plan once. Before the checks, code merges the
-default branch into the PR; a conflict becomes a fix round.
+built by a fresh child, one after another; the owner still approves the plan once. Rule changes the plan lists
+(AGENTS.md, `.cirak.toml`, CI, CODEOWNERS, …) land first, in a PR of their own: code checks and reviews it, then it merges only after the owner's yes.
+When the plan has properties and
+the repo sets `[tests] run`, a lean test writer writes one test per property before any build, and code runs them on the
+default branch: a new property's test must fail there, an existing one's must pass. After the checks pass, code mutates
+the added lines (Stryker); every mutant that lives goes back to the test writer. A failed review goes to the test
+writer first too: one test per finding, which must fail, and the fix may not change them. The work stays on this machine
+until checks and review pass; only then does code push it and open the PR. Before the checks, code merges the default
+branch into the work; a conflict becomes a fix round.
 
 ## Before anything
 
@@ -40,13 +47,29 @@ instead of starting a new one (below).
 
 Its answer is one line of JSON from `cirak next` (or `cirak failed: …`). Act on `mover`:
 
+- **person, step AwaitAnswer** — triage needs something only the owner knows. Ask them the question (`ask`) as
+  it is, in one message. When they answer, run `cirak answer --issue <N> --text "<their words>"`, then continue the
+  operator: triage runs again with the answer.
 - **person, step AwaitPlanOk** — show the plan (`ask`) to the owner, short, and ask: "Build this?" On their yes, run
   `cirak approve --issue <N>`; on changes, `cirak changes --issue <N> --note "<their words>"`. Then continue the
   operator.
-- **person, step AwaitShipOk** — ask "Merge #<pr>?" On yes, `cirak approve --issue <N>`, then continue the operator.
-- **person, step Parked** — say why it stopped (`ask`) in one line and what would unblock it. When the owner says
+- **person, step AwaitExamOk** — the plan's rule changes are open as their own PR, and its checks and review passed. Give the owner its link and the
+  changes (`ask`), and ask: "Merge these first?" On yes, `cirak approve --issue <N>`; on changes,
+  `cirak changes --issue <N> --note "<their words>"`. Then continue the operator.
+- **person, step AwaitTestsOk** — the tests written first (or for a review's findings) surprised: a new property's test already passes, an
+  existing one's fails, or the writer says no test can check one. Show `ask` as it is. On "build on them", run
+  `cirak approve --issue <N>`; on what the writer should do instead, `cirak changes --issue <N> --note "<their words>"`.
+  Then continue the operator.
+- **person, step AwaitMutantsOk** — the test writer says no test can tell some mutants apart from the code. Show
+  `ask`. On "let them live", `cirak approve --issue <N>`; on why a test can, `cirak changes --issue <N> --note "<their
+  words>"`. Then continue the operator.
+- **person, step AwaitShipOk** — ask "Merge #<pr>?" If `ask` says why it needs their yes (files CODEOWNERS gives to
+  others, or changes to what judges the work: AGENTS.md, CLAUDE.md, `.cirak.toml`, the rubric, CI, Stryker), say that
+  in one line. On yes, `cirak approve --issue <N>`, then continue the operator.
+- **person, step Parked** — say why it stopped (`ask`) in one line and what would unblock it. A stall ("fixing has
+  stalled") means the fixes stopped making progress: resume gives it one more round. When the owner says
   resume (after fixing what they needed to), run `cirak resume --issue <N>` and continue the operator. If what
-  they fixed was outside the PR — main was red, or a check in `.cirak.toml` was wrong — use
+  they fixed was outside the work — main was red, or a check in `.cirak.toml` was wrong — use
   `cirak resume --recheck --issue <N>`, so the checks run again before any fix round.
 - **nobody** — report the result in one line (merged, or closed and why) with the issue link.
 - **cirak failed** — show the error line and stop.
@@ -58,17 +81,26 @@ with `t3_thread_send` (mode "auto"), tell the owner in one line that #N goes on,
 operator for this: the one you started already took the lane.
 
 Start a new one (as in "Start the operator") only if you have no operator thread for #N in this chat, or the send
-fails.
+fails. `cirak operator` then refuses, since the old one still holds the lane: if you know that operator is gone (its
+thread failed or was closed), run `cirak operator --issue <N> --take-over` instead. Never take over from an operator
+that is still running.
 
 ## Owner commands at any time
 
 - "status #N": `cirak status --issue <N>`, then one line: the step, the last event, and `cost.usd` (what its runs
   spent so far, at list price).
 - "use <model> for #N's <step>": not built yet; say so, and point at `.cirak.toml` `[agents.<step>]`.
+- "<K> is noise" / "<K> is right" about a review finding (the numbers in the issue's last review comment):
+  `cirak rate --issue <N> --finding <K> --as noise` (or `--as fix`). Say in one line what it answered: the rule, its
+  count, and whether it still blocks. A rule with more noise than fix, and at least 2 noise, only advises from then on.
+- "which rules block?": `cirak rules`, as a short table.
+- "how is çırak doing?" / "report": `cirak report`. Sum it up in a few lines: lanes merged, closed and parked, total
+  and per-merge spend, the costliest step, fix rounds and stalls, the rules that found most, mutants that lived at
+  the last mutation step, and any runs off their model.
 
 ## Rules
 
-- One operator per issue, for the whole lane. Don't start one while another for the same issue exists.
+- One operator per issue, for the whole lane. çırak holds the lane for it: a second one is refused.
 - Never switch the project folder's branch or stash the owner's work for a lane: çırak works in its own copies.
 - Never record an agent step's result yourself, and never approve for the owner.
 - Keep messages to the owner short: what happened, and what you need from them.

@@ -11,7 +11,8 @@ import { parse } from "smol-toml";
 import type { Rules } from "./lane.ts";
 
 /** The steps an agent runs, and the operator that relays them. */
-export const AGENT_STEPS = ["operator", "triage", "plan", "build", "fix", "review"] as const;
+/** `tests`: the test writer, run lean (tea's test_writer): it writes tests for the plan's properties and answers mutants. */
+export const AGENT_STEPS = ["operator", "triage", "plan", "tests", "build", "fix", "review"] as const;
 export type AgentStep = (typeof AGENT_STEPS)[number];
 
 /** `provider:model`, as T3 names them: `claude:claude-opus-5-5`, `codex:gpt-6-luna`. */
@@ -52,6 +53,20 @@ const File = Schema.Struct({
     }),
   ),
   fix: Schema.optionalKey(Schema.Struct({ rounds: Schema.optionalKey(Schema.Int.pipe(Schema.check(Schema.isBetween({ minimum: 0, maximum: 20 })))) })),
+  exam: Schema.optionalKey(Schema.Struct({ paths: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)) })),
+  tests: Schema.optionalKey(
+    Schema.Struct({
+      run: Schema.optionalKey(Command),
+      includes: Schema.optionalKey(Schema.NonEmptyArray(Schema.NonEmptyString)),
+    }),
+  ),
+  mutation: Schema.optionalKey(
+    Schema.Struct({
+      on: Schema.optionalKey(Schema.Boolean),
+      most: Schema.optionalKey(Schema.Int.pipe(Schema.check(Schema.isBetween({ minimum: 1, maximum: 1000 })))),
+      typecheck: Schema.optionalKey(Command),
+    }),
+  ),
 });
 type File = typeof File.Type;
 
@@ -84,7 +99,22 @@ export type Config = {
   /** Seconds each check may run. */
   readonly within: number;
   readonly ship: { readonly ask: boolean; readonly method: "merge" | "squash" | "rebase" };
+  /** Fix rounds before the owner is asked: tea's MAX_ROUNDS is 3 builds (machine.ts:91), the first build and 2 fixes. */
   readonly rounds: number;
+  /** More files that judge the work, beyond çırak's own list (exam.ts): changing one waits on the owner. */
+  readonly exam: ReadonlyArray<string>;
+  /**
+   * `[tests]`, tea's `[test_writer]`. `run`: the command that runs the repo's vitest tests and writes vitest's JSON report
+   * where `{out}` stands, from the repo's root. Set, it turns on tests first (testwriter.ts) and the mutation step. Null:
+   * neither runs. `includes`: where the test writer may add files.
+   */
+  readonly tests: { readonly run: ReadonlyArray<string> | null; readonly includes: ReadonlyArray<string> };
+  /**
+   * `[mutation]`: after the checks pass, StrykerJS on the lines the change added (mutation.ts); every mutant that lives
+   * goes to the test writer. `most`: the sample's size. `typecheck`: the repo's typecheck, which rejects a mutant no
+   * build could ship; null: none is rejected.
+   */
+  readonly mutation: { readonly on: boolean; readonly most: number; readonly typecheck: ReadonlyArray<string> | null };
   /** Where each value came from, for `cirak config`. */
   readonly files: ReadonlyArray<string>;
 };
@@ -95,6 +125,7 @@ export const defaults: Config = {
   agents: {
     operator: { model: "claude:claude-haiku-5-5", backup: OPUS, budget: null, effort: null },
     triage: { model: "claude:claude-haiku-5-5", backup: OPUS, budget: 0.1, effort: null },
+    tests: { model: OPUS, backup: OPUS, budget: 2, effort: null },
     plan: { model: OPUS, backup: OPUS, budget: 1, effort: null },
     build: { model: "codex:gpt-6-luna", backup: OPUS, budget: null, effort: null },
     fix: { model: "codex:gpt-6-luna", backup: OPUS, budget: null, effort: null },
@@ -105,7 +136,10 @@ export const defaults: Config = {
   checks: [],
   within: 1200,
   ship: { ask: false, method: "squash" },
-  rounds: 3,
+  rounds: 2,
+  exam: [],
+  tests: { run: null, includes: ["**/*.test.ts", "fixtures/**"] },
+  mutation: { on: true, most: 150, typecheck: null },
   files: [],
 };
 
@@ -140,6 +174,13 @@ export const layer = (config: Config, file: File, path: string): Config => ({
   within: file.checks?.within ?? config.within,
   ship: { ask: file.ship?.ask ?? config.ship.ask, method: file.ship?.method ?? config.ship.method },
   rounds: file.fix?.rounds ?? config.rounds,
+  exam: file.exam?.paths ?? config.exam,
+  tests: { run: file.tests?.run ?? config.tests.run, includes: file.tests?.includes ?? config.tests.includes },
+  mutation: {
+    on: file.mutation?.on ?? config.mutation.on,
+    most: file.mutation?.most ?? config.mutation.most,
+    typecheck: file.mutation?.typecheck ?? config.mutation.typecheck,
+  },
   files: [...config.files, path],
 });
 
@@ -158,4 +199,9 @@ export const load = (root: string): Config => {
 export const loadCommitted = (text: string | null, label: string): Config =>
   text === null ? withUser() : layer(withUser(), decodeText(text, label), label);
 
-export const rulesOf = (config: Config): Rules => ({ rounds: config.rounds, askBeforeShip: config.ship.ask });
+export const rulesOf = (config: Config): Rules => ({
+  rounds: config.rounds,
+  askBeforeShip: config.ship.ask,
+  testsFirst: config.tests.run !== null,
+  mutation: config.tests.run !== null && config.mutation.on,
+});

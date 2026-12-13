@@ -6,11 +6,13 @@
  * break it: the answer is `MainRed`, and the lane stops for a person instead of spending a fix round on it.
  */
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Config } from "./config.ts";
+import { Schema } from "effect";
 import { fetchBase, fetchPr } from "./local.ts";
+import { Report } from "./testwriter.ts";
 
 type Check = Config["checks"][number];
 
@@ -29,7 +31,7 @@ const tail = (text: string) => text.split("\n").slice(-TAIL).join("\n").trim();
 const git = (root: string, ...args: ReadonlyArray<string>) =>
   spawnSync("git", ["-C", root, ...args], { encoding: "utf8" });
 
-const run = (cwd: string, command: ReadonlyArray<string>, seconds: number) => {
+export const run = (cwd: string, command: ReadonlyArray<string>, seconds: number) => {
   const [bin, ...args] = command;
   const done = spawnSync(bin!, args, {
     cwd,
@@ -45,13 +47,13 @@ const run = (cwd: string, command: ReadonlyArray<string>, seconds: number) => {
   return { ok: done.status === 0, timedOut: false, output };
 };
 
-type Run =
+export type Run =
   | { readonly _tag: "Passed" }
   | { readonly _tag: "Failed"; readonly check: Check; readonly output: string }
   | { readonly _tag: "Broken"; readonly why: string };
 
-/** Installs and runs `checks` at `commit` in a throwaway worktree, stopping at the first that fails. */
-const runAt = (root: string, commit: string, checks: ReadonlyArray<Check>, config: Config): Run => {
+/** Runs `use` in a throwaway worktree at `commit`, after the repo's install; removes the worktree after. */
+export const withCopy = <A>(root: string, commit: string, config: Config, use: (copy: string) => A): A | { readonly _tag: "Broken"; readonly why: string } => {
   const at = mkdtempSync(join(tmpdir(), "cirak-check-"));
   const copy = join(at, "copy");
   try {
@@ -61,22 +63,29 @@ const runAt = (root: string, commit: string, checks: ReadonlyArray<Check>, confi
       const installed = run(copy, config.install, config.within);
       if (!installed.ok) return { _tag: "Broken", why: `install failed (${config.install.join(" ")}):\n${installed.output}` };
     }
-    for (const check of checks) {
-      const result = run(copy, check.run, config.within);
-      if (result.timedOut) return { _tag: "Broken", why: `${check.name} ${result.output}` };
-      if (!result.ok) return { _tag: "Failed", check, output: `${check.name} failed (${check.run.join(" ")}):\n${result.output}` };
-    }
-    return { _tag: "Passed" };
+    return use(copy);
   } finally {
     git(root, "worktree", "remove", "--force", copy);
     rmSync(at, { recursive: true, force: true });
   }
 };
 
+/** Installs and runs `checks` at `commit` in a throwaway worktree, stopping at the first that fails. */
+const runAt = (root: string, commit: string, checks: ReadonlyArray<Check>, config: Config): Run =>
+  withCopy(root, commit, config, (copy): Run => {
+    for (const check of checks) {
+      const result = run(copy, check.run, config.within);
+      if (result.timedOut) return { _tag: "Broken", why: `${check.name} ${result.output}` };
+      if (!result.ok) return { _tag: "Failed", check, output: `${check.name} failed (${check.run.join(" ")}):\n${result.output}` };
+    }
+    return { _tag: "Passed" };
+  });
+
+/** Runs one check at `sha`, a commit in the project's git, with the repo's install first. */
+export const runCheck = (root: string, sha: string, check: Check, config: Config): Run => runAt(root, sha, [check], config);
+
 /** Fetches PR `pr`'s head from `origin` and runs the checks there. `sha` is the head the caller expects. */
 export const checkPr = (root: string, pr: number, sha: string, config: Config): CheckResult => {
-  if (config.checks.length === 0) return { _tag: "Broken", why: "no checks are set in .cirak.toml ([[checks.run]])" };
-
   let head: string;
   try {
     head = fetchPr(root, pr);
@@ -84,6 +93,12 @@ export const checkPr = (root: string, pr: number, sha: string, config: Config): 
     return { _tag: "Broken", why: `could not fetch PR #${pr}: ${e instanceof Error ? e.message : String(e)}` };
   }
   if (head !== sha) return { _tag: "Broken", why: `PR #${pr} is at ${head}, not ${sha}` };
+  return checkAt(root, sha, config);
+};
+
+/** Runs the checks at `sha`, a commit in the project's git; a failure is run again on the default branch's tip. */
+export const checkAt = (root: string, sha: string, config: Config): CheckResult => {
+  if (config.checks.length === 0) return { _tag: "Broken", why: "no checks are set in .cirak.toml ([[checks.run]])" };
 
   const atHead = runAt(root, sha, config.checks, config);
   switch (atHead._tag) {
@@ -105,3 +120,30 @@ export const checkPr = (root: string, pr: number, sha: string, config: Config): 
     }
   }
 };
+
+/** The repo's tests in a copy, as `[tests] run` runs them: vitest's JSON report, and whether they all passed. */
+export type Tested =
+  | { readonly _tag: "Ran"; readonly green: boolean; readonly report: Report; readonly output: string }
+  | { readonly _tag: "Broken"; readonly why: string };
+
+const decodeReport = Schema.decodeUnknownSync(Schema.fromJsonString(Report));
+
+/** Where `{out}` points: vitest's JSON report, in the copy. */
+const REPORT = ".cirak-tests.json";
+
+/** Runs `[tests] run` in `copy` and reads its report. A run that wrote no report, or one that is not vitest's, is broken. */
+export const testsIn = (copy: string, config: Config): Tested => {
+  if (config.tests.run === null) return { _tag: "Broken", why: "no test command is set ([tests] run in .cirak.toml)" };
+  const out = join(copy, REPORT);
+  rmSync(out, { force: true });
+  const ran = run(copy, config.tests.run.map((word) => word.replaceAll("{out}", out)), config.within);
+  if (ran.timedOut) return { _tag: "Broken", why: `the tests ${ran.output}` };
+  try {
+    return { _tag: "Ran", green: ran.ok, report: decodeReport(readFileSync(out, "utf8")), output: ran.output };
+  } catch (e) {
+    return { _tag: "Broken", why: `the tests wrote no vitest JSON report at {out} (${e instanceof Error ? e.message.split("\n")[0] : e}):\n${ran.output}` };
+  }
+};
+
+/** Runs the repo's tests at `sha` in a throwaway copy, after the install. */
+export const testsAt = (root: string, sha: string, config: Config): Tested => withCopy(root, sha, config, (copy) => testsIn(copy, config));

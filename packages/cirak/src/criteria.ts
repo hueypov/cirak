@@ -1,15 +1,25 @@
 /**
  * A lane's done-when lines, each under an id it keeps for life (`c3`) and a version that goes up when its words change
  * (`c3 v2`). Review grades each id at its current version, and merge needs a pass for every one (see ready.ts).
+ *
+ * As in tea's criteria book (criteria/book.ts): a problem a review finds that no line covers becomes a line of its own,
+ * `by: "review"`, under the next id, failed at that head. It blocks the merge like any other line until a later review
+ * passes it.
  */
 import { Schema } from "effect";
 
 export const CriterionId = Schema.String.pipe(Schema.check(Schema.isPattern(/^c[1-9][0-9]*$/)));
 
+/** Who made a criterion: the plan (triage's lines), the owner (a plan note), or a review that found a problem no line covered. */
+export const By = Schema.Literals(["plan", "owner", "review"]);
+export type By = typeof By.Type;
+
 export const Criterion = Schema.Struct({
   id: CriterionId,
   version: Schema.Int.pipe(Schema.check(Schema.isGreaterThan(0))),
   text: Schema.NonEmptyString,
+  /** Missing means the plan. */
+  by: Schema.optionalKey(By),
 });
 export type Criterion = typeof Criterion.Type;
 export type Criteria = ReadonlyArray<Criterion>;
@@ -17,8 +27,28 @@ export type Criteria = ReadonlyArray<Criterion>;
 /** Triage's lines, as the lane's first criteria: `c1 v1`, `c2 v1`, … Pure. */
 export const criteriaOf = (lines: ReadonlyArray<string>): Criteria => lines.map((text, i) => ({ id: `c${i + 1}`, version: 1, text }));
 
-/** How a criterion is written where people and agents read it: `` `c3 v2` its words ``. Pure. */
-export const markOf = (c: Criterion): string => `\`${c.id} v${c.version}\` ${c.text}`;
+/** How a criterion is written where people and agents read it: `` `c3 v2` its words ``, and who added it if a review did. Pure. */
+export const markOf = (c: Criterion): string => `\`${c.id} v${c.version}\` ${c.text}${c.by === "review" ? " (added by a review)" : ""}`;
+
+/** Words as they are compared: runs of space as one, and no full stop at the end (tea: criteria/mark.ts). Pure. */
+export const wordsOf = (text: string): string => text.replace(/\s+/g, " ").trim().replace(/\.$/, "");
+
+/** The next free id. Pure. */
+const nextOf = (criteria: Criteria): number => Math.max(0, ...criteria.map((c) => Number(c.id.slice(1)))) + 1;
+
+/**
+ * What a review found that no criterion covers, each as what has to be true, added as criteria of their own (tea's
+ * `withRound`). One a review already added in the same words is not added twice: its row decides it. Pure.
+ */
+export const withFound = (criteria: Criteria, found: ReadonlyArray<string>): Criteria => {
+  const out = [...criteria];
+  for (const text of found) {
+    const words = wordsOf(text);
+    if (!words || out.some((c) => c.by === "review" && wordsOf(c.text) === words)) continue;
+    out.push({ id: `c${nextOf(out)}`, version: 1, text: words, by: "review" });
+  }
+  return out;
+};
 
 /** The criteria as a Markdown list. Pure. */
 export const listOf = (criteria: Criteria): string => criteria.map((c) => `- ${markOf(c)}`).join("\n");
@@ -37,21 +67,21 @@ export const revise = (
   ownerAsked: boolean,
 ): { readonly criteria: Criteria } | { readonly refused: string } => {
   const byId = new Map(now.map((c) => [c.id, c]));
-  let next = Math.max(0, ...now.map((c) => Number(c.id.slice(1))));
+  let next = nextOf(now) - 1;
   const seen = new Set<string>();
   const out: Array<Criterion> = [];
   for (const line of given) {
     const text = line.text.trim();
     if (!text) return { refused: "a done-when line is empty" };
     if (line.id === null) {
-      out.push({ id: `c${++next}`, version: 1, text });
+      out.push({ id: `c${++next}`, version: 1, text, by: "owner" });
       continue;
     }
     const old = byId.get(line.id);
     if (!old) return { refused: `${line.id} is not one of the done-when ids; give a new line a null id` };
     if (seen.has(line.id)) return { refused: `${line.id} is in the list twice` };
     seen.add(line.id);
-    out.push(old.text === text ? old : { ...old, version: old.version + 1, text });
+    out.push(old.text === text ? old : { ...old, version: old.version + 1, text, by: "owner" });
   }
   if (out.length === 0) return { refused: "the done-when list is empty" };
   const changed = out.length !== now.length || out.some((c, i) => c !== now[i]);

@@ -32,21 +32,30 @@ const fixedLine = (repo: Repo, issue: number) =>
   ${REPORT_SHAPE}
 The summary is what you fixed; deviations are where the fix left the plan (often none). Then run
   \`cirak fixed --repo ${repoText(repo)} --issue ${issue} --report-file <that file>\`
-which pushes to the PR. If it refuses, do what it says and run it again.`;
+which saves it on the lane (and pushes it, once the PR is open). If it refuses, do what it says and run it again.`;
 
 type BuildLane = Extract<Lane, { _tag: "Build" }>;
+
+/** The tests a builder must make pass, written first by the test writer, and the names they import. Empty when none. */
+const testsOf = (lane: BuildLane) => {
+  const tests = lane.brief.tests;
+  const api = lane.brief.api ? `The tests import these names; build them as written:\n\`\`\`ts\n${lane.brief.api}\n\`\`\`\n` : "";
+  if (tests === null) return api;
+  return `Tests come first: the lane starts with the test writer's commit (${tests.files.join(", ")}), one test per property of the plan. The new ones fail now; make them pass. Do not change them; if you truly must, list each changed test file in deviations with why, or code refuses your build.\n${api}`;
+};
 
 /** Where the builder's copy starts, and what of the plan it builds. */
 const taskOf = (lane: BuildLane) => {
   const count = buildsOf(lane.brief);
-  if (count === 1) return "Your copy is at the default branch's tip. Implement the plan. ";
+  const start = lane.brief.tests !== null ? "Your copy is at the tests' commit, on top of the default branch." : "Your copy is at the default branch's tip.";
+  if (count === 1) return `${start} Implement the plan. ${testsOf(lane)}`;
   const task = lane.brief.tasks[lane.task]!;
   const at =
     lane.task === 0
-      ? "Your copy is at the default branch's tip."
+      ? start
       : `Your copy has tasks 1–${lane.task} built and committed by earlier builders; build on them.`;
   const last = lane.task === count - 1 ? " This is the last task: your report's summary is the PR's, so cover the whole change." : "";
-  return `The plan is split into ${count} tasks, each built by its own builder. ${at} Build task ${lane.task + 1} only: "${task.title}" (done-when ${task.criteria.join(", ") || "none"}; files: ${task.files.join(", ") || "none"}). Leave later tasks to their builders.${last}\n`;
+  return `The plan is split into ${count} tasks, each built by its own builder. ${at} Build task ${lane.task + 1} only: "${task.title}" (done-when ${task.criteria.join(", ") || "none"}; files: ${task.files.join(", ") || "none"}). Leave later tasks to their builders.${last}\n${testsOf(lane)}`;
 };
 
 const STUCK = '{"_tag":"Stuck","reason":"<one line>"}';
@@ -60,12 +69,12 @@ export const briefOf = (lane: AgentLane, repo: Repo, issue: number, info: IssueI
       return `${head}
 Step: BUILD. ${taskOf(lane)}Make the checks pass, and commit:
 ${list(config.checks.map((c) => `\`${c.run.join(" ")}\``))}
-Do not push and do not open a PR: code does both${buildsOf(lane.brief) > 1 ? ", and starts the next task from your commits" : ""}. When it is committed, write a report file outside the repo (for example \`/tmp/cirak-${issue}-build.json\`):
+Do not push and do not open a PR: code saves your commits${buildsOf(lane.brief) > 1 ? ", starts the next task from them" : ""}, and opens the PR once checks and review pass. When it is committed, write a report file outside the repo (for example \`/tmp/cirak-${issue}-build.json\`):
   ${REPORT_SHAPE}
 ${DEVIATIONS}
 Then run
   \`cirak built --repo ${repoText(repo)} --issue ${issue} --report-file <that file>\`
-It pushes your commits and opens the PR. If it refuses, do what it says and run it again.
+It saves your commits on the lane. If it refuses, do what it says and run it again.
 Done when:
 ${listOf(lane.brief.criteria)}
 Plan:
@@ -77,7 +86,7 @@ If you cannot finish, instead: ${r([])}`;
 
     case "Fix":
       return `${head}
-Step: FIX, round ${lane.round} of ${config.rounds}. Your copy is at PR #${lane.pr}'s head. Fix the problem below at its root, make the checks pass, and commit. ${fixedLine(repo, issue)}
+Step: FIX, round ${lane.round} of ${config.rounds}. Your copy is at the lane's head${lane.pr === null ? "" : ` (PR #${lane.pr})`}. Do not push: code does. Fix the problem below at its root, make the checks pass, and commit. ${fixedLine(repo, issue)}
 ${problemOf(lane)}
 Done when:
 ${listOf(lane.brief.criteria)}
@@ -96,10 +105,16 @@ const problemOf = (lane: FixLane) => {
   switch (problem.from) {
     case "checks":
       return `The checks failed:\n\`\`\`\n${problem.output}\n\`\`\``;
+    case "ci":
+      return `GitHub's CI failed on the PR (the checks on this machine passed, so look for what differs there: OS, versions, env, secrets). The failed jobs, with the end of each log:\n\`\`\`\n${problem.output}\n\`\`\`\nFix the cause in the code. Do not change the workflow to hide it.`;
     case "review":
-      return `The review asked for these fixes:\n${list(problem.findings)}`;
+      return `The review asked for these fixes:\n${list(problem.findings)}${
+        problem.tests
+          ? `\n\nThe test writer wrote a test for them first, on the lane (${problem.tests.files.join(", ")}): they fail now. Make them pass. Do not change them; if one is truly wrong, list it in deviations with why, or code refuses your fix.`
+          : ""
+      }`;
     case "main":
-      return `The default branch moved, and merging it into the PR conflicts in:\n${list(problem.files)}\nRun \`git merge refs/cirak/base\`: code's copy of the default branch, as fetched when it found the conflict. Resolve only the conflicts: keep what both sides meant, change nothing else. Make the checks pass, and commit the merge.`;
+      return `The default branch moved, and merging it into the work conflicts in:\n${list(problem.files)}\nRun \`git merge refs/cirak/base\`: code's copy of the default branch, as fetched when it found the conflict. Resolve only the conflicts: keep what both sides meant, change nothing else. Make the checks pass, and commit the merge.`;
   }
 };
 
@@ -117,7 +132,7 @@ export const followUpOf = (
   return {
     followUp: {
       chatOf: "Build",
-      message: `Step: FIX, round ${lane.round} of ${config.rounds}, on PR #${lane.pr}, from your build. Go back to the folder you built in (\`cd\` into it). Fix the problem below at its root, make the checks pass, and commit. ${fixedLine(repo, issue)}
+      message: `Step: FIX, round ${lane.round} of ${config.rounds}${lane.pr === null ? "" : `, on PR #${lane.pr}`}, from your build. Go back to the folder you built in (\`cd\` into it). Fix the problem below at its root, make the checks pass, and commit. ${fixedLine(repo, issue)}
 ${problemOf(lane)}
 
 The same rules as before. If you cannot finish, instead: ${record(repo, issue, "Fix", [STUCK])}`,

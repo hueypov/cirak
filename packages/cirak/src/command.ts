@@ -5,23 +5,30 @@
  *   cirak next --issue N                     run code steps, then print the step an agent or a person must take (JSON)
  *   cirak record --issue N --step S --event  an agent's result for its step
  *   cirak approve|resume --issue N           what a person says; `changes --note` asks for a new plan
+ *   cirak answer --issue N --text T          the owner's answer to triage's question
  *   cirak status --issue N                   the lane and its history (JSON)
  *   cirak check --pr N                       run the repo's checks at a PR's head, no lane
  *   cirak config                             the settings in force here, and the files they came from
- *   cirak workspace --issue N --step S       a fresh worktree for one agent step; prints its path
- *   cirak built --issue N --report-file F    the builder is done: push, open the PR, keep Built
- *   cirak fixed --issue N --report-file F    the fixer is done: push to the PR, keep Fixed
+ *   cirak workspace --issue N --step S       a fresh worktree for one agent step; prints its path, and guards a Claude caller there
+ *   cirak built --issue N --report-file F    the builder is done: save its commits on the lane, keep Built
+ *   cirak fixed --issue N --report-file F    the fixer is done: save it on the lane (push, once the PR is open), keep Fixed
  *   cirak operator --issue N                 the operator's T3 target and its fixed prompt (JSON)
+ *   cirak rate --issue N --finding K --as W  the owner's word on a finding of the last review: fix or noise
+ *   cirak rules                              the rubric's rules, the owner's ratings, and which only advise
+ *   cirak report                             every lane on this machine, summed up (JSON)
  *
  * Every lane command runs inside the project's folder (or a worktree of it) and reads the repo from its `origin`.
  * `--repo owner/name` only guards: it must name that same repo.
  */
 import { REPORT_SHAPE, reportOf } from "./report.ts";
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { Console, Effect, Layer, Option, Schema } from "effect";
 import { Command, Flag } from "effect/cli";
 import { checkPr } from "./check.ts";
+import { guard, handedOn, newerCopy } from "./guard.ts";
+import { stopLeftIn } from "./strays.ts";
 import { committed, type Place, workspace } from "./local.ts";
 import { load, loadCommitted, targetOf } from "./config.ts";
 import { githubPath, readFacts } from "./facts.ts";
@@ -99,8 +106,17 @@ const init = Command.make(
         ),
 );
 
-const next = Command.make("next", { repo: repoFlag, issue: issueFlag }, ({ repo, issue }) =>
-  target(repo, issue).pipe(Effect.flatMap(Work.next), Effect.flatMap(json), Effect.provide(live)),
+const operatorFlag = Flag.String("operator").pipe(
+  Flag.withDescription("the operator's id from `cirak operator`; it must hold the lane"),
+  Flag.optional,
+);
+
+const next = Command.make("next", { repo: repoFlag, issue: issueFlag, operator: operatorFlag }, ({ repo, issue, operator }) =>
+  target(repo, issue).pipe(
+    Effect.flatMap((t) => Work.next(t, Option.getOrNull(operator))),
+    Effect.flatMap(json),
+    Effect.provide(live),
+  ),
 );
 
 const decodeEvent = Schema.decodeUnknownSync(Schema.fromJsonString(Event));
@@ -139,19 +155,30 @@ const readReport = (file: string) =>
     return "report" in read ? read.report : yield* Effect.fail(new UsageError({ why: `${read.refused}. Fix the file, then run this again.` }));
   });
 
+/** A child whose step went to a newer copy saves nothing (./guard.ts, `newerCopy`). */
+const ownStep = Effect.suspend(() => {
+  const newer = newerCopy(here());
+  return newer === null ? Effect.void : Effect.fail(new UsageError({ why: handedOn(newer) }));
+});
+
 const built = Command.make("built", { repo: repoFlag, issue: issueFlag, report: reportFlag }, ({ repo, issue, report }) =>
   Effect.gen(function* () {
+    yield* ownStep;
     const t = yield* target(repo, issue);
     const lane = yield* Work.built(t, here(), yield* readReport(report));
-    yield* Console.log(`pushed and opened the PR; the lane is at ${lane._tag}`);
+    // The copy's work is saved: what the child left running there stops.
+    stopLeftIn([here()]);
+    yield* Console.log(`saved your commits; the lane is at ${lane._tag}`);
   }).pipe(Effect.provide(live)),
 );
 
 const fixed = Command.make("fixed", { repo: repoFlag, issue: issueFlag, report: reportFlag }, ({ repo, issue, report }) =>
   Effect.gen(function* () {
+    yield* ownStep;
     const t = yield* target(repo, issue);
     const lane = yield* Work.fixed(t, here(), yield* readReport(report));
-    yield* Console.log(`pushed to the PR; the lane is at ${lane._tag}`);
+    stopLeftIn([here()]);
+    yield* Console.log(`saved your fix; the lane is at ${lane._tag}`);
   }).pipe(Effect.provide(live)),
 );
 
@@ -174,6 +201,21 @@ const person = (name: "approve" | "resume") =>
       ),
   );
 
+const answer = Command.make(
+  "answer",
+  {
+    repo: repoFlag,
+    issue: issueFlag,
+    text: Flag.String("text").pipe(Flag.withDescription("the owner's answer to triage's question, in their words")),
+  },
+  ({ repo, issue, text }) =>
+    target(repo, issue).pipe(
+      Effect.flatMap((t) => Work.say(t, { answer: text })),
+      Effect.flatMap((lane) => Console.log(`the lane is at ${lane._tag}`)),
+      Effect.provide(live),
+    ),
+);
+
 const changes = Command.make(
   "changes",
   {
@@ -187,6 +229,30 @@ const changes = Command.make(
       Effect.flatMap((lane) => Console.log(`the lane is at ${lane._tag}`)),
       Effect.provide(live),
     ),
+);
+
+const rate = Command.make(
+  "rate",
+  {
+    repo: repoFlag,
+    issue: issueFlag,
+    finding: Flag.Int("finding").pipe(Flag.withDescription("the finding's number in the last review's comment")),
+    as: Flag.Literals("as", ["fix", "noise"] as const).pipe(Flag.withDescription("fix: it was right to block; noise: it was not")),
+  },
+  ({ repo, issue, finding, as }) =>
+    target(repo, issue).pipe(
+      Effect.flatMap((t) => Work.rate(t, finding, as)),
+      Effect.flatMap(json),
+      Effect.provide(live),
+    ),
+);
+
+const rules = Command.make("rules", { repo: repoFlag }, ({ repo }) =>
+  target(repo, 0).pipe(
+    Effect.flatMap((t) => Work.rubricRules(t, (file) => committed(t.root, file))),
+    Effect.flatMap(json),
+    Effect.provide(live),
+  ),
 );
 
 const status = Command.make("status", { repo: repoFlag, issue: issueFlag }, ({ repo, issue }) =>
@@ -225,27 +291,47 @@ const work = Command.make(
       const lane = kept.lane;
       if (lane._tag !== step)
         return yield* Effect.fail(new UsageError({ why: `the lane is at ${lane._tag}, not ${step}` }));
+      const home = { issue, branch: Work.branchOf(t) };
       const place: Place =
         lane._tag === "Fix"
-          ? { _tag: "Pr", pr: lane.pr }
-          : lane._tag === "Build" && lane.task > 0
-            ? { _tag: "Lane", branch: Work.branchOf(t) }
+          ? { _tag: "Lane", home: { ...home, published: lane.pr !== null } }
+          : lane._tag === "Build" && (lane.task > 0 || lane.brief.tests !== null)
+            ? { _tag: "Lane", home: { ...home, published: false } }
             : { _tag: "Default" };
       const path = yield* Effect.try({
         try: () => workspace(t.root, t.repo, issue, step, place),
         catch: (e) => new UsageError({ why: e instanceof Error ? e.message : String(e) }),
       });
+      // The child is guarded in its copy from here on (./guard.ts), by its agent's session id.
+      for (const session of [process.env.CLAUDE_CODE_SESSION_ID, process.env.CODEX_THREAD_ID])
+        if (session !== undefined) guard(session, path);
       yield* Console.log(path);
     }).pipe(Effect.provide(live)),
 );
 
-const operator = Command.make("operator", { repo: repoFlag, issue: issueFlag }, ({ repo, issue }) =>
-  target(repo, issue).pipe(
-    Effect.flatMap((t) =>
-      json({ target: targetOf(t.config.agents.operator.model), task: operatorBrief(t.repo, t.issue) }),
+const operator = Command.make(
+  "operator",
+  {
+    repo: repoFlag,
+    issue: issueFlag,
+    takeOver: Flag.Boolean("take-over").pipe(
+      Flag.withDescription("the operator that holds this lane is gone: give the lane to a new one"),
+      Flag.withDefault(false),
     ),
-    Effect.provide(ForgeLive.layer),
-  ),
+  },
+  ({ repo, issue, takeOver }) =>
+    Effect.gen(function* () {
+      const t = yield* target(repo, issue);
+      const id = randomUUID();
+      yield* Work.claim(t, id, takeOver);
+      yield* json({ target: targetOf(t.config.agents.operator.model), task: operatorBrief(t.repo, t.issue, id) });
+    }).pipe(Effect.provide(live)),
+);
+
+const report = Command.make("report", {}, () =>
+  Effect.gen(function* () {
+    yield* json(yield* Work.report(load(here())));
+  }).pipe(Effect.provide(StoreLive.layer)),
 );
 
 export const command = Command.make("cirak").pipe(
@@ -255,6 +341,10 @@ export const command = Command.make("cirak").pipe(
     record,
     built,
     fixed,
+    rate,
+    rules,
+    report,
+    answer,
     person("approve"),
     changes,
     person("resume"),

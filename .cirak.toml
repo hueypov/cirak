@@ -10,3 +10,9 @@ run = ["pnpm", "--filter", "@hueypov/cirak", "typecheck"]
 [[checks.run]]
 name = "test"
 run = ["pnpm", "--filter", "@hueypov/cirak", "test"]
+
+[tests]
+run = ["pnpm", "--filter", "@hueypov/cirak", "exec", "vitest", "run", "--reporter=json", "--outputFile={out}"]
+
+[mutation]
+typecheck = ["pnpm", "--filter", "@hueypov/cirak", "typecheck"]
