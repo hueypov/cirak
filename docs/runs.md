@@ -116,3 +116,11 @@ The new sheet (a row per done-when id, findings under rubric ids, code gives the
 
 Rows alone make a checklist reviewer. The bug-hunt sentence must stay.
 
+## Triage with the bar and questions (2026-12-13)
+
+Lean triage (Haiku) with yes / no (one of the bar's six rules) / ask:
+
+- IngredientScanner #10 ($0.003): ask. "Who are the Turkish and Italian UI for: shoppers in Turkey and Italy, or
+  speakers who live elsewhere?" Before, it closed the issue as not actionable.
+- IngredientScanner #7 ($0.002): ask, for the real contact email, bundle ID and team ID. Only the owner has them.
+

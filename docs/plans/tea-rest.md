@@ -60,7 +60,7 @@ Model choices do not change: build stays on Opus.
 - Code joins them: a row is met only if all say met; findings are joined, same `path:line` and rule kept once.
 - Cost: about 3× the review on those PRs only.
 
-## Part C: triage
+## Part C: triage ✅
 
 ### 1. Named "no" reasons
 

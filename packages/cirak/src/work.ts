@@ -31,6 +31,7 @@ export type Target = {
 const LABEL_PREFIX = "cirak:";
 const labelOf = (lane: Lane): string => {
   switch (lane._tag) {
+    case "AwaitAnswer":
     case "AwaitPlanOk":
     case "AwaitShipOk":
     case "Parked":
@@ -51,6 +52,10 @@ const commentOf = (event: Event, lane: Lane): string => {
         return `Triaged. Done when:\n${listOf(criteriaOf(event.doneWhen))}`;
       case "NotActionable":
         return `Not building this: ${event.reason}`;
+      case "Asked":
+        return `A question before this can be planned:\n\n> ${event.question.replace(/\n/g, "\n> ")}\n\nAnswer it in your chat.`;
+      case "Answered":
+        return `The owner answered:\n\n> ${event.answer.replace(/\n/g, "\n> ")}\n\nTriaging again.`;
       case "Planned":
         return `Plan ready. Say **ok** in your chat (or \`cirak approve\`) to build it.\n\n${event.plan}`;
       case "PlanApproved":
@@ -248,7 +253,7 @@ const intake = (t: Target, lane: Extract<Lane, { _tag: "Triage" | "Plan" }>, iss
     const pack = yield* tryOr(() => packIntake(t.root, { number: t.issue, title: issue.title, body: issue.body }, others));
     const cwd = yield* tryOr(() => workspace(t.root, t.repo, t.issue, lane._tag, { _tag: "Default" }));
     return lane._tag === "Triage"
-      ? yield* runLean(t, "Triage", "triage", { cwd, tools: READ_TOOLS, prompt: triagePrompt(pack), form: triageForm }, (form) =>
+      ? yield* runLean(t, "Triage", "triage", { cwd, tools: READ_TOOLS, prompt: triagePrompt(pack, lane.answers), form: triageForm }, (form) =>
           eventOfTriage(form, pack.others),
         )
       : yield* runLean(
@@ -414,6 +419,8 @@ const answer = (t: Target, kept: Kept) =>
         } satisfies Next;
       case "Parked":
         return { mover: "person", step: lane._tag, at, ask: `Stopped: ${lane.reason}`, say: ["resume"] } satisfies Next;
+      case "AwaitAnswer":
+        return { mover: "person", step: lane._tag, at, ask: lane.question, say: ["answer --text <their words>"] } satisfies Next;
       case "Done":
         return {
           mover: "nobody",
@@ -575,7 +582,7 @@ export const rubricRules = (t: Target, own: string | null) =>
   });
 
 /** What a person says. `approve` is the plan's or the merge's, whichever the lane waits on. */
-export const say = (t: Target, words: "approve" | "resume" | "recheck" | { readonly changes: string }) =>
+export const say = (t: Target, words: "approve" | "resume" | "recheck" | { readonly changes: string } | { readonly answer: string }) =>
   Effect.gen(function* () {
     const store = yield* Store;
     const kept = yield* store.read(t.repo, t.issue, rulesOf(t.config));
@@ -588,7 +595,9 @@ export const say = (t: Target, words: "approve" | "resume" | "recheck" | { reado
             ? kept.lane._tag === "AwaitShipOk"
               ? { _tag: "ShipApproved" }
               : { _tag: "PlanApproved" }
-            : { _tag: "PlanChangesAsked", note: words.changes };
+            : "answer" in words
+              ? { _tag: "Answered", answer: words.answer }
+              : { _tag: "PlanChangesAsked", note: words.changes };
     const allowed: ReadonlyArray<string> | undefined = (personEvents as Record<string, ReadonlyArray<string>>)[
       kept.lane._tag
     ];

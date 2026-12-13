@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process";
 import { Schema } from "effect";
 import type { IssueLine } from "./forge.ts";
 import { type Criteria, type Criterion, listOf, markOf, revise } from "./criteria.ts";
+import { barText, NO_IDS, type NoRule, opensOf } from "./bar.ts";
 import { type Event, MAX_TASKS, type Task } from "./lane.ts";
 import { fetchBase } from "./local.ts";
 import { fenced, RULE_FILES } from "./review.ts";
@@ -61,15 +62,25 @@ const READ_ONLY = `Your working folder holds the repo at its default branch. You
 /** What code does around the change, so no done-when line or plan step asks an agent to do it. */
 const CODE_DOES = `Code does the rest of the work around the change: it makes the branch, pushes, opens the PR, runs the repo's checks and keeps their output. Never write a done-when line or a plan step about branches, pushing, the PR, or pasting check output; old local branches are not yours to reuse.`;
 
+/** A question triage asked the owner, and the answer. */
+export type Asked = { readonly question: string; readonly answer: string };
+
 /** What the triager is sent. Pure. */
-export const triagePrompt = (pack: IntakePack): string =>
+export const triagePrompt = (pack: IntakePack, answers: ReadonlyArray<Asked> = []): string =>
   [
     `You triage one issue. ${READ_ONLY} Read just enough code to judge it.`,
-    `Decide if it is real, clear, and one pull request's worth of work. If one of the other issues below is the same change or the same problem, open or closed, it is a duplicate: not actionable, with duplicateOf set to its number. If yes, write 1–6 "done when" lines a reviewer can check against a diff. ${CODE_DOES} If it is a duplicate, already done, or not something to build, say why in one line.`,
+    `Answer one of three:`,
+    `- "yes": it is real, clear, and one pull request's worth of work. Write 1–6 "done when" lines a reviewer can check against a diff. ${CODE_DOES}`,
+    `- "no": it is not to be built, for exactly one of the rules below. Name the rule and say why in one line. For a duplicate of one of the other issues below (open or closed, the same change or the same problem), set duplicateOf to its number.`,
+    `- "ask": only the owner can settle it (who it is for, which of two ways, what "done" means). Ask one short question. Do not ask what the code can answer: read it.`,
+    `## The rules for "no"\n\n${barText()}`,
+    answers.length ? `## The owner already answered\n\n${answers.map((a) => `Q: ${a.question}\nA: ${a.answer}`).join("\n\n")}` : "",
     context(pack),
     `## The repo's other issues\n\n${pack.others.length ? fenced(pack.others.map((o) => `#${o.number} (${o.open ? "open" : "closed"}) ${o.title}`).join("\n")) : "(none)"}`,
-    `Answer with the form: actionable, then doneWhen (empty when not actionable), reason (null when actionable) and duplicateOf (an issue number, or null).`,
-  ].join("\n\n");
+    `Answer with the form: answer, then doneWhen (for "yes", else empty), rule and reason (for "no", else null), duplicateOf (for a duplicate, else null) and question (for "ask", else null).`,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 
 /** What the planner is sent. Pure. */
 export const planPrompt = (pack: IntakePack, criteria: Criteria, note: string | null): string =>
@@ -90,12 +101,14 @@ export const planPrompt = (pack: IntakePack, criteria: Criteria, note: string | 
 export const triageForm = {
   type: "object",
   properties: {
-    actionable: { type: "boolean" },
+    answer: { type: "string", enum: ["yes", "no", "ask"] },
     doneWhen: { type: "array", items: { type: "string" } },
+    rule: { type: ["string", "null"], enum: [...NO_IDS, null] },
     reason: { type: ["string", "null"] },
     duplicateOf: { type: ["integer", "null"] },
+    question: { type: ["string", "null"] },
   },
-  required: ["actionable", "doneWhen", "reason", "duplicateOf"],
+  required: ["answer", "doneWhen", "rule", "reason", "duplicateOf", "question"],
   additionalProperties: false,
 } as const;
 
@@ -151,10 +164,12 @@ export const planForm = {
 } as const;
 
 const Triage = Schema.Struct({
-  actionable: Schema.Boolean,
+  answer: Schema.Literals(["yes", "no", "ask"]),
   doneWhen: Schema.Array(Schema.String),
+  rule: Schema.NullOr(Schema.String),
   reason: Schema.NullOr(Schema.String),
   duplicateOf: Schema.NullOr(Schema.Int),
+  question: Schema.NullOr(Schema.String),
 });
 const Plan = Schema.Struct({
   plan: Schema.String,
@@ -181,21 +196,31 @@ export const eventOfTriage = (form: unknown, others: ReadonlyArray<IssueLine>): 
   } catch (e) {
     return doesNotFit(e);
   }
-  const lines = read.doneWhen.map((d) => d.trim()).filter(Boolean);
-  if (read.duplicateOf !== null) {
-    if (read.actionable) return { refused: "a duplicate is not actionable: set actionable to false, or duplicateOf to null" };
-    const same = others.find((o) => o.number === read.duplicateOf);
-    if (!same) return { refused: `#${read.duplicateOf} is not one of the other issues listed` };
-    const why = read.reason?.trim();
-    return { event: { _tag: "NotActionable", reason: `duplicate of #${same.number} (${same.title})${why ? `: ${why}` : ""}` } };
+  switch (read.answer) {
+    case "yes": {
+      const lines = read.doneWhen.map((d) => d.trim()).filter(Boolean);
+      if (lines.length === 0) return { refused: 'a "yes" needs at least one done-when line' };
+      if (lines.length > 6) return { refused: `give at most 6 done-when lines, not ${lines.length}` };
+      return { event: { _tag: "Triaged", doneWhen: [lines[0]!, ...lines.slice(1)] } };
+    }
+    case "ask": {
+      const question = read.question?.trim();
+      return question ? { event: { _tag: "Asked", question } } : { refused: 'an "ask" needs the question' };
+    }
+    case "no": {
+      if (read.rule === null || !NO_IDS.includes(read.rule))
+        return { refused: `a "no" names one rule: ${NO_IDS.join(", ")}. If none fits, answer "ask"` };
+      const rule = read.rule as NoRule;
+      const why = read.reason?.trim();
+      if (rule === "duplicate") {
+        const same = others.find((o) => o.number === read.duplicateOf);
+        if (!same) return { refused: read.duplicateOf === null ? "a duplicate needs duplicateOf" : `#${read.duplicateOf} is not one of the other issues listed` };
+        return { event: { _tag: "NotActionable", rule, reason: `duplicate of #${same.number} (${same.title})${why ? `: ${why}` : ""}` } };
+      }
+      if (!why) return { refused: 'say in one line why it is a "no"' };
+      return { event: { _tag: "NotActionable", rule, reason: `${opensOf(rule)}. ${why}` } };
+    }
   }
-  if (read.actionable) {
-    if (lines.length === 0) return { refused: "an actionable issue needs at least one done-when line" };
-    if (lines.length > 6) return { refused: `give at most 6 done-when lines, not ${lines.length}` };
-    return { event: { _tag: "Triaged", doneWhen: [lines[0]!, ...lines.slice(1)] } };
-  }
-  const reason = read.reason?.trim();
-  return reason ? { event: { _tag: "NotActionable", reason } } : { refused: "say in one line why it is not actionable" };
 };
 
 const pathOf = (path: string) => path.trim().replace(/^\.\//, "");

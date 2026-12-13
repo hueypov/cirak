@@ -40,6 +40,9 @@ instead of starting a new one (below).
 
 Its answer is one line of JSON from `cirak next` (or `cirak failed: …`). Act on `mover`:
 
+- **person, step AwaitAnswer** — triage needs something only the owner knows. Ask them the question (`ask`) as
+  it is, in one message. When they answer, run `cirak answer --issue <N> --text "<their words>"`, then continue the
+  operator: triage runs again with the answer.
 - **person, step AwaitPlanOk** — show the plan (`ask`) to the owner, short, and ask: "Build this?" On their yes, run
   `cirak approve --issue <N>`; on changes, `cirak changes --issue <N> --note "<their words>"`. Then continue the
   operator.
