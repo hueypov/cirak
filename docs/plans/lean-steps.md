@@ -78,6 +78,8 @@ and ends the literal-`\n` problem for good.
   review $1). A run over budget stops, and the lane is Stuck.
 - Each lean run's tokens and price (from `claude -p`'s JSON) are kept on a `cost/<repo>/<issue>` stream beside the
   lane. `cirak status` shows them per step and in total. That is milestone 3's measurement, built in.
+- Build and Fix run in T3, so their cost is read from Claude Code's session logs (`~/.claude/projects/<folder>/*.jsonl`):
+  the session whose first prompt is that step's brief, its usage summed and priced the same way.
 
 ## Not changing
 
@@ -97,5 +99,4 @@ Expected: about $1.50 per lane like IngredientScanner#3, down from $3.10. Confid
 
 ## Unresolved questions
 
-- Build/Fix cost: read from Claude Code's session logs, or leave it unmeasured?
 - Budgets: defaults ok (triage $0.10, plan $1, review $1)?
