@@ -147,6 +147,21 @@ describe("lane", () => {
     expect(apply(shipping, { _tag: "HeadMoved", sha: B }, rules)).toMatchObject({ _tag: "Check" });
   });
 
+  it("opens the PR only after checks and review pass, and keeps it for later rounds", () => {
+    const local = [...toBuild, { _tag: "Built", summary: "s" }, { _tag: "ChecksPassed", sha: A }] as const;
+    expect(fold(local, rules)).toMatchObject({ _tag: "Review", pr: null });
+    const publishing = fold([...local, { _tag: "ReviewPassed", sha: A }], rules);
+    expect(publishing).toMatchObject({ _tag: "Publish", sha: A });
+    expect(() => apply(publishing, { _tag: "Merged", sha: A }, rules)).toThrow(Refused);
+    const shipping = apply(publishing, { _tag: "Published", pr: 9 }, rules);
+    expect(shipping).toMatchObject({ _tag: "Ship", pr: 9, sha: A });
+    const again = apply(shipping, { _tag: "MainMoved" }, rules);
+    expect(again).toMatchObject({ _tag: "Check", pr: 9 });
+    const parked = apply(publishing, { _tag: "Stuck", reason: "push refused" }, rules);
+    expect(apply(parked, { _tag: "Resumed", recheck: true }, rules)).toMatchObject({ _tag: "Check", pr: null });
+    expect(apply(publishing, { _tag: "Published", pr: 9 }, { ...rules, askBeforeShip: true })._tag).toBe("AwaitShipOk");
+  });
+
   it("asks before shipping when the repo says so", () => {
     const lane = fold([...toReview, { _tag: "ReviewPassed", sha: A }], { ...rules, askBeforeShip: true });
     expect(lane._tag).toBe("AwaitShipOk");

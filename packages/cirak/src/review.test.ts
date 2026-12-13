@@ -6,7 +6,7 @@ import { chooseRubric, DEFAULT_RUBRIC, rubricOf } from "./rubric.ts";
 const sha = "a".repeat(40);
 const pack: ReviewPack = {
   issue: { number: 3, title: "Clean up OCR text", body: "body" },
-  pr: 13,
+  change: "PR #13",
   head: sha,
   criteria: criteriaOf(["E160B stays a letter"]),
   plan: "the plan",

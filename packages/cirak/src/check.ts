@@ -75,8 +75,6 @@ const runAt = (root: string, commit: string, checks: ReadonlyArray<Check>, confi
 
 /** Fetches PR `pr`'s head from `origin` and runs the checks there. `sha` is the head the caller expects. */
 export const checkPr = (root: string, pr: number, sha: string, config: Config): CheckResult => {
-  if (config.checks.length === 0) return { _tag: "Broken", why: "no checks are set in .cirak.toml ([[checks.run]])" };
-
   let head: string;
   try {
     head = fetchPr(root, pr);
@@ -84,6 +82,12 @@ export const checkPr = (root: string, pr: number, sha: string, config: Config): 
     return { _tag: "Broken", why: `could not fetch PR #${pr}: ${e instanceof Error ? e.message : String(e)}` };
   }
   if (head !== sha) return { _tag: "Broken", why: `PR #${pr} is at ${head}, not ${sha}` };
+  return checkAt(root, sha, config);
+};
+
+/** Runs the checks at `sha`, a commit in the project's git; a failure is run again on the default branch's tip. */
+export const checkAt = (root: string, sha: string, config: Config): CheckResult => {
+  if (config.checks.length === 0) return { _tag: "Broken", why: "no checks are set in .cirak.toml ([[checks.run]])" };
 
   const atHead = runAt(root, sha, config.checks, config);
   switch (atHead._tag) {

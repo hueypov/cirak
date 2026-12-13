@@ -278,11 +278,12 @@ const work = Command.make(
       const lane = kept.lane;
       if (lane._tag !== step)
         return yield* Effect.fail(new UsageError({ why: `the lane is at ${lane._tag}, not ${step}` }));
+      const home = { issue, branch: Work.branchOf(t) };
       const place: Place =
         lane._tag === "Fix"
-          ? { _tag: "Pr", pr: lane.pr }
+          ? { _tag: "Lane", home: { ...home, published: lane.pr !== null } }
           : lane._tag === "Build" && lane.task > 0
-            ? { _tag: "Lane", branch: Work.branchOf(t) }
+            ? { _tag: "Lane", home: { ...home, published: false } }
             : { _tag: "Default" };
       const path = yield* Effect.try({
         try: () => workspace(t.root, t.repo, issue, step, place),

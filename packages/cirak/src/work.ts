@@ -4,12 +4,29 @@
  */
 import { Effect } from "effect";
 import { type AgentLane, briefOf, followUpOf } from "./briefs.ts";
-import { checkPr } from "./check.ts";
+import { checkAt } from "./check.ts";
 import { criteriaOf, listOf } from "./criteria.ts";
 import { readyToMerge } from "./ready.ts";
 import { Lean, type LeanAsk, type LeanError, READ_TOOLS } from "./lean.ts";
 import { childSpends } from "./logs.ts";
-import { aheadOfBase, catchUp, contains, fetchLane, hasFetchedMain, headOf, onBase, prHasMain, pushHead, sweep, uncommitted, workspace } from "./local.ts";
+import {
+  aheadOfBase,
+  catchUp,
+  contains,
+  hasFetchedMain,
+  headOf,
+  inProject,
+  type LaneHome,
+  laneRef,
+  onBase,
+  prHasMain,
+  publishLane,
+  saveLane,
+  sweep,
+  tipOf,
+  uncommitted,
+  workspace,
+} from "./local.ts";
 import { deviationsText, prBodyOf, type Report } from "./report.ts";
 import { eventOfPlan, eventOfTriage, MAX_OTHERS, packIntake, planForm, planPrompt, triageForm, triagePrompt } from "./intake.ts";
 import { FOCUSES, gateReview, joinSheets, packReview, readSheet, reviewForm, reviewPrompt, ruleOf, verdictOf } from "./review.ts";
@@ -65,11 +82,13 @@ const commentOf = (event: Event, lane: Lane): string => {
       case "TaskBuilt":
         return `Task ${"task" in lane ? lane.task : "?"} built and pushed. The next task starts from it.${event.deviations?.length ? `\n\nWhere it left the plan:\n${deviationsText(event.deviations)}` : ""}`;
       case "Built":
-        return `Built: #${event.pr}.${event.deviations?.length ? `\n\nWhere it left the plan:\n${deviationsText(event.deviations)}` : ""}`;
+        return `${event.pr ? `Built: #${event.pr}.` : "Built. Checking and reviewing it on this machine; the PR opens once both pass."}${event.deviations?.length ? `\n\nWhere it left the plan:\n${deviationsText(event.deviations)}` : ""}`;
+      case "Published":
+        return `Checks and review passed: opened #${event.pr}.`;
       case "CaughtUp":
-        return `Merged the default branch into the PR (no conflicts) at ${short(event.sha)}. Checking again.`;
+        return `Merged the default branch into the work (no conflicts) at ${short(event.sha)}. Checking again.`;
       case "MainConflicts":
-        return `The default branch moved and conflicts with the PR in:\n${event.files.map((f) => `- ${f}`).join("\n")}`;
+        return `The default branch moved and conflicts with the work in:\n${event.files.map((f) => `- ${f}`).join("\n")}`;
       case "MainMoved":
         return "GitHub would not merge: the default branch moved. Catching up and checking again.";
       case "ChecksPassed":
@@ -81,9 +100,9 @@ const commentOf = (event: Event, lane: Lane): string => {
       case "ReviewFailed":
         return `Review failed at ${short(event.sha)} (rate a finding with "<number> is noise" or "<number> is right"):\n${numbered(event.findings)}`;
       case "Fixed":
-        return `Fix pushed. Checking again.${event.summary ? `\n\n${event.summary}` : ""}${event.deviations?.length ? `\n\nWhere it left the plan:\n${deviationsText(event.deviations)}` : ""}`;
+        return `Fix saved. Checking again.${event.summary ? `\n\n${event.summary}` : ""}${event.deviations?.length ? `\n\nWhere it left the plan:\n${deviationsText(event.deviations)}` : ""}`;
       case "HeadMoved":
-        return `The PR moved to ${short(event.sha)}. Checking again.`;
+        return `The work moved to ${short(event.sha)}. Checking again.`;
       case "ShipApproved":
         return "Merge approved.";
       case "Merged":
@@ -203,7 +222,7 @@ const review = (t: Target, lane: Extract<Lane, { _tag: "Review" }>, issue: { tit
     const pack = yield* tryOr(() =>
       packReview(t.root, {
         issue: { number: t.issue, title: issue.title, body: issue.body },
-        pr: lane.pr,
+        change: lane.pr === null ? `the branch ${branchOf(t)} (no PR yet)` : `PR #${lane.pr}`,
         head: lane.sha,
         criteria: lane.brief.criteria,
         plan: lane.brief.plan,
@@ -221,7 +240,7 @@ const review = (t: Target, lane: Extract<Lane, { _tag: "Review" }>, issue: { tit
       focuses,
       (focus) =>
         Effect.gen(function* () {
-          const cwd = yield* tryOr(() => workspace(t.root, t.repo, t.issue, "Review", { _tag: "Pr", pr: lane.pr }));
+          const cwd = yield* tryOr(() => workspace(t.root, t.repo, t.issue, "Review", { _tag: "Lane", home: homeOf(t, lane.pr) }));
           return yield* leanRead(
             t,
             "Review",
@@ -266,6 +285,17 @@ const intake = (t: Target, lane: Extract<Lane, { _tag: "Triage" | "Plan" }>, iss
         );
   }).pipe(Effect.catch((why: string) => Effect.succeed({ _tag: "Stuck", reason: `could not ${lane._tag.toLowerCase()}: ${why}` } satisfies Event)));
 
+/** Where the lane's commits are: on this machine until its PR is opened. */
+const homeOf = (t: Target, pr: number | null): LaneHome => ({ issue: t.issue, branch: branchOf(t), published: pr !== null });
+
+/** A PR the lane has must still be open; a lane with none has nothing to ask GitHub. */
+const stillOpen = (t: Target, pr: number | null) =>
+  Effect.gen(function* () {
+    if (pr === null) return null;
+    const info = yield* (yield* Forge).pr(t.repo, pr);
+    return info.state === "open" ? null : `PR #${pr} is ${info.state}`;
+  });
+
 /** After code pushes to a PR, GitHub takes a moment to show the new head. Waits up to 30 seconds for it. */
 const untilHeadIs = (t: Target, pr: number, sha: string) =>
   Effect.gen(function* () {
@@ -282,30 +312,31 @@ const runCode = (t: Target, kept: Kept) =>
     const forge = yield* Forge;
     const lane = kept.lane;
     if (lane._tag === "Check") {
-      const pr = yield* forge.pr(t.repo, lane.pr);
-      if (pr.state !== "open") return yield* move(t, kept, { _tag: "Stuck", reason: `PR #${lane.pr} is ${pr.state}` });
-      const caught = yield* tryOr(() => catchUp(t.root, lane.pr, pr.branch)).pipe(
+      const closed = yield* stillOpen(t, lane.pr);
+      if (closed !== null) return yield* move(t, kept, { _tag: "Stuck", reason: closed });
+      const caught = yield* tryOr(() => catchUp(t.root, homeOf(t, lane.pr))).pipe(
         Effect.catch((why: string) => Effect.succeed({ _tag: "Failed", why } as const)),
       );
       switch (caught._tag) {
         case "Failed":
-          return yield* move(t, kept, { _tag: "Stuck", reason: `could not take the default branch into PR #${lane.pr}: ${caught.why}` });
+          return yield* move(t, kept, { _tag: "Stuck", reason: `could not take the default branch into the work: ${caught.why}` });
         case "Conflicts": {
           const [first, ...rest] = caught.files;
           return yield* move(t, kept, { _tag: "MainConflicts", files: [first!, ...rest] });
         }
         case "Merged":
-          yield* untilHeadIs(t, lane.pr, caught.sha);
+          if (lane.pr !== null) yield* untilHeadIs(t, lane.pr, caught.sha);
           return yield* move(t, kept, { _tag: "CaughtUp", sha: caught.sha });
         case "Current":
           break;
       }
-      const result = checkPr(t.root, lane.pr, pr.head, t.config);
+      const head = caught.head;
+      const result = checkAt(t.root, head, t.config);
       switch (result._tag) {
         case "Green":
-          return yield* move(t, kept, { _tag: "ChecksPassed", sha: pr.head });
+          return yield* move(t, kept, { _tag: "ChecksPassed", sha: head });
         case "Red":
-          return yield* move(t, kept, { _tag: "ChecksFailed", sha: pr.head, output: result.output });
+          return yield* move(t, kept, { _tag: "ChecksFailed", sha: head, output: result.output });
         case "MainRed":
           return yield* move(t, kept, {
             _tag: "Stuck",
@@ -321,12 +352,15 @@ const runCode = (t: Target, kept: Kept) =>
       return yield* move(t, kept, yield* intake(t, lane, issue));
     }
     if (lane._tag === "Review") {
-      const pr = yield* forge.pr(t.repo, lane.pr);
-      if (pr.state !== "open") return yield* move(t, kept, { _tag: "Stuck", reason: `PR #${lane.pr} is ${pr.state}` });
-      if (pr.head !== lane.sha) return yield* move(t, kept, { _tag: "HeadMoved", sha: pr.head });
+      const closed = yield* stillOpen(t, lane.pr);
+      if (closed !== null) return yield* move(t, kept, { _tag: "Stuck", reason: closed });
+      const head = yield* tryOr(() => tipOf(t.root, homeOf(t, lane.pr))).pipe(Effect.orElseSucceed(() => null));
+      if (head === null) return yield* move(t, kept, { _tag: "Stuck", reason: `the lane's commits are gone (${laneRef(t.issue)})` });
+      if (head !== lane.sha) return yield* move(t, kept, { _tag: "HeadMoved", sha: head });
       const issue = yield* forge.issue(t.repo, t.issue);
       return yield* move(t, kept, yield* review(t, lane, issue));
     }
+    if (lane._tag === "Publish") return yield* move(t, kept, yield* publish(t, kept, lane));
     if (lane._tag === "Ship") {
       const pr = yield* forge.pr(t.repo, lane.pr);
       if (pr.state === "closed") return yield* move(t, kept, { _tag: "Stuck", reason: `PR #${lane.pr} was closed` });
@@ -350,6 +384,35 @@ const runCode = (t: Target, kept: Kept) =>
     }
     return kept;
   });
+
+/**
+ * Puts the reviewed lane on origin and opens its PR, with the builder's summary and every deviation. A PR already open
+ * from the branch (a retried Publish) is taken, not opened twice.
+ */
+const publish = (t: Target, kept: Kept, lane: Extract<Lane, { _tag: "Publish" }>) =>
+  Effect.gen(function* () {
+    const forge = yield* Forge;
+    const home = homeOf(t, null);
+    const head = yield* tryOr(() => tipOf(t.root, home));
+    if (head !== lane.sha) return { _tag: "Stuck", reason: `the lane moved to ${short(head)} after its review at ${short(lane.sha)}. Resume with --recheck.` } satisfies Event;
+    yield* tryOr(() => publishLane(t.root, home, lane.sha));
+    const built = kept.events.findLast((e) => e._tag === "Built");
+    const summary = built?._tag === "Built" ? (built.summary ?? "") : "";
+    const issue = yield* forge.issue(t.repo, t.issue).pipe(Effect.mapError((e) => e.why));
+    const into = yield* forge.defaultBranch(t.repo).pipe(Effect.mapError((e) => e.why));
+    const found = yield* forge.prFor(t.repo, home.branch).pipe(Effect.mapError((e) => e.why));
+    const pr =
+      found ??
+      (yield* forge
+        .openPr(t.repo, { title: issue.title, head: home.branch, base: into, body: prBodyOf({ summary, deviations: lane.brief.deviations }, t.issue) })
+        .pipe(Effect.mapError((e) => e.why)));
+    yield* untilHeadIs(t, pr, lane.sha);
+    return { _tag: "Published", pr } satisfies Event;
+  }).pipe(
+    Effect.catch((why: string) =>
+      Effect.succeed({ _tag: "Stuck", reason: `could not open the PR: ${why}. Fix it, then resume.` } satisfies Event),
+    ),
+  );
 
 /** What `next` answers: the step an agent or a person must take, or that the lane is finished. */
 export type Next =
@@ -434,6 +497,7 @@ const answer = (t: Target, kept: Kept) =>
       case "Plan":
       case "Check":
       case "Review":
+      case "Publish":
       case "Ship":
         return yield* Effect.die(`next stopped at the code step ${lane._tag}`);
     }
@@ -501,14 +565,23 @@ export const record = (t: Target, step: string, event: Event) =>
 
 const gitOr = <A>(f: () => A) => Effect.try({ try: f, catch: (e) => new StoreError({ why: e instanceof Error ? e.message : String(e) }) });
 
-/** The lane's branch on origin: every build of the lane pushes here, and the PR is opened from it. */
+/** The lane's branch on origin: Publish pushes the reviewed work here, and opens the PR from it. */
 export const branchOf = (t: Target): string => `${t.config.prefix}cirak-${t.issue}`;
 
+/** Saves the copy's HEAD on the lane. Refused for a copy that is not the project's own worktree: its commits are elsewhere. */
+const saveFrom = (t: Target, at: string, pr: number | null) =>
+  Effect.gen(function* () {
+    const head = yield* gitOr(() => headOf(at));
+    if (!(yield* gitOr(() => inProject(t.root, head))))
+      return yield* refuse(`your copy's commit ${short(head)} is not in the project's git: work in the copy \`cirak workspace\` gives`);
+    yield* gitOr(() => saveLane(t.root, homeOf(t, pr), head));
+  });
+
 /**
- * A builder is done: code pushes its copy's commits to the lane's branch. After a split plan's last task, or a plan
- * built as one, it opens the PR with the report (the summary, and every task's deviations) and a real `Closes #N`
- * line, and keeps Built; after an earlier task it keeps TaskBuilt, and the next task's builder starts from the
- * branch. `at` is the builder's copy.
+ * A builder is done: code saves its copy's commits on the lane, on this machine. After a split plan's last task, or a
+ * plan built as one, it keeps Built with the report's summary, for the PR that Publish opens once checks and review
+ * pass; after an earlier task it keeps TaskBuilt, and the next task's builder starts from the lane. `at` is the
+ * builder's copy.
  */
 export const built = (t: Target, at: string, report: Report) =>
   Effect.gen(function* () {
@@ -519,52 +592,39 @@ export const built = (t: Target, at: string, report: Report) =>
     if (lane._tag !== "Build") return yield* refuse(`the lane is at ${lane._tag}, not Build`);
     const dirty = yield* gitOr(() => uncommitted(at));
     if (dirty.length > 0) return yield* refuse(`commit your changes first:\n${dirty.join("\n")}`);
-    const branch = branchOf(t);
     if (lane.task === 0) {
       if ((yield* gitOr(() => aheadOfBase(at))) === 0) return yield* refuse("nothing is committed on top of the default branch");
     } else {
-      const tip = yield* gitOr(() => fetchLane(t.root, t.issue, branch));
+      const tip = yield* gitOr(() => tipOf(t.root, homeOf(t, null)));
       if (!(yield* gitOr(() => contains(at, tip))))
-        return yield* refuse(`your copy does not have the last task's commits (${tip.slice(0, 7)}): start from \`cirak workspace\``);
+        return yield* refuse(`your copy does not have the last task's commits (${short(tip)}): start from \`cirak workspace\``);
       if ((yield* gitOr(() => headOf(at))) === tip) return yield* refuse("nothing is committed on top of the last task");
     }
-    yield* gitOr(() => pushHead(at, branch));
+    yield* saveFrom(t, at, null);
     const deviations = report.deviations.length ? { deviations: report.deviations } : {};
     if (lane.task < buildsOf(lane.brief) - 1) return (yield* move(t, kept, { _tag: "TaskBuilt", ...deviations })).lane;
-    const issue = yield* forge.issue(t.repo, t.issue);
-    const into = yield* forge.defaultBranch(t.repo);
-    const all = { summary: report.summary, deviations: [...lane.brief.deviations, ...report.deviations] };
-    const pr = yield* forge.prFor(t.repo, branch).pipe(
-      Effect.flatMap((found) =>
-        found !== null
-          ? Effect.succeed(found)
-          : forge.openPr(t.repo, { title: issue.title, head: branch, base: into, body: prBodyOf(all, t.issue) }),
-      ),
-      Effect.mapError((e) => new StoreError({ why: `pushed ${branch}, but could not open the PR: ${e.why}` })),
-    );
-    return (yield* move(t, kept, { _tag: "Built", pr, ...deviations })).lane;
+    return (yield* move(t, kept, { _tag: "Built", summary: report.summary, ...deviations })).lane;
   });
 
-/** The fixer is done: code pushes its copy to the PR's branch and keeps Fixed. Refused if the copy is behind the PR. */
+/** The fixer is done: code saves its copy on the lane (and pushes it, once the PR is open) and keeps Fixed. Refused if the copy is behind the lane. */
 export const fixed = (t: Target, at: string, report: Report) =>
   Effect.gen(function* () {
     const store = yield* Store;
-    const forge = yield* Forge;
     const kept = yield* store.read(t.repo, t.issue, rulesOf(t.config));
     const lane = kept.lane;
     if (lane._tag !== "Fix") return yield* refuse(`the lane is at ${lane._tag}, not Fix`);
     const dirty = yield* gitOr(() => uncommitted(at));
     if (dirty.length > 0) return yield* refuse(`commit your changes first:\n${dirty.join("\n")}`);
-    const pr = yield* forge.pr(t.repo, lane.pr).pipe(Effect.mapError((e) => new StoreError({ why: e.why })));
+    const tip = yield* gitOr(() => tipOf(t.root, homeOf(t, lane.pr)));
     const head = yield* gitOr(() => headOf(at));
-    if (head === pr.head) return yield* refuse("nothing new is committed on top of the PR");
-    if (!(yield* gitOr(() => contains(at, pr.head))))
+    if (head === tip) return yield* refuse("nothing new is committed on top of the lane");
+    if (!(yield* gitOr(() => contains(at, tip))))
       return yield* refuse(
-        `your copy does not have the PR's head ${pr.head.slice(0, 7)}: run \`git fetch origin pull/${lane.pr}/head && git rebase FETCH_HEAD\`, then again`,
+        `your copy does not have the lane's head ${short(tip)}: run \`git rebase ${laneRef(t.issue)}\`, then again`,
       );
     if (lane.problem.from === "main" && !(yield* gitOr(() => hasFetchedMain(at))))
       return yield* refuse("the default branch is not merged in yet: run `git merge refs/cirak/base`, resolve, commit, then again");
-    yield* gitOr(() => pushHead(at, pr.branch));
+    yield* saveFrom(t, at, lane.pr);
     return (yield* move(t, kept, { _tag: "Fixed", summary: report.summary, ...(report.deviations.length ? { deviations: report.deviations } : {}) })).lane;
   });
 
