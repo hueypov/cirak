@@ -13,7 +13,7 @@ It is a record, not a plan.
 | Criteria ids | differs | Decisions D1, D2 |
 | Review sheet | differs | Decisions D3, D8 |
 | Rubric | differs | Decisions D4, D5 |
-| Merge proof | differs | One gap fixed; decisions D6, D7 |
+| Merge proof | differs | One gap fixed; decisions D6, D7, D9 |
 
 ## 1. Criteria ids — differs
 
@@ -71,7 +71,7 @@ It is a record, not a plan.
 
 - A brand only one file can put on: no object literal is a `ReadyToMerge`. Tea: `stages/ship/ready.ts:109-131`. Ours: `ready.ts:11-13`.
 - Every criterion needs a pass at its current version, at the head that will land. Tea: `stages/ship/ready.ts:86-104` (`rowFor`). Ours: `ready.ts:36`, `:53-57`.
-- Checks green at that head. Tea: `stages/ship/ready.ts:36-41`, `stages/ship/gate.ts:56-61`. Ours: `ready.ts:39`.
+- Red or running checks at that head never merge; green ones go on. Tea: `stages/ship/ready.ts:36-41`, `stages/ship/gate.ts:55-61`. Ours: `ready.ts:39`.
 - A straight merge lands only a head tested on main as main is now. Tea: `stages/ship/ready.ts:133-142` (`OnMain`), `:232`. Ours: `ready.ts:37-38`.
 - The merge write takes only the proof. Tea: `services.ts:101`, `:111`. Ours: `forge.ts:70`, unchanged: `merge(repo, ready: ReadyToMerge, method)`.
 
@@ -85,6 +85,7 @@ It is a record, not a plan.
 
 **Differs.**
 
+- **A head with no CI.** Tea lets only `green` checks go on (`stages/ship/gate.ts:55-61`), and a head with no required checks reads as `pending` (`code-host-github.ts:757-765`), so it never merges. Ours refuses only `Red` and `Pending` (`ready.ts:39`): with no CI (`None`) the proof is ready, and `ready.test.ts:32-35` pins that. → **D9**.
 - **What the proof carries.** Tea's `ReadyToMerge` carries the criteria and passing rows, and `revive` checks a kept one again. Tea: `stages/ship/ready.ts:121-131`, `:227-229`. Ours carries only `pr` and `sha` (`ready.ts:13`), and is never stored. → **D6**.
 - **Merge queue and pinned base.** Tea has two doors: `enqueue(ReadyToMerge)` for a repo with a merge queue, and `merge(OnMain)` for one without. Its straight merge pins the base to the tested main where GitHub allows. Tea: `services.ts:95-111`, `code-host-github-writes.ts:325-337`. Ours has one door, with `tested === tip` folded into the one brand. It pins only the head sha (`forge.ts:154-156`). → **D7**.
 
@@ -116,3 +117,6 @@ Each one is a real choice or would touch more than one module, so it is not fixe
 - **D8. One review verdict per kind of text, as tea posts them?**
   - Options: (a) work out and show a verdict for each kind (code, doc, skill), as tea does; (b) keep one verdict for the change.
   - Lean: (b). The lane takes the same next step either way. Per-kind verdicts only change what the PR shows, and they touch the review, the lane events and the PR comment.
+- **D9. Merge a head with no CI at all?**
+  - Options: (a) match tea: no CI reads as not green, so such a repo never merges through çırak; (b) keep merging when CI is absent (`None`), as today.
+  - Lean: (b). çırak runs the repo's own checks (typecheck, tests) on the head before review, so a repo with no GitHub CI still has proof. (a) would block every such repo, this one included until it adds CI. Confidence: medium.
