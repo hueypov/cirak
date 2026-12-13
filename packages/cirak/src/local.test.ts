@@ -8,6 +8,9 @@ import {
   catchUp,
   committed,
   contains,
+  fetchBase,
+  replays,
+  testedOn,
   headOf,
   type LaneHome,
   prHasMain,
@@ -175,6 +178,28 @@ const forked = () => {
 };
 
 const feat: LaneHome = { issue: 1, branch: "feat", published: true };
+
+describe("carrying a review across a moved main (tea's carry)", () => {
+  it("carries it when the head only took main in, and not after a hand edit", () => {
+    const { origin, project, onMain } = forked();
+    const oldBase = fetchBase(project);
+    const reviewed = sh(origin, "rev-parse", "refs/heads/feat");
+    expect(testedOn(project, reviewed)).toBe(oldBase);
+    onMain("b", "new on main");
+    const caught = catchUp(project, feat);
+    if (caught._tag !== "Merged") throw new Error(caught._tag);
+    const newBase = sh(project, "rev-parse", "refs/cirak/base");
+    expect(newBase).not.toBe(oldBase);
+    expect(testedOn(project, caught.sha)).toBe(newBase);
+    const given = { head: reviewed, base: oldBase };
+    expect(replays(project, given, { head: caught.sha, base: newBase })).toBe(true);
+    sh(project, "fetch", "-q", "origin", "refs/heads/feat:refs/test/feat");
+    sh(project, "switch", "-q", "--detach", "refs/test/feat");
+    writeFileSync(join(project, "a"), "edited by hand");
+    sh(project, "commit", "-q", "-am", "hand edit");
+    expect(replays(project, given, { head: sh(project, "rev-parse", "HEAD"), base: newBase })).toBe(false);
+  });
+});
 
 describe("catchUp", () => {
   it("does nothing when the default branch is already in the PR", () => {

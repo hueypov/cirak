@@ -114,6 +114,30 @@ export const contains = (at: string, older: string): boolean => git(at, "merge-b
 export const prHasMain = (root: string, pr: number): boolean =>
   git(root, "merge-base", "--is-ancestor", fetchBase(root), fetchPr(root, pr)).status === 0;
 
+/** The default branch's tip as last fetched (`fetchBase`). */
+export const baseTip = (root: string): string => must(root, "rev-parse", "refs/cirak/base");
+
+/**
+ * The main `sha` was built and checked on: where it left the default branch as last fetched (their merge base). Tea's
+ * `Main.tested`: when it is not the tip, main moved on, and the head was never tested with what landed since.
+ */
+export const testedOn = (root: string, sha: string): string => must(root, "merge-base", "refs/cirak/base", sha);
+
+/**
+ * Tea's carry, `replayed` (tea: stages/pipeline/carry.ts): the diff a review judged (`given`, from its base to its
+ * head) replays cleanly onto `now.base` to exactly `now.head`'s tree. Then only main moved under it, and the review's
+ * yes still stands. Anything else, a fix or a conflict resolved by hand, needs a new review.
+ */
+export const replays = (
+  root: string,
+  given: { readonly head: string; readonly base: string },
+  now: { readonly head: string; readonly base: string },
+): boolean => {
+  const done = git(root, "merge-tree", "--write-tree", `--merge-base=${given.base}`, now.base, given.head);
+  if (done.status !== 0) return false;
+  return done.stdout.trim().split("\n")[0] === must(root, "rev-parse", `${now.head}^{tree}`);
+};
+
 /** Is code's last fetch of the default branch (`refs/cirak/base`) in `at`'s HEAD. Does not fetch. */
 export const hasFetchedMain = (at: string): boolean => contains(at, "refs/cirak/base");
 

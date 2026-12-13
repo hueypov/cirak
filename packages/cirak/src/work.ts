@@ -32,6 +32,9 @@ import {
   fetchBase,
   onBase,
   prHasMain,
+  baseTip,
+  replays,
+  testedOn,
   publishLane,
   saveLane,
   sweep,
@@ -116,6 +119,7 @@ const commentOf = (event: Event, lane: Lane): string => {
       case "ChecksFailed":
         return `Checks failed at ${short(event.sha)}.\n\n<details><summary>output</summary>\n\n\`\`\`\n${event.output}\n\`\`\`\n</details>`;
       case "ReviewPassed":
+        if (event.carried) return `Review carried from ${short(event.carried)} to ${short(event.sha)}: only main moved under it, and the reviewed diff replays to exactly this head.`;
         return `Review passed at ${short(event.sha)}.${event.advice?.length ? `\n\nAdvice, not blocking (rate one with "<number> is noise" or "<number> is right"):\n${numbered(event.advice)}` : ""}`;
       case "ReviewFailed":
         return `Review failed at ${short(event.sha)} (rate a finding with "<number> is noise" or "<number> is right"):\n${numbered(event.findings)}`;
@@ -335,6 +339,19 @@ const lastMutants = (events: ReadonlyArray<Event>, sha: string): ReadonlyArray<s
 /** The most mutants shown: enough to see where the tests are thin, few enough to read. */
 const MAX_MUTANTS = 25;
 
+/**
+ * The last passing review, carried to `sha` when only main moved under it (tea: stages/pipeline/carry.ts, `replayed`):
+ * its diff, replayed onto the main `sha` was tested on, gives exactly `sha`'s tree. Null when it must be reviewed.
+ */
+const carryOf = (t: Target, events: ReadonlyArray<Event>, sha: string): Event | null => {
+  const last = events.findLast((e) => e._tag === "ReviewPassed");
+  if (last?._tag !== "ReviewPassed" || last.base === undefined || last.sha === sha) return null;
+  const base = testedOn(t.root, sha);
+  if (!replays(t.root, { head: last.sha, base: last.base }, { head: sha, base })) return null;
+  const { carried: _, ...rest } = last;
+  return { ...rest, sha, base, carried: last.sha };
+};
+
 /** Where the lane's commits are: on this machine until its PR is opened. */
 const homeOf = (t: Target, pr: number | null): LaneHome => ({ issue: t.issue, branch: branchOf(t), published: pr !== null });
 
@@ -453,8 +470,12 @@ const runCode = (t: Target, kept: Kept): Effect.Effect<CodeRan, unknown, Store |
       const head = yield* tryOr(() => tipOf(t.root, homeOf(t, lane.pr))).pipe(Effect.orElseSucceed(() => null));
       if (head === null) return yield* move(t, kept, { _tag: "Stuck", reason: `the lane's commits are gone (${laneRef(t.issue)})` });
       if (head !== lane.sha) return yield* move(t, kept, { _tag: "HeadMoved", sha: head });
+      const carried = yield* tryOr(() => carryOf(t, kept.events, lane.sha)).pipe(Effect.orElseSucceed(() => null));
+      if (carried !== null) return yield* move(t, kept, carried);
       const issue = yield* forge.issue(t.repo, t.issue);
-      return yield* move(t, kept, yield* review(t, lane, issue, kept.events));
+      const judged = yield* review(t, lane, issue, kept.events);
+      const base = yield* tryOr(() => testedOn(t.root, lane.sha)).pipe(Effect.orElseSucceed(() => null));
+      return yield* move(t, kept, judged._tag === "ReviewPassed" && base !== null ? { ...judged, base } : judged);
     }
     if (lane._tag === "Publish") return yield* move(t, kept, yield* publish(t, kept, lane));
     if (lane._tag === "ProveTests") return yield* move(t, kept, yield* proveTests(t, lane));
@@ -462,6 +483,11 @@ const runCode = (t: Target, kept: Kept): Effect.Effect<CodeRan, unknown, Store |
       const pr = yield* forge.pr(t.repo, lane.pr);
       if (pr.state === "closed") return yield* move(t, kept, { _tag: "Stuck", reason: `PR #${lane.pr} was closed` });
       if (pr.head !== lane.sha) return yield* move(t, kept, { _tag: "HeadMoved", sha: pr.head });
+      const main = yield* tryOr(() => {
+        fetchBase(t.root);
+        return { tip: baseTip(t.root), tested: testedOn(t.root, lane.sha) };
+      });
+      if (main.tested !== main.tip) return yield* move(t, kept, { _tag: "MainMoved" });
       const ci = yield* watchCi(t, lane.sha);
       if (ci._tag === "Red") return yield* move(t, kept, { _tag: "CiFailed", sha: lane.sha, output: redText(t.root, t.repo, ci.failed) });
       if (ci._tag === "Pending")
@@ -472,7 +498,7 @@ const runCode = (t: Target, kept: Kept): Effect.Effect<CodeRan, unknown, Store |
         const [first, ...rest] = asked.success;
         if (first !== undefined) return yield* move(t, kept, { _tag: "MergeAsked", reasons: [first, ...rest] });
       }
-      const proof = readyToMerge({ pr: lane.pr, sha: lane.sha, criteria: lane.brief.criteria, judged: lane.judged, head: pr.head, ci: ci._tag });
+      const proof = readyToMerge({ pr: lane.pr, sha: lane.sha, criteria: lane.brief.criteria, judged: lane.judged, head: pr.head, ci: ci._tag, ...main });
       if ("not" in proof)
         return yield* move(t, kept, { _tag: "Stuck", reason: `not merging PR #${lane.pr}: ${proof.not.join("; ")}. Resume with --recheck to check and review it again.` });
       return yield* forge.merge(t.repo, proof.ready, t.config.ship.method).pipe(

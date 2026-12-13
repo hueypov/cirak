@@ -87,6 +87,10 @@ export const Event = Schema.Union([
   /** `judged`: each criterion at the version the review passed it. Merge needs every current one (ready.ts). */
   Schema.TaggedStruct("ReviewPassed", {
     sha: Sha,
+    /** The main the reviewed head left, so a later head that only took main in can carry this review. */
+    base: Schema.optionalKey(Sha),
+    /** Set when no reviewer ran: the review at this head, carried here because only main moved (tea's carry). */
+    carried: Schema.optionalKey(Sha),
     judged: Schema.optionalKey(Schema.Array(Schema.Struct({ id: CriterionId, version: Schema.Int }))),
     /** Findings under rules the owner's ratings made advice only: shown, never blocking. */
     advice: Schema.optionalKey(Schema.Array(Text)),

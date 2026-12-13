@@ -4,7 +4,7 @@ import { readyToMerge } from "./ready.ts";
 
 const sha = "a".repeat(40);
 const criteria = criteriaOf(["one", "two"]);
-const proof = { pr: 7, sha, criteria, judged: [{ id: "c1", version: 1 }, { id: "c2", version: 1 }], head: sha, ci: "Green" as const };
+const proof = { pr: 7, sha, criteria, judged: [{ id: "c1", version: 1 }, { id: "c2", version: 1 }], head: sha, ci: "Green" as const, tested: "m", tip: "m" };
 
 describe("readyToMerge", () => {
   it("is ready only with a pass for every line at its current version, at the reviewed head", () => {
@@ -20,6 +20,12 @@ describe("readyToMerge", () => {
     });
     expect(answer).toEqual({
       not: ["the PR is at bbbbbbb, not the reviewed aaaaaaa", "GitHub's CI is still running", "c2 passed at v1, but it is v2 now", "no passing review row for c3"],
+    });
+  });
+
+  it("is never ready when main moved on after the head was tested", () => {
+    expect(readyToMerge({ ...proof, tested: "1111111aaa", tip: "2222222bbb" })).toEqual({
+      not: ["main moved to 2222222 after the head was tested on 1111111"],
     });
   });
 
