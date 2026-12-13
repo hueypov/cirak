@@ -23,3 +23,38 @@ What it found, and what changed in çırak:
    the issue itself after merging, and the build brief asks for `--body-file`.
 
 Not measured yet: tokens and dollars per step (milestone 3).
+
+## IngredientScanner#3 — 2026-12-13
+
+Swift app, check is an `xcodebuild` build. Lane: Triaged → Planned → PlanApproved → Built (#13) → ChecksPassed →
+ReviewFailed → Fixed → ChecksPassed → ReviewPassed → Merged. The first review caught a real bug ("E160B" read as
+"E1608"); one fix round.
+
+Cost at API list prices, from Claude Code's session logs:
+
+| Step | Model | Tokens | Cost |
+|---|---|---|---|
+| triage | Haiku | 337K | $0.01 |
+| plan | Opus | 405K | $0.55 |
+| build | Opus | 960K | $0.89 |
+| review ×2 | Opus | 1018K | $1.06 |
+| fix | Opus | 675K | $0.53 |
+| operator ×2 | Haiku | 1949K | $0.05 |
+| **lane** | | **5.3M** | **$3.09** |
+| owner's chat while it ran | Opus | 2264K | $1.36 |
+
+Almost all tokens are cache reads. The big cost is start-up: each child writes ~45K tokens to the cache at the 1-hour
+price before it reads its brief. What followed: plugins off (−7.5K per child), fix in the builder's chat (#4), and
+[lean steps](plans/lean-steps.md).
+## Lean review trial — 2026-12-13
+
+The lean reviewer (`claude -p`, Read/Grep/Glob only, code-packed diff and rules, JSON form) on PR #13's first head
+(`f963fcb`), the one the T3 reviewer failed for "E160B" → "E1608":
+
+| Run | Cost | Caught the bug |
+|---|---|---|
+| T3 child, Opus (the real lane) | $0.48 | yes |
+| lean, Opus, medium effort | $0.27 | **no**, passed it |
+| lean, Opus, high effort | $0.34 | yes, same finding plus E150B/E472B |
+
+So review defaults to high effort. One sample: watch the next lanes.

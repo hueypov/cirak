@@ -10,7 +10,7 @@ export const operatorBrief = (repo: Repo, issue: number): string => {
 
 Loop:
 
-1. Run \`cirak next ${r}\`. It prints one JSON object. Keep its \`step\` and \`at\`.
+1. Run \`cirak next ${r}\` with a 10-minute timeout (600000 ms): it runs the checks and the review itself, which takes minutes. If it times out, run it again: every finished step is kept. It prints one JSON object. Keep its \`step\` and \`at\`.
 
 2. If \`mover\` is "agent": start one child with T3's \`delegate_task\`:
    - target: the JSON's \`target\` (providerInstanceId and model), exactly;

@@ -24,6 +24,7 @@ import { githubPath, readFacts } from "./facts.ts";
 import * as ForgeLive from "./forge.ts";
 import { Forge, type Repo, repoText } from "./forge.ts";
 import { Event } from "./lane.ts";
+import * as LeanLive from "./lean.ts";
 import * as StoreLive from "./store.ts";
 import { operatorBrief } from "./operator.ts";
 import * as Work from "./work.ts";
@@ -81,7 +82,7 @@ const target = (repo: Option.Option<string>, issue: number) =>
     return { repo: canonical, issue, root, config } satisfies Work.Target;
   });
 
-const live = Layer.mergeAll(ForgeLive.layer, StoreLive.layer);
+const live = Layer.mergeAll(ForgeLive.layer, StoreLive.layer, LeanLive.layer);
 
 const init = Command.make(
   "init",
@@ -156,8 +157,8 @@ const changes = Command.make(
 
 const status = Command.make("status", { repo: repoFlag, issue: issueFlag }, ({ repo, issue }) =>
   target(repo, issue).pipe(
-    Effect.flatMap(Work.status),
-    Effect.flatMap((kept) => json({ lane: kept.lane, events: kept.events })),
+    Effect.flatMap((t) => Effect.all([Work.status(t), Work.cost(t)])),
+    Effect.flatMap(([kept, cost]) => json({ lane: kept.lane, events: kept.events, cost })),
     Effect.provide(live),
   ),
 );
@@ -191,7 +192,7 @@ const work = Command.make(
       if (lane._tag !== step)
         return yield* Effect.fail(new UsageError({ why: `the lane is at ${lane._tag}, not ${step}` }));
       const place: Place =
-        lane._tag === "Fix" || lane._tag === "Review" ? { _tag: "Pr", pr: lane.pr } : { _tag: "Default" };
+        lane._tag === "Fix" ? { _tag: "Pr", pr: lane.pr } : { _tag: "Default" };
       const path = yield* Effect.try({
         try: () => workspace(t.root, t.repo, issue, step, place),
         catch: (e) => new UsageError({ why: e instanceof Error ? e.message : String(e) }),

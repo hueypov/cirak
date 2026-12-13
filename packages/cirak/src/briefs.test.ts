@@ -21,6 +21,6 @@ describe("followUpOf", () => {
   it("starts a new child when the models differ, or the step is not a fix", () => {
     const differ: Config = { ...same, agents: { ...same.agents, fix: { ...same.agents.fix, model: "codex:gpt-6-luna" } } };
     expect(followUpOf(fix, repo, 3, differ)).toEqual({});
-    expect(followUpOf({ _tag: "Review", brief, pr: 7, round: 1, sha: "abc" }, repo, 3, same)).toEqual({});
+    expect(followUpOf({ _tag: "Build", brief }, repo, 3, same)).toEqual({});
   });
 });

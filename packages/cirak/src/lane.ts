@@ -164,10 +164,10 @@ export const moverOf = (lane: Lane): Mover => {
     case "Triage":
     case "Plan":
     case "Build":
-    case "Review":
     case "Fix":
       return "agent";
     case "Check":
+    case "Review":
     case "Ship":
       return "code";
     case "AwaitPlanOk":
@@ -180,12 +180,11 @@ export const moverOf = (lane: Lane): Mover => {
   }
 };
 
-/** The events an agent may record at each agent step. Anything else is refused before it reaches the ledger. */
+/** The events an agent may record at each agent step (Review is run by code, lean, and answers a form instead). Anything else is refused before it reaches the ledger. */
 export const agentEvents = {
   Triage: ["Triaged", "NotActionable", "Stuck"],
   Plan: ["Planned", "Stuck"],
   Build: ["Built", "Stuck"],
-  Review: ["ReviewPassed", "ReviewFailed", "Stuck"],
   Fix: ["Fixed", "Stuck"],
 } as const satisfies Partial<Record<Step, ReadonlyArray<EventTag>>>;
 
