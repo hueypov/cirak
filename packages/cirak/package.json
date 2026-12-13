@@ -12,13 +12,9 @@
   "dependencies": {
     "@effect/platform-node": "4.2.1",
     "@kalfa/cli": "0.1.0",
-    "@kalfa/codehost": "0.1.2",
     "@kalfa/config": "0.2.1",
-    "@kalfa/diagnostics": "0.1.1",
-    "@kalfa/git": "0.1.1",
     "@kalfa/github": "0.1.2",
     "@kalfa/ledger": "0.2.0",
-    "@kalfa/program": "0.2.0",
     "effect": "4.2.1",
     "smol-toml": "1.9.1"
   },
