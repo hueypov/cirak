@@ -5,6 +5,7 @@
  * An append names the revision it read, so two writers that read the same lane cannot both move it: the second is
  * refused and must read again.
  */
+import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -84,6 +85,15 @@ export const WriteRow = Schema.Struct({
 });
 export type WriteRow = typeof WriteRow.Type;
 const decodeWriteRow = Schema.decodeUnknownSync(WriteRow);
+
+/**
+ * The ledger id of a write. A key the ledger takes as it is (letters, digits, `-`, `_`, `.`, `:`) stays readable;
+ * any other, such as one holding a branch name like `huey/cirak-18`, goes by its hash, as kalfa's `child` does. Pure.
+ */
+export const writeId = (kind: string, key: string): EntryId => {
+  const plain = `${kind}.${key}`;
+  return /^[A-Za-z0-9_.:-]{1,255}$/u.test(plain) ? EntryId.make(plain) : EntryId.make(`${kind}.h:${createHash("sha256").update(key).digest("hex")}`);
+};
 
 /** `until` and `fence` are missing on holds from before leases: those never bind (until 0). */
 const Hold = Schema.Struct({
@@ -226,7 +236,7 @@ const make = Effect.gen(function* () {
     );
   const writes: Store["Service"]["writes"] = (repo, issue) => all(writesOf(repo, issue), decodeWriteRow, "writes");
   const wrote: Store["Service"]["wrote"] = (repo, issue, row) =>
-    ledger.append(writesOf(repo, issue), EntryId.make(`${row.kind}.${row.key}`), { type: "Write", body: row }).pipe(
+    ledger.append(writesOf(repo, issue), writeId(row.kind, row.key), { type: "Write", body: row }).pipe(
       Effect.asVoid,
       Effect.catchTag("IdReused", () => Effect.void),
       Effect.mapError((e) => new StoreError({ why: `could not keep the write: ${e._tag}` })),
