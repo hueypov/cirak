@@ -8,8 +8,9 @@ description: Hand an issue to çırak and carry it to a merged PR — triage, pl
 You are the owner's chat. You file the issue, start the operator, and relay what only the owner can answer. You never
 build, review or merge yourself: `cirak` decides every step. Triage, plan, checks and review run inside `cirak next` as
 lean runs; build and fix run as T3 children on their own models. A big plan may split into up to 4 tasks, each
-built by a fresh child, one after another; the owner still approves the plan once. Before the checks, code merges the
-default branch into the PR; a conflict becomes a fix round.
+built by a fresh child, one after another; the owner still approves the plan once. The work stays on this machine
+until checks and review pass; only then does code push it and open the PR. Before the checks, code merges the default
+branch into the work; a conflict becomes a fix round.
 
 ## Before anything
 
@@ -46,11 +47,12 @@ Its answer is one line of JSON from `cirak next` (or `cirak failed: …`). Act o
 - **person, step AwaitPlanOk** — show the plan (`ask`) to the owner, short, and ask: "Build this?" On their yes, run
   `cirak approve --issue <N>`; on changes, `cirak changes --issue <N> --note "<their words>"`. Then continue the
   operator.
-- **person, step AwaitShipOk** — ask "Merge #<pr>?" On yes, `cirak approve --issue <N>`, then continue the operator.
+- **person, step AwaitShipOk** — ask "Merge #<pr>?" If `ask` names CODEOWNERS files and owners, say them: those
+  people may need to approve on GitHub too. On yes, `cirak approve --issue <N>`, then continue the operator.
 - **person, step Parked** — say why it stopped (`ask`) in one line and what would unblock it. A stall ("fixing has
   stalled") means the fixes stopped making progress: resume gives it one more round. When the owner says
   resume (after fixing what they needed to), run `cirak resume --issue <N>` and continue the operator. If what
-  they fixed was outside the PR — main was red, or a check in `.cirak.toml` was wrong — use
+  they fixed was outside the work — main was red, or a check in `.cirak.toml` was wrong — use
   `cirak resume --recheck --issue <N>`, so the checks run again before any fix round.
 - **nobody** — report the result in one line (merged, or closed and why) with the issue link.
 - **cirak failed** — show the error line and stop.
@@ -62,7 +64,9 @@ with `t3_thread_send` (mode "auto"), tell the owner in one line that #N goes on,
 operator for this: the one you started already took the lane.
 
 Start a new one (as in "Start the operator") only if you have no operator thread for #N in this chat, or the send
-fails.
+fails. `cirak operator` then refuses, since the old one still holds the lane: if you know that operator is gone (its
+thread failed or was closed), run `cirak operator --issue <N> --take-over` instead. Never take over from an operator
+that is still running.
 
 ## Owner commands at any time
 
@@ -76,7 +80,7 @@ fails.
 
 ## Rules
 
-- One operator per issue, for the whole lane. Don't start one while another for the same issue exists.
+- One operator per issue, for the whole lane. çırak holds the lane for it: a second one is refused.
 - Never switch the project folder's branch or stash the owner's work for a lane: çırak works in its own copies.
 - Never record an agent step's result yourself, and never approve for the owner.
 - Keep messages to the owner short: what happened, and what you need from them.

@@ -2,6 +2,7 @@
  * The forge: everything çırak reads from or writes to GitHub, behind one service, so the lane code never names a route
  * and a test swaps in a fake.
  */
+import type { CheckRun } from "./ci.ts";
 import { execFileSync } from "node:child_process";
 import { SettingGroup } from "@kalfa/config";
 import * as GitHub from "@kalfa/github";
@@ -45,6 +46,8 @@ export class Forge extends Context.Service<
       repo: Repo,
       pr: { readonly title: string; readonly head: string; readonly base: string; readonly body: string },
     ) => Effect.Effect<number, ForgeError>;
+    /** The open PR from the repo's own branch `head`, or null: a retried step finds the PR it opened before. */
+    readonly prFor: (repo: Repo, head: string) => Effect.Effect<number | null, ForgeError>;
     readonly issue: (repo: Repo, n: number) => Effect.Effect<IssueInfo, ForgeError>;
     /** The newest `max` issues, open and closed, newest first. Pull requests are left out. */
     readonly issues: (repo: Repo, max: number) => Effect.Effect<ReadonlyArray<IssueLine>, ForgeError>;
@@ -54,6 +57,10 @@ export class Forge extends Context.Service<
     /** Puts `label` on the issue and takes every other label with the same prefix off. */
     readonly setLabel: (repo: Repo, n: number, label: string, prefix: string) => Effect.Effect<void, ForgeError>;
     readonly pr: (repo: Repo, pr: number) => Effect.Effect<PrInfo, ForgeError>;
+    /** The GitHub login çırak runs as: the owner's own. */
+    readonly login: () => Effect.Effect<string, ForgeError>;
+    /** Every check run on commit `sha`: GitHub's CI there. */
+    readonly checkRuns: (repo: Repo, sha: string) => Effect.Effect<ReadonlyArray<CheckRun>, ForgeError>;
     /** Merges a PR proven ready, only if its head is still the proven commit; answers the merge commit. */
     readonly merge: (repo: Repo, ready: ReadyToMerge, method: "merge" | "squash" | "rebase") => Effect.Effect<string, ForgeError>;
   }
@@ -65,6 +72,27 @@ const GetRepo = GitHub.route("GET /repos/{owner}/{repo}", {
 const CreatePull = GitHub.route("POST /repos/{owner}/{repo}/pulls", {
   payload: Schema.Struct({ title: Schema.String, head: Schema.String, base: Schema.String, body: Schema.String }),
   success: Schema.Struct({ number: Schema.Int }),
+});
+const ListPulls = GitHub.route("GET /repos/{owner}/{repo}/pulls", {
+  query: { head: Schema.String, state: Schema.Literal("open") },
+  success: Schema.Array(Schema.Struct({ number: Schema.Int })),
+});
+const GetUser = GitHub.route("GET /user", { success: Schema.Struct({ login: Schema.String }) });
+const ListCheckRuns = GitHub.route("GET /repos/{owner}/{repo}/commits/{ref}/check-runs", {
+  query: { per_page: Schema.Int },
+  success: Schema.Struct({
+    check_runs: Schema.Array(
+      Schema.Struct({
+        id: Schema.Int,
+        name: Schema.String,
+        status: Schema.Literals(["queued", "in_progress", "completed", "waiting", "requested", "pending"]),
+        conclusion: Schema.NullOr(
+          Schema.Literals(["success", "failure", "neutral", "cancelled", "skipped", "timed_out", "action_required"]),
+        ),
+        app: Schema.NullOr(Schema.Struct({ slug: Schema.optionalKey(Schema.String) })),
+      }),
+    ),
+  }),
 });
 const ListIssues = GitHub.route("GET /repos/{owner}/{repo}/issues", {
   query: { state: Schema.Literal("all"), per_page: Schema.Int, page: Schema.Int },
@@ -146,6 +174,15 @@ const make = Effect.gen(function* () {
     defaultBranch: (repo) => run(GitHub.call(GetRepo, { params: params(repo) })).pipe(Effect.map((r) => r.default_branch)),
     openPr: (repo, pr) =>
       run(GitHub.call(CreatePull, { params: params(repo), payload: pr })).pipe(Effect.map((created) => created.number)),
+    login: () => run(GitHub.call(GetUser, {})).pipe(Effect.map((u) => u.login)),
+    checkRuns: (repo, sha) =>
+      run(GitHub.call(ListCheckRuns, { params: { ...params(repo), ref: sha }, query: { per_page: 100 } })).pipe(
+        Effect.map((got) => got.check_runs.map((r) => ({ id: r.id, name: r.name, status: r.status, conclusion: r.conclusion, app: r.app?.slug ?? null }))),
+      ),
+    prFor: (repo, head) =>
+      run(GitHub.call(ListPulls, { params: params(repo), query: { head: `${repo.owner}:${head}`, state: "open" } })).pipe(
+        Effect.map((open) => open[0]?.number ?? null),
+      ),
     issue: (repo, n) =>
       run(GitHub.call(GetIssue, { params: { ...params(repo), issue_number: n } })).pipe(
         Effect.map((issue) => ({ title: issue.title, body: issue.body ?? "", url: issue.html_url, open: issue.state === "open" })),

@@ -21,6 +21,7 @@
  */
 import { REPORT_SHAPE, reportOf } from "./report.ts";
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { Console, Effect, Layer, Option, Schema } from "effect";
 import { Command, Flag } from "effect/cli";
@@ -103,8 +104,17 @@ const init = Command.make(
         ),
 );
 
-const next = Command.make("next", { repo: repoFlag, issue: issueFlag }, ({ repo, issue }) =>
-  target(repo, issue).pipe(Effect.flatMap(Work.next), Effect.flatMap(json), Effect.provide(live)),
+const operatorFlag = Flag.String("operator").pipe(
+  Flag.withDescription("the operator's id from `cirak operator`; it must hold the lane"),
+  Flag.optional,
+);
+
+const next = Command.make("next", { repo: repoFlag, issue: issueFlag, operator: operatorFlag }, ({ repo, issue, operator }) =>
+  target(repo, issue).pipe(
+    Effect.flatMap((t) => Work.next(t, Option.getOrNull(operator))),
+    Effect.flatMap(json),
+    Effect.provide(live),
+  ),
 );
 
 const decodeEvent = Schema.decodeUnknownSync(Schema.fromJsonString(Event));
@@ -268,11 +278,12 @@ const work = Command.make(
       const lane = kept.lane;
       if (lane._tag !== step)
         return yield* Effect.fail(new UsageError({ why: `the lane is at ${lane._tag}, not ${step}` }));
+      const home = { issue, branch: Work.branchOf(t) };
       const place: Place =
         lane._tag === "Fix"
-          ? { _tag: "Pr", pr: lane.pr }
+          ? { _tag: "Lane", home: { ...home, published: lane.pr !== null } }
           : lane._tag === "Build" && lane.task > 0
-            ? { _tag: "Lane", branch: Work.branchOf(t) }
+            ? { _tag: "Lane", home: { ...home, published: false } }
             : { _tag: "Default" };
       const path = yield* Effect.try({
         try: () => workspace(t.root, t.repo, issue, step, place),
@@ -282,13 +293,23 @@ const work = Command.make(
     }).pipe(Effect.provide(live)),
 );
 
-const operator = Command.make("operator", { repo: repoFlag, issue: issueFlag }, ({ repo, issue }) =>
-  target(repo, issue).pipe(
-    Effect.flatMap((t) =>
-      json({ target: targetOf(t.config.agents.operator.model), task: operatorBrief(t.repo, t.issue) }),
+const operator = Command.make(
+  "operator",
+  {
+    repo: repoFlag,
+    issue: issueFlag,
+    takeOver: Flag.Boolean("take-over").pipe(
+      Flag.withDescription("the operator that holds this lane is gone: give the lane to a new one"),
+      Flag.withDefault(false),
     ),
-    Effect.provide(ForgeLive.layer),
-  ),
+  },
+  ({ repo, issue, takeOver }) =>
+    Effect.gen(function* () {
+      const t = yield* target(repo, issue);
+      const id = randomUUID();
+      yield* Work.claim(t, id, takeOver);
+      yield* json({ target: targetOf(t.config.agents.operator.model), task: operatorBrief(t.repo, t.issue, id) });
+    }).pipe(Effect.provide(live)),
 );
 
 export const command = Command.make("cirak").pipe(

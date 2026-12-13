@@ -1,8 +1,9 @@
 /**
  * "Ready to merge" as a value that can only exist with its proof. Ship merges only a `ReadyToMerge`, and the only way
  * to make one is `readyToMerge`, which checks the proof: the PR is still at the commit checks and review passed, and
- * the review passed every done-when line at its current version. A summary word ("passed") is never trusted.
+ * the review passed every done-when line at its current version, and GitHub's CI there is green (or the repo has none). A summary word ("passed") is never trusted.
  */
+import type { Ci } from "./ci.ts";
 import type { Criteria, Judged } from "./criteria.ts";
 
 declare const proven: unique symbol;
@@ -18,12 +19,15 @@ export type Proof = {
   readonly judged: ReadonlyArray<Judged>;
   /** The PR's head on GitHub now. */
   readonly head: string;
+  /** GitHub's CI at `head`: it must be green, or the repo must have none. */
+  readonly ci: Ci["_tag"];
 };
 
 /** A `ReadyToMerge`, or every reason there is none. Pure. */
 export const readyToMerge = (proof: Proof): { readonly ready: ReadyToMerge } | { readonly not: ReadonlyArray<string> } => {
   const not: Array<string> = [];
   if (proof.head !== proof.sha) not.push(`the PR is at ${proof.head.slice(0, 7)}, not the reviewed ${proof.sha.slice(0, 7)}`);
+  if (proof.ci === "Red" || proof.ci === "Pending") not.push(`GitHub's CI is ${proof.ci === "Red" ? "red" : "still running"}`);
   for (const c of proof.criteria) {
     const passed = proof.judged.find((j) => j.id === c.id);
     if (!passed) not.push(`no passing review row for ${c.id}`);

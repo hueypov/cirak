@@ -147,6 +147,43 @@ describe("lane", () => {
     expect(apply(shipping, { _tag: "HeadMoved", sha: B }, rules)).toMatchObject({ _tag: "Check" });
   });
 
+  it("opens the PR only after checks and review pass, and keeps it for later rounds", () => {
+    const local = [...toBuild, { _tag: "Built", summary: "s" }, { _tag: "ChecksPassed", sha: A }] as const;
+    expect(fold(local, rules)).toMatchObject({ _tag: "Review", pr: null });
+    const publishing = fold([...local, { _tag: "ReviewPassed", sha: A }], rules);
+    expect(publishing).toMatchObject({ _tag: "Publish", sha: A });
+    expect(() => apply(publishing, { _tag: "Merged", sha: A }, rules)).toThrow(Refused);
+    const shipping = apply(publishing, { _tag: "Published", pr: 9 }, rules);
+    expect(shipping).toMatchObject({ _tag: "Ship", pr: 9, sha: A });
+    const again = apply(shipping, { _tag: "MainMoved" }, rules);
+    expect(again).toMatchObject({ _tag: "Check", pr: 9 });
+    const parked = apply(publishing, { _tag: "Stuck", reason: "push refused" }, rules);
+    expect(apply(parked, { _tag: "Resumed", recheck: true }, rules)).toMatchObject({ _tag: "Check", pr: null });
+    expect(apply(publishing, { _tag: "Published", pr: 9 }, { ...rules, askBeforeShip: true })._tag).toBe("AwaitShipOk");
+  });
+
+  it("sends red CI on the PR to a fix round, and CI on an old head back to Check", () => {
+    const shipping = fold([...toReview, { _tag: "ReviewPassed", sha: A }], rules);
+    expect(apply(shipping, { _tag: "CiFailed", sha: A, output: "linux only" }, rules)).toMatchObject({
+      _tag: "Fix",
+      problem: { from: "ci", output: "linux only" },
+      round: 1,
+    });
+    expect(apply(shipping, { _tag: "CiFailed", sha: B, output: "x" }, rules)).toMatchObject({ _tag: "Check" });
+  });
+
+  it("waits for the owner when CODEOWNERS gives changed files to others, once per head", () => {
+    const shipping = fold([...toReview, { _tag: "ReviewPassed", sha: A }], rules);
+    const asked = apply(shipping, { _tag: "OwnersAsked", files: ["infra/main.tf"], owners: ["@acme/ops"] }, rules);
+    expect(asked).toMatchObject({ _tag: "AwaitShipOk", owned: { owners: ["@acme/ops"] } });
+    const approved = apply(asked, { _tag: "ShipApproved" }, rules);
+    expect(approved).toMatchObject({ _tag: "Ship", approved: true });
+    expect(approved).not.toHaveProperty("owned");
+    expect(() => apply(approved, { _tag: "OwnersAsked", files: ["x"], owners: ["@y"] }, rules)).toThrow(Refused);
+    const moved = apply(approved, { _tag: "MainMoved" }, rules);
+    expect(moved).not.toHaveProperty("approved");
+  });
+
   it("asks before shipping when the repo says so", () => {
     const lane = fold([...toReview, { _tag: "ReviewPassed", sha: A }], { ...rules, askBeforeShip: true });
     expect(lane._tag).toBe("AwaitShipOk");

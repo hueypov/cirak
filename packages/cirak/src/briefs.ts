@@ -60,12 +60,12 @@ export const briefOf = (lane: AgentLane, repo: Repo, issue: number, info: IssueI
       return `${head}
 Step: BUILD. ${taskOf(lane)}Make the checks pass, and commit:
 ${list(config.checks.map((c) => `\`${c.run.join(" ")}\``))}
-Do not push and do not open a PR: code does both${buildsOf(lane.brief) > 1 ? ", and starts the next task from your commits" : ""}. When it is committed, write a report file outside the repo (for example \`/tmp/cirak-${issue}-build.json\`):
+Do not push and do not open a PR: code saves your commits${buildsOf(lane.brief) > 1 ? ", starts the next task from them" : ""}, and opens the PR once checks and review pass. When it is committed, write a report file outside the repo (for example \`/tmp/cirak-${issue}-build.json\`):
   ${REPORT_SHAPE}
 ${DEVIATIONS}
 Then run
   \`cirak built --repo ${repoText(repo)} --issue ${issue} --report-file <that file>\`
-It pushes your commits and opens the PR. If it refuses, do what it says and run it again.
+It saves your commits on the lane. If it refuses, do what it says and run it again.
 Done when:
 ${listOf(lane.brief.criteria)}
 Plan:
@@ -77,7 +77,7 @@ If you cannot finish, instead: ${r([])}`;
 
     case "Fix":
       return `${head}
-Step: FIX, round ${lane.round} of ${config.rounds}. Your copy is at PR #${lane.pr}'s head. Fix the problem below at its root, make the checks pass, and commit. ${fixedLine(repo, issue)}
+Step: FIX, round ${lane.round} of ${config.rounds}. Your copy is at the lane's head${lane.pr === null ? "" : ` (PR #${lane.pr})`}. Do not push: code does. Fix the problem below at its root, make the checks pass, and commit. ${fixedLine(repo, issue)}
 ${problemOf(lane)}
 Done when:
 ${listOf(lane.brief.criteria)}
@@ -96,10 +96,12 @@ const problemOf = (lane: FixLane) => {
   switch (problem.from) {
     case "checks":
       return `The checks failed:\n\`\`\`\n${problem.output}\n\`\`\``;
+    case "ci":
+      return `GitHub's CI failed on the PR (the checks on this machine passed, so look for what differs there: OS, versions, env, secrets). The failed jobs, with the end of each log:\n\`\`\`\n${problem.output}\n\`\`\`\nFix the cause in the code. Do not change the workflow to hide it.`;
     case "review":
       return `The review asked for these fixes:\n${list(problem.findings)}`;
     case "main":
-      return `The default branch moved, and merging it into the PR conflicts in:\n${list(problem.files)}\nRun \`git merge refs/cirak/base\`: code's copy of the default branch, as fetched when it found the conflict. Resolve only the conflicts: keep what both sides meant, change nothing else. Make the checks pass, and commit the merge.`;
+      return `The default branch moved, and merging it into the work conflicts in:\n${list(problem.files)}\nRun \`git merge refs/cirak/base\`: code's copy of the default branch, as fetched when it found the conflict. Resolve only the conflicts: keep what both sides meant, change nothing else. Make the checks pass, and commit the merge.`;
   }
 };
 
@@ -117,7 +119,7 @@ export const followUpOf = (
   return {
     followUp: {
       chatOf: "Build",
-      message: `Step: FIX, round ${lane.round} of ${config.rounds}, on PR #${lane.pr}, from your build. Go back to the folder you built in (\`cd\` into it). Fix the problem below at its root, make the checks pass, and commit. ${fixedLine(repo, issue)}
+      message: `Step: FIX, round ${lane.round} of ${config.rounds}${lane.pr === null ? "" : `, on PR #${lane.pr}`}, from your build. Go back to the folder you built in (\`cd\` into it). Fix the problem below at its root, make the checks pass, and commit. ${fixedLine(repo, issue)}
 ${problemOf(lane)}
 
 The same rules as before. If you cannot finish, instead: ${record(repo, issue, "Fix", [STUCK])}`,

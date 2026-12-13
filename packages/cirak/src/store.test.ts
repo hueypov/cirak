@@ -63,4 +63,19 @@ describe("store", () => {
     );
     expect(kept.map((r) => r.as)).toEqual(["noise", "fix"]);
   });
+
+  it("keeps who holds a lane, per issue, until it is freed", async () => {
+    const seen = await run(
+      Effect.gen(function* () {
+        const store = yield* Store;
+        const before = yield* store.holder(repo, 7);
+        yield* store.hold(repo, 7, "op-a");
+        yield* store.hold(repo, 8, "op-b");
+        const held = yield* store.holder(repo, 7);
+        yield* store.hold(repo, 7, null);
+        return { before, held, after: yield* store.holder(repo, 7), other: yield* store.holder(repo, 8) };
+      }),
+    );
+    expect(seen).toEqual({ before: null, held: "op-a", after: null, other: "op-b" });
+  });
 });

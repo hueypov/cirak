@@ -43,7 +43,7 @@ describe("briefOf", () => {
   it("gives each task of a split plan its own builder, building on the last", () => {
     const first = briefOf({ _tag: "Build", brief: split, task: 0 }, repo, 3, info, same);
     expect(first).toContain('Build task 1 only: "Model"');
-    expect(first).toContain("starts the next task from your commits");
+    expect(first).toContain("starts the next task from them");
     const second = briefOf({ _tag: "Build", brief: split, task: 1 }, repo, 3, info, same);
     expect(second).toContain("tasks 1–1 built and committed");
     expect(second).toContain("This is the last task");

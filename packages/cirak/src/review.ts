@@ -11,14 +11,15 @@ import { Schema } from "effect";
 import { type Criteria, listOf } from "./criteria.ts";
 import type { Event } from "./lane.ts";
 import { chooseRubric, RUBRIC_FILE, type Rubric } from "./rubric.ts";
-import { fetchBase, fetchPr } from "./local.ts";
+import { fetchBase } from "./local.ts";
 
 export type ChangedFile = { readonly path: string; readonly added: number; readonly removed: number };
 
 /** Everything the reviewer is handed, read by code. */
 export type ReviewPack = {
   readonly issue: { readonly number: number; readonly title: string; readonly body: string };
-  readonly pr: number;
+  /** What is reviewed, in words: "PR #12", or the lane's branch before it has one. */
+  readonly change: string;
   readonly head: string;
   readonly criteria: Criteria;
   readonly plan: string;
@@ -41,14 +42,11 @@ export const MAX_DIFF = 300_000;
 
 const git = (root: string, ...args: ReadonlyArray<string>) => spawnSync("git", ["-C", root, ...args], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
 
-/** Reads the pack from the project's git: the PR at `head` against the default branch. Throws if git cannot. */
-export const packReview = (
-  root: string,
-  given: Omit<ReviewPack, "files" | "diff" | "rules" | "head" | "rubric"> & { readonly head: string },
-): ReviewPack => {
+/** Reads the pack from the project's git: the change at `head`, a commit it has, against the default branch. Throws if git cannot. */
+export const packReview = (root: string, given: Omit<ReviewPack, "files" | "diff" | "rules" | "rubric">): ReviewPack => {
   const base = fetchBase(root);
-  const head = fetchPr(root, given.pr);
-  if (head !== given.head) throw new Error(`PR #${given.pr} is at ${head}, not ${given.head}`);
+  const head = given.head;
+  if (git(root, "cat-file", "-e", `${head}^{commit}`).status !== 0) throw new Error(`${given.change} is at ${head}, which this project's git does not have`);
   const range = `${base}...${head}`;
   const numstat = git(root, "diff", "--numstat", range);
   if (numstat.status !== 0) throw new Error(`git diff failed: ${numstat.stderr.trim()}`);
@@ -70,9 +68,9 @@ export const packReview = (
 
 /** Why no reviewer should start on this pack, or null when one should. Pure. */
 export const gateReview = (pack: ReviewPack): string | null => {
-  if (pack.files.length === 0) return `PR #${pack.pr} changes no file: nothing to review`;
+  if (pack.files.length === 0) return `${pack.change} changes no file: nothing to review`;
   if (pack.diff.length > MAX_DIFF)
-    return `PR #${pack.pr}'s diff is ${pack.diff.length} characters, more than one review can read well (${MAX_DIFF}). Split it, then resume.`;
+    return `${pack.change}'s diff is ${pack.diff.length} characters, more than one review can read well (${MAX_DIFF}). Split it, then resume.`;
   return null;
 };
 
@@ -93,7 +91,7 @@ export const FOCUSES = [
 
 export const reviewPrompt = (pack: ReviewPack, focus: string | null = null): string =>
   [
-    `You review one pull request, #${pack.pr}, at ${pack.head}. Your working folder holds the code at that commit. You can read any file in it (Read, Grep, Glob); you cannot change anything.`,
+    `You review one change, ${pack.change}, at ${pack.head}. Your working folder holds the code at that commit. You can read any file in it (Read, Grep, Glob); you cannot change anything.`,
     `Think first, answer last. Read the diff, then open whatever files you need to judge it in context. You fill a sheet; code works out pass or fail from it, so grade honestly and do not soften.`,
     `The sheet has one row per done-when line, by its id: "pass" with the lines that meet it (where: "path:line" or "path:first-last") and the test that proves it; "fail" with what is missing; "unseen" when you could not see what you needed (say what). A pass with a limit ("all of it, except …") is not a pass: write the limit in limit, or grade it fail.`,
     `The rows are not the whole job. Then hunt for what no row names: bugs, broken edge cases (other inputs, case, empty, very long, wrong order), and breaches of the rubric and the repo's rules. Try the change's code on inputs the tests do not use. Each goes in findings, under one rule id from the rubric below: only what must change before merge. Taste and small improvements are not findings.`,

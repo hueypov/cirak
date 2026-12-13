@@ -4,14 +4,19 @@
  * A lane is a fold of its events, oldest first, over `start`. `apply` is the only way a lane moves, and it refuses an
  * event the lane's current step does not take, so no state can be reached by a path the flow does not have.
  *
- *   Triage → Plan → AwaitPlanOk → Build → Check ⇄ Fix ⇄ Review → Ship (→ AwaitShipOk) → Done
+ *   Triage → Plan → AwaitPlanOk → Build → Check ⇄ Fix ⇄ Review → Publish → Ship (→ AwaitShipOk) → Done
+ *
+ * Until Publish the lane's commits stay on this machine: checks and review run there, and the PR is opened only for
+ * work that passed both. A lane whose PR is open (`pr` set) skips Publish on later rounds.
  *
  * Check first takes the default branch in (CaughtUp, or MainConflicts to a fix round); Ship goes back to Check when
- * GitHub will not merge because the default branch moved (MainMoved).
+ * GitHub will not merge because the default branch moved (MainMoved), and to a fix round when GitHub's CI fails on the
+ * PR (CiFailed).
  *
  * Any step can end Parked (a person must look) or Closed (triage found nothing to do).
  */
 import { Schema } from "effect";
+import type { Owned } from "./codeowners.ts";
 import { type Criteria, Criterion, CriterionId, criteriaOf, type Judged } from "./criteria.ts";
 
 const Sha = Schema.String.pipe(Schema.check(Schema.isPattern(/^[0-9a-f]{40}$/)));
@@ -47,8 +52,18 @@ export const Event = Schema.Union([
   Schema.TaggedStruct("PlanChangesAsked", { note: Text }),
   /** One task of a split plan is built and pushed to the lane's branch; the next task's builder starts from it. */
   Schema.TaggedStruct("TaskBuilt", { deviations: Schema.optionalKey(Schema.Array(Text)) }),
-  Schema.TaggedStruct("Built", { pr: Pr, deviations: Schema.optionalKey(Schema.Array(Text)) }),
-  /** Code merged the default branch into the PR, cleanly, and pushed it as `sha`. */
+  /**
+   * The last build is saved on the lane. `summary`: the builder's, for the PR's text. `pr`: only on lanes from before
+   * Publish, which opened the PR here.
+   */
+  Schema.TaggedStruct("Built", {
+    pr: Schema.optionalKey(Pr),
+    summary: Schema.optionalKey(Text),
+    deviations: Schema.optionalKey(Schema.Array(Text)),
+  }),
+  /** Code pushed the reviewed lane and opened its PR (or found the one already open). */
+  Schema.TaggedStruct("Published", { pr: Pr }),
+  /** Code merged the default branch into the lane, cleanly, and saved it as `sha`. */
   Schema.TaggedStruct("CaughtUp", { sha: Sha }),
   /** Merging the default branch into the PR conflicts in these files. */
   Schema.TaggedStruct("MainConflicts", { files: Schema.NonEmptyArray(Text) }),
@@ -56,6 +71,8 @@ export const Event = Schema.Union([
   Schema.TaggedStruct("MainMoved", {}),
   Schema.TaggedStruct("ChecksPassed", { sha: Sha }),
   Schema.TaggedStruct("ChecksFailed", { sha: Sha, output: Text }),
+  /** GitHub's CI failed on the PR at `sha`; `output` is the failed jobs' log ends. */
+  Schema.TaggedStruct("CiFailed", { sha: Sha, output: Text }),
   /** `judged`: each criterion at the version the review passed it. Merge needs every current one (ready.ts). */
   Schema.TaggedStruct("ReviewPassed", {
     sha: Sha,
@@ -66,6 +83,8 @@ export const Event = Schema.Union([
   Schema.TaggedStruct("ReviewFailed", { sha: Sha, findings: Schema.NonEmptyArray(Text) }),
   Schema.TaggedStruct("Fixed", { summary: Schema.optionalKey(Text), deviations: Schema.optionalKey(Schema.Array(Text)) }),
   Schema.TaggedStruct("HeadMoved", { sha: Sha }),
+  /** The change touches files CODEOWNERS gives to others: the owner says yes before it merges. */
+  Schema.TaggedStruct("OwnersAsked", { files: Schema.NonEmptyArray(Text), owners: Schema.NonEmptyArray(Text) }),
   Schema.TaggedStruct("ShipApproved", {}),
   Schema.TaggedStruct("Merged", { sha: Sha }),
   Schema.TaggedStruct("Stuck", { reason: Text }),
@@ -91,7 +110,7 @@ export const buildsOf = (brief: Brief): number => Math.max(1, brief.tasks.length
 
 /**
  * How much was open after each failed check or review, oldest first, with where it came from: the stall rule reads it.
- * A check that fails counts 1; a review counts its failed rows and findings; a conflict with main counts 1.
+ * A check or CI that fails counts 1; a review counts its failed rows and findings; a conflict with main counts 1.
  */
 export type Open = { readonly from: Problem["from"]; readonly open: number };
 export type Opens = ReadonlyArray<Open>;
@@ -115,6 +134,7 @@ const openOf = (problem: Problem): number => (problem.from === "review" ? proble
 /** Why a fix round was started. */
 export type Problem =
   | { readonly from: "checks"; readonly output: string }
+  | { readonly from: "ci"; readonly output: string }
   | { readonly from: "review"; readonly findings: ReadonlyArray<string> }
   | { readonly from: "main"; readonly files: ReadonlyArray<string> };
 
@@ -129,15 +149,35 @@ export type Lane =
   | { readonly _tag: "AwaitPlanOk"; readonly criteria: Criteria; readonly plan: string; readonly tasks: ReadonlyArray<Task> }
   /** `task`: which build this is, from 0, below `buildsOf(brief)`. */
   | { readonly _tag: "Build"; readonly brief: Brief; readonly task: number }
-  | { readonly _tag: "Check"; readonly brief: Brief; readonly pr: number; readonly round: number; readonly opens: Opens }
-  | { readonly _tag: "Review"; readonly brief: Brief; readonly pr: number; readonly round: number; readonly opens: Opens; readonly sha: string }
-  | { readonly _tag: "Fix"; readonly brief: Brief; readonly pr: number; readonly round: number; readonly opens: Opens; readonly problem: Problem }
-  /** `judged`: what the passing review graded, at `sha`. */
-  | { readonly _tag: "Ship"; readonly brief: Brief; readonly pr: number; readonly round: number; readonly opens: Opens; readonly sha: string; readonly judged: ReadonlyArray<Judged> }
-  | { readonly _tag: "AwaitShipOk"; readonly brief: Brief; readonly pr: number; readonly round: number; readonly opens: Opens; readonly sha: string; readonly judged: ReadonlyArray<Judged> }
+  /** `pr`: null until Publish opens it. */
+  | { readonly _tag: "Check"; readonly brief: Brief; readonly pr: number | null; readonly round: number; readonly opens: Opens }
+  | { readonly _tag: "Review"; readonly brief: Brief; readonly pr: number | null; readonly round: number; readonly opens: Opens; readonly sha: string }
+  | { readonly _tag: "Fix"; readonly brief: Brief; readonly pr: number | null; readonly round: number; readonly opens: Opens; readonly problem: Problem }
+  /** Checks and review passed at `sha`, on this machine: code pushes it and opens the PR. */
+  | { readonly _tag: "Publish"; readonly brief: Brief; readonly round: number; readonly opens: Opens; readonly sha: string; readonly judged: ReadonlyArray<Judged> }
+  /** `judged`: what the passing review graded, at `sha`. `approved`: the owner said yes to merging this head. */
+  | ({ readonly _tag: "Ship"; readonly approved: boolean } & Shipping)
+  /** `owned`: why it asks, when CODEOWNERS gives changed files to others; null when the repo asks before every merge. */
+  | ({ readonly _tag: "AwaitShipOk"; readonly owned: Owned | null } & Shipping)
   | { readonly _tag: "Done"; readonly pr: number; readonly sha: string }
   | { readonly _tag: "Closed"; readonly reason: string }
   | { readonly _tag: "Parked"; readonly reason: string; readonly from: Resumable };
+
+/** What a lane carries from a passing review to the merge. */
+type Shipping = {
+  readonly brief: Brief;
+  readonly pr: number;
+  readonly round: number;
+  readonly opens: Opens;
+  readonly sha: string;
+  readonly judged: ReadonlyArray<Judged>;
+};
+
+/** To the merge: straight to Ship, or through the owner's yes when the repo asks before every merge. */
+const toShip = (s: Shipping, rules: Rules): Lane => {
+  const shipping: Shipping = { brief: s.brief, pr: s.pr, round: s.round, opens: s.opens, sha: s.sha, judged: s.judged };
+  return rules.askBeforeShip ? { _tag: "AwaitShipOk", ...shipping, owned: null } : { _tag: "Ship", ...shipping, approved: false };
+};
 
 /** A lane a person can send back to work: any step that is not finished or already parked. */
 export type Resumable = Exclude<Lane, { _tag: "Done" | "Closed" | "Parked" }>;
@@ -163,7 +203,7 @@ export class Refused extends Error {
   }
 }
 
-type Looping = { readonly brief: Brief; readonly pr: number; readonly round: number; readonly opens: Opens };
+type Looping = { readonly brief: Brief; readonly pr: number | null; readonly round: number; readonly opens: Opens };
 
 /** Back to the checks, keeping the loop's count and history. */
 const checkAgain = (lane: Looping, brief: Brief = lane.brief): Lane => ({ _tag: "Check", brief, pr: lane.pr, round: lane.round, opens: lane.opens });
@@ -174,7 +214,7 @@ const fix = (lane: Looping, problem: Problem, rules: Rules): Lane => {
   if (fixing.round > rules.rounds) return { _tag: "Parked", reason: `${rules.rounds} fix rounds used and it still fails`, from: fixing };
   if (stalled(opens)) {
     const counts = opens.filter((o) => o.from === problem.from).map((o) => o.open);
-    const where = problem.from === "review" ? "review" : problem.from === "main" ? "merge with main" : "checks";
+    const where = { review: "review", main: "merge with main", checks: "checks", ci: "GitHub CI" }[problem.from];
     return {
       _tag: "Parked",
       reason: `fixing has stalled: the ${where} left ${counts.join(", ")} open over its rounds, with no new lowest in the last two. Resume to give it one more round.`,
@@ -220,7 +260,7 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
       const last = lane.task === buildsOf(lane.brief) - 1;
       const brief = { ...lane.brief, deviations: [...lane.brief.deviations, ...("deviations" in event ? (event.deviations ?? []) : [])] };
       if (event._tag === "TaskBuilt" && !last) return { _tag: "Build", brief, task: lane.task + 1 };
-      if (event._tag === "Built" && last) return { _tag: "Check", brief, pr: event.pr, round: 0, opens: [] };
+      if (event._tag === "Built" && last) return { _tag: "Check", brief, pr: event.pr ?? null, round: 0, opens: [] };
       return refuse();
     }
     case "Check":
@@ -232,7 +272,10 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
     case "Review":
       if (event._tag === "ReviewPassed") {
         if (event.sha !== lane.sha) return checkAgain(lane);
-        return { ...lane, _tag: rules.askBeforeShip ? "AwaitShipOk" : "Ship", judged: event.judged ?? [] };
+        const judged = event.judged ?? [];
+        if (lane.pr === null)
+          return { _tag: "Publish", brief: lane.brief, round: lane.round, opens: lane.opens, sha: lane.sha, judged };
+        return toShip({ ...lane, pr: lane.pr, judged }, rules);
       }
       if (event._tag === "ReviewFailed") return fix(lane, { from: "review", findings: event.findings }, rules);
       if (event._tag === "HeadMoved") return checkAgain(lane);
@@ -241,19 +284,29 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
       return event._tag === "Fixed"
         ? checkAgain(lane, { ...lane.brief, deviations: [...lane.brief.deviations, ...(event.deviations ?? [])] })
         : refuse();
+    case "Publish":
+      return event._tag === "Published" ? toShip({ ...lane, pr: event.pr }, rules) : refuse();
     case "AwaitShipOk":
-      if (event._tag === "ShipApproved") return { ...lane, _tag: "Ship" };
+      if (event._tag === "ShipApproved") {
+        const { owned: _, ...shipping } = lane;
+        return { ...shipping, _tag: "Ship", approved: true };
+      }
       if (event._tag === "HeadMoved") return checkAgain(lane);
       return refuse();
     case "Ship":
       if (event._tag === "Merged") return { _tag: "Done", pr: lane.pr, sha: event.sha };
       if (event._tag === "HeadMoved" || event._tag === "MainMoved") return checkAgain(lane);
+      if (event._tag === "CiFailed") return event.sha === lane.sha ? fix(lane, { from: "ci", output: event.output }, rules) : checkAgain(lane);
+      if (event._tag === "OwnersAsked" && !lane.approved) {
+        const { approved: _, ...shipping } = lane;
+        return { ...shipping, _tag: "AwaitShipOk", owned: { files: event.files, owners: event.owners } };
+      }
       return refuse();
     case "Parked": {
       if (event._tag !== "Resumed") return refuse();
       const from = lane.from;
       if (event.recheck !== true) return from;
-      return "pr" in from ? checkAgain(from) : refuse();
+      return "round" in from ? checkAgain({ pr: null, ...from }) : refuse();
     }
     case "Done":
     case "Closed":
@@ -279,6 +332,7 @@ export const moverOf = (lane: Lane): Mover => {
     case "Plan":
     case "Check":
     case "Review":
+    case "Publish":
     case "Ship":
       return "code";
     case "AwaitAnswer":
@@ -294,7 +348,7 @@ export const moverOf = (lane: Lane): Mover => {
 
 /** The events an agent may record at each agent step (Triage, Plan and Review are run by code, lean, and answer a form instead). Anything else is refused before it reaches the ledger. */
 export const agentEvents = {
-  // Built and Fixed come from `cirak built` / `cirak fixed`: code pushes, opens the PR, and keeps the event.
+  // Built and Fixed come from `cirak built` / `cirak fixed`: code saves the commits on the lane and keeps the event.
   Build: ["Stuck"],
   Fix: ["Stuck"],
 } as const satisfies Partial<Record<Step, ReadonlyArray<EventTag>>>;

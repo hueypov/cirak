@@ -37,9 +37,37 @@ export const fetchBase = (root: string): string => fetchInto(root, "HEAD", "refs
 /** PR `pr`'s head on origin, kept at `refs/cirak/pr/<pr>`: one ref per PR, so two lanes never read each other's. */
 export const fetchPr = (root: string, pr: number): string => fetchInto(root, `refs/pull/${pr}/head`, `refs/cirak/pr/${pr}`);
 
-/** A lane's branch on origin, kept at `refs/cirak/lane/<issue>`: where the next task of a split plan starts. */
+/** A lane's branch on origin, kept at `refs/cirak/lane/<issue>`. */
 export const fetchLane = (root: string, issue: number, branch: string): string =>
-  fetchInto(root, `refs/heads/${branch}`, `refs/cirak/lane/${issue}`);
+  fetchInto(root, `refs/heads/${branch}`, laneRef(issue));
+
+/**
+ * Where a lane's commits live. Until its PR is opened they are only on this machine, at `refs/cirak/lane/<issue>`:
+ * checks and review run there, and nothing reaches GitHub. Once `published`, the branch on origin leads, since a person
+ * may push to a PR; the ref follows it.
+ */
+export type LaneHome = { readonly issue: number; readonly branch: string; readonly published: boolean };
+
+export const laneRef = (issue: number) => `refs/cirak/lane/${issue}`;
+
+/** The lane's head now: fetched from origin once published, else the local ref. */
+export const tipOf = (root: string, home: LaneHome): string =>
+  home.published ? fetchLane(root, home.issue, home.branch) : must(root, "rev-parse", "--verify", `${laneRef(home.issue)}^{commit}`);
+
+/** Is `sha` a commit in the project's own git: a copy made by `workspace` shares it, a separate clone does not. */
+export const inProject = (root: string, sha: string): boolean => git(root, "cat-file", "-e", `${sha}^{commit}`).status === 0;
+
+/**
+ * Moves the lane to `sha`, a commit in the project's git. Once published it pushes the branch first, never forced, so a
+ * branch that moved elsewhere is refused and the ref stays where it was.
+ */
+export const saveLane = (root: string, home: LaneHome, sha: string): void => {
+  if (home.published) must(root, "push", "--quiet", "origin", `${sha}:refs/heads/${home.branch}`);
+  must(root, "update-ref", laneRef(home.issue), sha);
+};
+
+/** Puts the lane on origin, at `sha`, from where its PR is opened. Never forced. */
+export const publishLane = (root: string, home: LaneHome, sha: string): void => saveLane(root, { ...home, published: true }, sha);
 
 /** The committed text of a file on the default branch, or null when it has none. Fetches first. */
 export const committed = (root: string, path: string): string | null => {
@@ -47,6 +75,10 @@ export const committed = (root: string, path: string): string | null => {
   const done = git(root, "show", `refs/cirak/base:${path}`);
   return done.status === 0 ? done.stdout : null;
 };
+
+/** The files `sha` changes against the default branch as last fetched (`fetchBase`). */
+export const changedFiles = (root: string, sha: string): ReadonlyArray<string> =>
+  must(root, "diff", "--name-only", `refs/cirak/base...${sha}`).split("\n").filter(Boolean);
 
 /** Whether `path` is on the default branch as last fetched (`fetchBase`). Does not fetch: cheap enough to ask per path. */
 export const onBase = (root: string, path: string): boolean => git(root, "cat-file", "-e", `refs/cirak/base:${path}`).status === 0;
@@ -63,11 +95,6 @@ export const aheadOfBase = (at: string): number => Number(must(at, "rev-list", "
 /** Is `older` in `at`'s HEAD's history. */
 export const contains = (at: string, older: string): boolean => git(at, "merge-base", "--is-ancestor", older, "HEAD").status === 0;
 
-/** Pushes `at`'s HEAD to `branch` on origin. Never forced: a branch that moved elsewhere is refused. */
-export const pushHead = (at: string, branch: string): void => {
-  must(at, "push", "--quiet", "origin", `HEAD:refs/heads/${branch}`);
-};
-
 /** Is the default branch's tip on origin in PR `pr`'s head. Fetches both. */
 export const prHasMain = (root: string, pr: number): boolean =>
   git(root, "merge-base", "--is-ancestor", fetchBase(root), fetchPr(root, pr)).status === 0;
@@ -75,35 +102,36 @@ export const prHasMain = (root: string, pr: number): boolean =>
 /** Is code's last fetch of the default branch (`refs/cirak/base`) in `at`'s HEAD. Does not fetch. */
 export const hasFetchedMain = (at: string): boolean => contains(at, "refs/cirak/base");
 
-/** Where a PR stands against the default branch, after `catchUp`. */
+/** Where a lane stands against the default branch, after `catchUp`. */
 export type CatchUp =
-  /** The default branch is already in the PR. */
+  /** The default branch is already in the lane. */
   | { readonly _tag: "Current"; readonly head: string }
-  /** It was not; a clean merge of it was pushed to the PR's branch as `sha`. */
+  /** It was not; a clean merge of it was saved to the lane (and pushed, once published) as `sha`. */
   | { readonly _tag: "Merged"; readonly sha: string }
   /** It was not, and merging it conflicts in `files`: nothing was pushed. */
   | { readonly _tag: "Conflicts"; readonly files: ReadonlyArray<string> };
 
 /**
- * Takes the default branch into PR `pr` by a merge, never a rebase: the commits checks and review judged stay those
- * commits, and the branch only moves forward. Merges in a throwaway worktree, so nothing of the owner's moves.
+ * Takes the default branch into the lane by a merge, never a rebase: the commits checks and review judged stay those
+ * commits, and the lane only moves forward. Merges in a throwaway worktree, so nothing of the owner's moves.
  */
-export const catchUp = (root: string, pr: number, branch: string): CatchUp => {
+export const catchUp = (root: string, home: LaneHome): CatchUp => {
   const base = fetchBase(root);
-  const head = fetchPr(root, pr);
+  const head = tipOf(root, home);
   if (git(root, "merge-base", "--is-ancestor", base, head).status === 0) return { _tag: "Current", head };
   mkdirSync(workRoot(), { recursive: true });
-  const at = join(workRoot(), `catchup-${pr}-${process.pid}-${Date.now()}`);
+  const at = join(workRoot(), `catchup-${home.issue}-${process.pid}-${Date.now()}`);
   must(root, "worktree", "add", "--detach", "--quiet", at, head);
   try {
-    const merged = git(at, "merge", "--no-ff", "--no-edit", "-m", `Merge the default branch into #${pr}`, base);
+    const merged = git(at, "merge", "--no-ff", "--no-edit", "-m", `Merge the default branch into ${home.branch}`, base);
     if (merged.status !== 0) {
       const files = must(at, "diff", "--name-only", "--diff-filter=U").split("\n").filter(Boolean);
       if (files.length === 0) throw new GitError(`git merge failed: ${lastLine(merged.stderr || merged.stdout)}`);
       return { _tag: "Conflicts", files };
     }
-    pushHead(at, branch);
-    return { _tag: "Merged", sha: headOf(at) };
+    const sha = headOf(at);
+    saveLane(root, home, sha);
+    return { _tag: "Merged", sha };
   } finally {
     git(root, "worktree", "remove", "--force", at);
   }
@@ -111,21 +139,19 @@ export const catchUp = (root: string, pr: number, branch: string): CatchUp => {
 
 export type Place =
   | { readonly _tag: "Default" }
-  | { readonly _tag: "Pr"; readonly pr: number }
-  /** The lane's own branch, before it has a PR: where a split plan's later tasks start. */
-  | { readonly _tag: "Lane"; readonly branch: string };
+  /** The lane's head: where a split plan's later tasks, the fixers and the reviewers start. */
+  | { readonly _tag: "Lane"; readonly home: LaneHome };
 
 const workRoot = () => join(home(), "work");
 const stemOf = (repo: Repo, issue: number) => `${repo.owner}-${repo.name}-${issue}-`;
 
-/** A fresh worktree for one agent step, detached at the default branch's tip, a PR's head, or the lane's branch. Answers its path. */
+/** A fresh worktree for one agent step, detached at the default branch's tip or the lane's head. Answers its path. */
 export const workspace = (root: string, repo: Repo, issue: number, step: string, place: Place): string => {
   mkdirSync(workRoot(), { recursive: true });
   const stem = `${stemOf(repo, issue)}${step.toLowerCase()}-`;
   const n = readdirSync(workRoot()).filter((name) => name.startsWith(stem)).length + 1;
   const at = join(workRoot(), `${stem}${n}`);
-  const commit =
-    place._tag === "Pr" ? fetchPr(root, place.pr) : place._tag === "Lane" ? fetchLane(root, issue, place.branch) : fetchBase(root);
+  const commit = place._tag === "Lane" ? tipOf(root, place.home) : fetchBase(root);
   must(root, "worktree", "add", "--detach", "--quiet", at, commit);
   return at;
 };
