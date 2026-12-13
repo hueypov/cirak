@@ -44,6 +44,23 @@ export const committed = (root: string, path: string): string | null => {
   return done.status === 0 ? done.stdout : null;
 };
 
+/** Uncommitted changes in a copy, as `git status --short` lines; empty when clean. */
+export const uncommitted = (at: string): ReadonlyArray<string> => must(at, "status", "--porcelain").split("\n").filter(Boolean);
+
+/** The commit a copy is at. */
+export const headOf = (at: string): string => must(at, "rev-parse", "HEAD");
+
+/** How many commits `at`'s HEAD has that the default branch's tip does not. Fetches first. */
+export const aheadOfBase = (at: string): number => Number(must(at, "rev-list", "--count", `${fetchBase(at)}..HEAD`));
+
+/** Is `older` in `at`'s HEAD's history. */
+export const contains = (at: string, older: string): boolean => git(at, "merge-base", "--is-ancestor", older, "HEAD").status === 0;
+
+/** Pushes `at`'s HEAD to `branch` on origin. Never forced: a branch that moved elsewhere is refused. */
+export const pushHead = (at: string, branch: string): void => {
+  must(at, "push", "--quiet", "origin", `HEAD:refs/heads/${branch}`);
+};
+
 export type Place = { readonly _tag: "Default" } | { readonly _tag: "Pr"; readonly pr: number };
 
 const workRoot = () => join(home(), "work");

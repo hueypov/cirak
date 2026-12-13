@@ -89,11 +89,11 @@ and ends the literal-`\n` problem for good.
 
 ## Order of work
 
-1. Lean runner (`claude -p` / `codex exec`, forms, resume-once, budget, cost stream) with a fake runner for tests.
-2. Review on it (pack + gate). Try it on one IngredientScanner issue.
-3. Triage and Plan on it.
-4. Code pushes and opens the PR; build and fix briefs shrink.
-5. `cirak status` shows cost; update the skill, PLAN.md and docs/runs.md.
+1. ✅ Lean runner (`claude -p` / `codex exec`, forms, resume-once, budget, cost stream) with a fake runner for tests. `codex exec` is not built yet: a lean step on Codex fails cleanly and its backup runs.
+2. ✅ Review on it (pack + gate). Try it on one IngredientScanner issue.
+3. ✅ Triage and Plan on it.
+4. ✅ Code pushes and opens the PR; build and fix briefs shrink.
+5. ✅ `cirak status` shows cost; update the skill, PLAN.md and docs/runs.md.
 
 Expected: about $1.50 per lane like IngredientScanner#3, down from $3.10. Confidence about 75%.
 

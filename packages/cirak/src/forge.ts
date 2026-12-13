@@ -35,6 +35,12 @@ export class Forge extends Context.Service<
   {
     /** The repo's name as GitHub has it now, so a renamed or moved repo keeps one lane key. */
     readonly canonical: (repo: Repo) => Effect.Effect<Repo, ForgeError>;
+    readonly defaultBranch: (repo: Repo) => Effect.Effect<string, ForgeError>;
+    /** Opens a PR from `head` into `base`; answers its number. */
+    readonly openPr: (
+      repo: Repo,
+      pr: { readonly title: string; readonly head: string; readonly base: string; readonly body: string },
+    ) => Effect.Effect<number, ForgeError>;
     readonly issue: (repo: Repo, n: number) => Effect.Effect<IssueInfo, ForgeError>;
     readonly comment: (repo: Repo, n: number, body: string) => Effect.Effect<void, ForgeError>;
     /** Closes the issue as done. Closing one that is already closed changes nothing. */
@@ -52,7 +58,13 @@ export class Forge extends Context.Service<
   }
 >()("cirak/Forge") {}
 
-const GetRepo = GitHub.route("GET /repos/{owner}/{repo}", { success: Schema.Struct({ full_name: Schema.String }) });
+const GetRepo = GitHub.route("GET /repos/{owner}/{repo}", {
+  success: Schema.Struct({ full_name: Schema.String, default_branch: Schema.String }),
+});
+const CreatePull = GitHub.route("POST /repos/{owner}/{repo}/pulls", {
+  payload: Schema.Struct({ title: Schema.String, head: Schema.String, base: Schema.String, body: Schema.String }),
+  success: Schema.Struct({ number: Schema.Int }),
+});
 const GetIssue = GitHub.route("GET /repos/{owner}/{repo}/issues/{issue_number}", {
   success: Schema.Struct({
     title: Schema.String,
@@ -119,6 +131,9 @@ const make = Effect.gen(function* () {
           return { owner, name };
         }),
       ),
+    defaultBranch: (repo) => run(GitHub.call(GetRepo, { params: params(repo) })).pipe(Effect.map((r) => r.default_branch)),
+    openPr: (repo, pr) =>
+      run(GitHub.call(CreatePull, { params: params(repo), payload: pr })).pipe(Effect.map((created) => created.number)),
     issue: (repo, n) =>
       run(GitHub.call(GetIssue, { params: { ...params(repo), issue_number: n } })).pipe(
         Effect.map((issue) => ({ title: issue.title, body: issue.body ?? "", url: issue.html_url, open: issue.state === "open" })),

@@ -27,14 +27,15 @@ const STUCK = '{"_tag":"Stuck","reason":"<one line>"}';
 export const briefOf = (lane: AgentLane, repo: Repo, issue: number, info: IssueInfo, config: Config): string => {
   const head = `You are one step of çırak's lane for ${info.url}\nIssue: ${info.title}\n\nFirst run \`cirak workspace --repo ${repoText(repo)} --issue ${issue} --step ${lane._tag}\` and \`cd\` into the folder it prints. It is your own fresh copy of the repo.\n`;
   const r = (events: ReadonlyArray<string>) => record(repo, issue, lane._tag, [...events, STUCK]);
-  const branch = `${config.prefix}cirak-${issue}`;
 
   switch (lane._tag) {
     case "Build":
       return `${head}
-Step: BUILD. Your copy is at the default branch's tip. Create branch \`${branch}\` (\`git switch -c ${branch}\`), implement the plan, and make the checks pass:
+Step: BUILD. Your copy is at the default branch's tip. Implement the plan, make the checks pass, and commit:
 ${list(config.checks.map((c) => `\`${c.run.join(" ")}\``))}
-Commit, push, and open one PR with \`gh pr create\`. Its body says what changed and has the line \`Closes #${issue}\` on a line of its own. Pass the body with \`--body-file\` so its line breaks are real, never as a string with \`\\n\` in it.
+Do not push and do not open a PR: code does both. When it is committed, write 3–8 lines on what changed and why to a file outside the repo (for example \`/tmp/cirak-${issue}-summary.md\`), and run
+  \`cirak built --repo ${repoText(repo)} --issue ${issue} --summary-file <that file>\`
+It pushes your commits and opens the PR. If it refuses, do what it says and run it again.
 Done when:
 ${list(lane.brief.doneWhen)}
 Plan:
@@ -42,18 +43,18 @@ ${lane.brief.plan}
 
 ${COMMON}
 
-${r(['{"_tag":"Built","pr":<the PR number>}'])}`;
+If you cannot finish, instead: ${r([])}`;
 
     case "Fix":
       return `${head}
-Step: FIX, round ${lane.round} of ${config.rounds}. Your copy is at PR #${lane.pr}'s head, detached. Fix the problem below at its root, make the checks pass, commit, and push to the PR's branch: \`git push origin HEAD:refs/heads/$(gh pr view ${lane.pr} --repo ${repoText(repo)} --json headRefName -q .headRefName)\`.
+Step: FIX, round ${lane.round} of ${config.rounds}. Your copy is at PR #${lane.pr}'s head. Fix the problem below at its root, make the checks pass, and commit. Do not push: run \`cirak fixed --repo ${repoText(repo)} --issue ${issue}\`, which pushes to the PR. If it refuses, do what it says and run it again.
 ${problemOf(lane)}
 Done when:
 ${list(lane.brief.doneWhen)}
 
 ${COMMON}
 
-${r(['{"_tag":"Fixed"}'])}`;
+If you cannot finish, instead: ${r([])}`;
 
   }
 };
@@ -66,7 +67,7 @@ const problemOf = (lane: FixLane) =>
     : `The review asked for these fixes:\n${list(lane.problem.findings)}`;
 
 /**
- * A fix sent into the builder's own chat: it already knows the code and its folder, which is on the PR's branch. Only
+ * A fix sent into the builder's own chat: it already knows the code and its folder. Only
  * when fix and build run on the same model, since a chat keeps one model and its cache is that model's.
  */
 export const followUpOf = (
@@ -79,10 +80,10 @@ export const followUpOf = (
   return {
     followUp: {
       chatOf: "Build",
-      message: `Step: FIX, round ${lane.round} of ${config.rounds}, on the PR you opened, #${lane.pr}. Go back to the folder you built in (\`cd\` into it; it is still on the PR's branch) and bring it to the PR's head with \`git pull --ff-only\`. Fix the problem below at its root, make the checks pass, commit, and \`git push origin HEAD\`.
+      message: `Step: FIX, round ${lane.round} of ${config.rounds}, on PR #${lane.pr}, from your build. Go back to the folder you built in (\`cd\` into it). Fix the problem below at its root, make the checks pass, and commit. Do not push: run \`cirak fixed --repo ${repoText(repo)} --issue ${issue}\`, which pushes to the PR. If it refuses, do what it says and run it again.
 ${problemOf(lane)}
 
-The same rules as before. ${record(repo, issue, "Fix", ['{"_tag":"Fixed"}', STUCK])}`,
+The same rules as before. If you cannot finish, instead: ${record(repo, issue, "Fix", [STUCK])}`,
     },
   };
 };

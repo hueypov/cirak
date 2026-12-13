@@ -182,8 +182,9 @@ export const moverOf = (lane: Lane): Mover => {
 
 /** The events an agent may record at each agent step (Triage, Plan and Review are run by code, lean, and answer a form instead). Anything else is refused before it reaches the ledger. */
 export const agentEvents = {
-  Build: ["Built", "Stuck"],
-  Fix: ["Fixed", "Stuck"],
+  // Built and Fixed come from `cirak built` / `cirak fixed`: code pushes, opens the PR, and keeps the event.
+  Build: ["Stuck"],
+  Fix: ["Stuck"],
 } as const satisfies Partial<Record<Step, ReadonlyArray<EventTag>>>;
 
 /** The events a person may give at each person step. */

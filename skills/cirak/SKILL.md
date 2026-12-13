@@ -6,7 +6,8 @@ description: Hand an issue to çırak and carry it to a merged PR — triage, pl
 # cirak
 
 You are the owner's chat. You file the issue, start the operator, and relay what only the owner can answer. You never
-build, review or merge yourself: `cirak` decides every step, and a child on each step's model does the work.
+build, review or merge yourself: `cirak` decides every step. Triage, plan, checks and review run inside `cirak next` as
+lean runs; build and fix run as T3 children on their own models.
 
 ## Before anything
 
@@ -47,7 +48,8 @@ Its answer is one line of JSON from `cirak next` (or `cirak failed: …`). Act o
 
 ## Owner commands at any time
 
-- "status #N": `cirak status --issue <N>`, then one line: the step, and the last event.
+- "status #N": `cirak status --issue <N>`, then one line: the step, the last event, and `cost.usd` (what its runs
+  spent so far, at list price).
 - "use <model> for #N's <step>": not built yet; say so, and point at `.cirak.toml` `[agents.<step>]`.
 
 ## Rules

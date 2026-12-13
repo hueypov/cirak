@@ -9,12 +9,15 @@
  *   cirak check --pr N                       run the repo's checks at a PR's head, no lane
  *   cirak config                             the settings in force here, and the files they came from
  *   cirak workspace --issue N --step S       a fresh worktree for one agent step; prints its path
+ *   cirak built --issue N --summary-file F   the builder is done: push, open the PR, keep Built
+ *   cirak fixed --issue N                    the fixer is done: push to the PR, keep Fixed
  *   cirak operator --issue N                 the operator's T3 target and its fixed prompt (JSON)
  *
  * Every lane command runs inside the project's folder (or a worktree of it) and reads the repo from its `origin`.
  * `--repo owner/name` only guards: it must name that same repo.
  */
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { Console, Effect, Layer, Option, Schema } from "effect";
 import { Command, Flag } from "effect/cli";
 import { checkPr } from "./check.ts";
@@ -122,6 +125,34 @@ const record = Command.make(
     }).pipe(Effect.provide(live)),
 );
 
+const built = Command.make(
+  "built",
+  {
+    repo: repoFlag,
+    issue: issueFlag,
+    summary: Flag.String("summary-file").pipe(Flag.withDescription("a file with 3–8 lines on what changed and why")),
+  },
+  ({ repo, issue, summary }) =>
+    Effect.gen(function* () {
+      const t = yield* target(repo, issue);
+      const text = yield* Effect.try({
+        try: () => readFileSync(summary, "utf8"),
+        catch: () => new UsageError({ why: `cannot read --summary-file ${summary}` }),
+      });
+      if (!text.trim()) return yield* Effect.fail(new UsageError({ why: "the summary file is empty" }));
+      const lane = yield* Work.built(t, here(), text);
+      yield* Console.log(`pushed and opened the PR; the lane is at ${lane._tag}`);
+    }).pipe(Effect.provide(live)),
+);
+
+const fixed = Command.make("fixed", { repo: repoFlag, issue: issueFlag }, ({ repo, issue }) =>
+  Effect.gen(function* () {
+    const t = yield* target(repo, issue);
+    const lane = yield* Work.fixed(t, here());
+    yield* Console.log(`pushed to the PR; the lane is at ${lane._tag}`);
+  }).pipe(Effect.provide(live)),
+);
+
 const person = (name: "approve" | "resume") =>
   Command.make(
     name,
@@ -215,6 +246,8 @@ export const command = Command.make("cirak").pipe(
     init,
     next,
     record,
+    built,
+    fixed,
     person("approve"),
     changes,
     person("resume"),
