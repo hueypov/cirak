@@ -20,33 +20,46 @@ describe("prompts", () => {
   });
 });
 
+const triage = (form: object, others: IntakePack["others"] = pack.others) =>
+  eventOfTriage({ answer: "yes", doneWhen: [], rule: null, reason: null, duplicateOf: null, question: null, ...form }, others);
+
 describe("eventOfTriage", () => {
-  it("takes an actionable form with 1–6 lines, or a reason", () => {
-    expect(eventOfTriage({ actionable: true, doneWhen: [" a ", ""], reason: null, duplicateOf: null }, [])).toEqual({ event: { _tag: "Triaged", doneWhen: ["a"] } });
-    expect(eventOfTriage({ actionable: false, doneWhen: [], reason: "dup of #1", duplicateOf: null }, [])).toEqual({ event: { _tag: "NotActionable", reason: "dup of #1" } });
+  it("takes a yes with 1–6 lines", () => {
+    expect(triage({ doneWhen: [" a ", ""] })).toEqual({ event: { _tag: "Triaged", doneWhen: ["a"] } });
+    expect(triage({ doneWhen: [] })).toHaveProperty("refused");
+    expect(triage({ doneWhen: ["1", "2", "3", "4", "5", "6", "7"] })).toHaveProperty("refused");
   });
 
-  it("refuses an empty, too long or reasonless form", () => {
-    expect(eventOfTriage({ actionable: true, doneWhen: [], reason: null, duplicateOf: null }, [])).toHaveProperty("refused");
-    expect(eventOfTriage({ actionable: true, doneWhen: ["1", "2", "3", "4", "5", "6", "7"], reason: null, duplicateOf: null }, [])).toHaveProperty("refused");
-    expect(eventOfTriage({ actionable: false, doneWhen: [], reason: " ", duplicateOf: null }, [])).toHaveProperty("refused");
-    expect(eventOfTriage({ actionable: "yes" }, [])).toHaveProperty("refused");
+  it("takes a no only under one of the bar's rules, opening with its words", () => {
+    expect(triage({ answer: "no", rule: "already_fixed", reason: "#12 did it" })).toEqual({
+      event: { _tag: "NotActionable", rule: "already_fixed", reason: "superseded: already done on the default branch. #12 did it" },
+    });
+    expect(triage({ answer: "no", rule: "because", reason: "x" })).toHaveProperty("refused");
+    expect(triage({ answer: "no", rule: null, reason: "x" })).toHaveProperty("refused");
+    expect(triage({ answer: "no", rule: "not_work", reason: " " })).toHaveProperty("refused");
+  });
+
+  it("takes an ask with its question", () => {
+    expect(triage({ answer: "ask", question: "Who are the users?" })).toEqual({ event: { _tag: "Asked", question: "Who are the users?" } });
+    expect(triage({ answer: "ask", question: null })).toHaveProperty("refused");
+    expect(triage({ answer: "maybe" })).toHaveProperty("refused");
   });
 });
 
 describe("duplicates", () => {
-  it("shows triage the other issues", () => {
+  it("shows triage the other issues, the bar, and what the owner answered", () => {
     expect(triagePrompt(pack)).toContain("#5 (closed) Match names too");
+    expect(triagePrompt(pack)).toContain("`settled_no`");
+    expect(triagePrompt(pack, [{ question: "Who?", answer: "Cooks" }])).toContain("Q: Who?\nA: Cooks");
     expect(planPrompt(pack, criteriaOf(["x"]), null)).not.toContain("Match names too");
   });
 
-  it("closes a duplicate of a listed issue, and refuses an unknown or actionable one", () => {
-    const others = pack.others;
-    expect(eventOfTriage({ actionable: false, doneWhen: [], reason: "same change", duplicateOf: 5 }, others)).toEqual({
-      event: { _tag: "NotActionable", reason: "duplicate of #5 (Match names too): same change" },
+  it("closes a duplicate of a listed issue, and refuses an unknown one", () => {
+    expect(triage({ answer: "no", rule: "duplicate", reason: "same change", duplicateOf: 5 })).toEqual({
+      event: { _tag: "NotActionable", rule: "duplicate", reason: "duplicate of #5 (Match names too): same change" },
     });
-    expect(eventOfTriage({ actionable: false, doneWhen: [], reason: null, duplicateOf: 9 }, others)).toHaveProperty("refused");
-    expect(eventOfTriage({ actionable: true, doneWhen: ["a"], reason: null, duplicateOf: 5 }, others)).toHaveProperty("refused");
+    expect(triage({ answer: "no", rule: "duplicate", reason: null, duplicateOf: 9 })).toHaveProperty("refused");
+    expect(triage({ answer: "no", rule: "duplicate", reason: null, duplicateOf: null })).toHaveProperty("refused");
   });
 });
 

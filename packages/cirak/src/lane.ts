@@ -28,7 +28,12 @@ export const MAX_TASKS = 4;
 /** Everything that can happen to a lane, as kept on the ledger. */
 export const Event = Schema.Union([
   Schema.TaggedStruct("Triaged", { doneWhen: Schema.NonEmptyArray(Text) }),
-  Schema.TaggedStruct("NotActionable", { reason: Text }),
+  /** `rule`: which of the bar's rules (bar.ts) the "no" is under; missing on lanes from before the bar. */
+  Schema.TaggedStruct("NotActionable", { reason: Text, rule: Schema.optionalKey(Text) }),
+  /** Triage found something only the owner can settle. */
+  Schema.TaggedStruct("Asked", { question: Text }),
+  /** The owner's answer to the question; triage runs again with it. */
+  Schema.TaggedStruct("Answered", { answer: Text }),
   /**
    * `tasks`: set only when the plan splits into more than one; otherwise the whole plan is one build. `criteria`: set
    * only when the owner's note changed the done-when lines; the whole list, as revised.
@@ -113,8 +118,13 @@ export type Problem =
   | { readonly from: "review"; readonly findings: ReadonlyArray<string> }
   | { readonly from: "main"; readonly files: ReadonlyArray<string> };
 
+/** A question triage asked, and the owner's answer. */
+export type QA = { readonly question: string; readonly answer: string };
+
 export type Lane =
-  | { readonly _tag: "Triage" }
+  /** `answers`: what the owner already answered for triage, oldest first. */
+  | { readonly _tag: "Triage"; readonly answers: ReadonlyArray<QA> }
+  | { readonly _tag: "AwaitAnswer"; readonly question: string; readonly answers: ReadonlyArray<QA> }
   | { readonly _tag: "Plan"; readonly criteria: Criteria; readonly note: string | null }
   | { readonly _tag: "AwaitPlanOk"; readonly criteria: Criteria; readonly plan: string; readonly tasks: ReadonlyArray<Task> }
   /** `task`: which build this is, from 0, below `buildsOf(brief)`. */
@@ -133,7 +143,7 @@ export type Lane =
 export type Resumable = Exclude<Lane, { _tag: "Done" | "Closed" | "Parked" }>;
 export type Step = Lane["_tag"];
 
-export const start: Lane = { _tag: "Triage" };
+export const start: Lane = { _tag: "Triage", answers: [] };
 
 export type Rules = {
   /** The most fix rounds a lane ever takes, stalled or not: a safety cap. The stall rule stops it first. */
@@ -191,7 +201,12 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
     case "Triage":
       if (event._tag === "Triaged") return { _tag: "Plan", criteria: criteriaOf(event.doneWhen), note: null };
       if (event._tag === "NotActionable") return { _tag: "Closed", reason: event.reason };
+      if (event._tag === "Asked") return { _tag: "AwaitAnswer", question: event.question, answers: lane.answers };
       return refuse();
+    case "AwaitAnswer":
+      return event._tag === "Answered"
+        ? { _tag: "Triage", answers: [...lane.answers, { question: lane.question, answer: event.answer }] }
+        : refuse();
     case "Plan":
       return event._tag === "Planned"
         ? { _tag: "AwaitPlanOk", criteria: event.criteria ?? lane.criteria, plan: event.plan, tasks: event.tasks ?? [] }
@@ -266,6 +281,7 @@ export const moverOf = (lane: Lane): Mover => {
     case "Review":
     case "Ship":
       return "code";
+    case "AwaitAnswer":
     case "AwaitPlanOk":
     case "AwaitShipOk":
     case "Parked":
@@ -285,6 +301,7 @@ export const agentEvents = {
 
 /** The events a person may give at each person step. */
 export const personEvents = {
+  AwaitAnswer: ["Answered"],
   AwaitPlanOk: ["PlanApproved", "PlanChangesAsked"],
   AwaitShipOk: ["ShipApproved"],
   Parked: ["Resumed"],

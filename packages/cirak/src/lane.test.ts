@@ -13,6 +13,17 @@ const toBuild: ReadonlyArray<Event> = [
 const toReview: ReadonlyArray<Event> = [...toBuild, { _tag: "Built", pr: 7 }, { _tag: "ChecksPassed", sha: A }];
 
 describe("lane", () => {
+  it("waits on the owner's answer when triage asks, then triages again with it", () => {
+    const asked = fold([{ _tag: "Asked", question: "Who are the users?" }], rules);
+    expect(asked).toEqual({ _tag: "AwaitAnswer", question: "Who are the users?", answers: [] });
+    expect(moverOf(asked)).toBe("person");
+    expect(apply(asked, { _tag: "Answered", answer: "Cooks" }, rules)).toEqual({
+      _tag: "Triage",
+      answers: [{ question: "Who are the users?", answer: "Cooks" }],
+    });
+    expect(() => apply(asked, { _tag: "Triaged", doneWhen: ["x"] }, rules)).toThrow(Refused);
+  });
+
   it("keeps the owner's revised done-when lines, and what the review judged", () => {
     const revised = [{ id: "c1", version: 2, text: "x, reworded" }] as const;
     const planned = fold([{ _tag: "Triaged", doneWhen: ["x"] }, { _tag: "Planned", plan: "p", criteria: revised }], rules);

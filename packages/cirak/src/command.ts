@@ -5,6 +5,7 @@
  *   cirak next --issue N                     run code steps, then print the step an agent or a person must take (JSON)
  *   cirak record --issue N --step S --event  an agent's result for its step
  *   cirak approve|resume --issue N           what a person says; `changes --note` asks for a new plan
+ *   cirak answer --issue N --text T          the owner's answer to triage's question
  *   cirak status --issue N                   the lane and its history (JSON)
  *   cirak check --pr N                       run the repo's checks at a PR's head, no lane
  *   cirak config                             the settings in force here, and the files they came from
@@ -177,6 +178,21 @@ const person = (name: "approve" | "resume") =>
       ),
   );
 
+const answer = Command.make(
+  "answer",
+  {
+    repo: repoFlag,
+    issue: issueFlag,
+    text: Flag.String("text").pipe(Flag.withDescription("the owner's answer to triage's question, in their words")),
+  },
+  ({ repo, issue, text }) =>
+    target(repo, issue).pipe(
+      Effect.flatMap((t) => Work.say(t, { answer: text })),
+      Effect.flatMap((lane) => Console.log(`the lane is at ${lane._tag}`)),
+      Effect.provide(live),
+    ),
+);
+
 const changes = Command.make(
   "changes",
   {
@@ -284,6 +300,7 @@ export const command = Command.make("cirak").pipe(
     fixed,
     rate,
     rules,
+    answer,
     person("approve"),
     changes,
     person("resume"),
