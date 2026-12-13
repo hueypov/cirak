@@ -7,7 +7,7 @@ import type { IssueInfo, Repo } from "./forge.ts";
 import { repoText } from "./forge.ts";
 import type { Lane } from "./lane.ts";
 
-export type AgentLane = Extract<Lane, { _tag: "Triage" | "Plan" | "Build" | "Fix" }>;
+export type AgentLane = Extract<Lane, { _tag: "Build" | "Fix" }>;
 
 const list = (lines: ReadonlyArray<string>) => lines.map((line) => `- ${line}`).join("\n");
 
@@ -30,26 +30,6 @@ export const briefOf = (lane: AgentLane, repo: Repo, issue: number, info: IssueI
   const branch = `${config.prefix}cirak-${issue}`;
 
   switch (lane._tag) {
-    case "Triage":
-      return `${head}
-Step: TRIAGE. Read the issue (\`gh issue view ${issue} --repo ${repoText(repo)}\`) and just enough code to judge it. Change nothing.
-Decide if it is real, clear, and one PR's worth. If yes, write 1–6 "done when" lines a reviewer can check against a diff.
-If it is a duplicate, already done, or not something to build, say why.
-
-${COMMON}
-
-${r(['{"_tag":"Triaged","doneWhen":["<checkable line>", "..."]}', '{"_tag":"NotActionable","reason":"<one line>"}'])}`;
-
-    case "Plan":
-      return `${head}
-Step: PLAN. Change nothing. Write a plan for one PR, at most 40 lines of Markdown: the files to change and how, the tests to add or change, and the risks. Keep to what "done when" needs.
-Done when:
-${list(lane.doneWhen)}
-${lane.note ? `\nThe owner asked for changes to the last plan: ${lane.note}\n` : ""}
-${COMMON}
-
-${r(['{"_tag":"Planned","plan":"<the plan, as one JSON string>"}'])}`;
-
     case "Build":
       return `${head}
 Step: BUILD. Your copy is at the default branch's tip. Create branch \`${branch}\` (\`git switch -c ${branch}\`), implement the plan, and make the checks pass:
