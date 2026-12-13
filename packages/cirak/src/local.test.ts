@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { committed, sweep, workspace } from "./local.ts";
+import { aheadOfBase, committed, contains, headOf, pushHead, sweep, uncommitted, workspace } from "./local.ts";
 
 const made: Array<string> = [];
 const sh = (cwd: string, ...args: ReadonlyArray<string>) =>
@@ -39,7 +39,7 @@ const world = () => {
   sh(work, "push", "-q", origin, "main");
   commit("pr1");
   sh(work, "push", "-q", origin, "HEAD:refs/pull/1/head");
-  sh(work, "reset", "-q", "--hard", "main");
+  sh(work, "reset", "-q", "--hard", "HEAD~1");
   commit("pr2");
   sh(work, "push", "-q", origin, "HEAD:refs/pull/2/head");
   const project = join(dir, "project");
@@ -80,5 +80,29 @@ describe("committed", () => {
     const { project } = world();
     expect(committed(project, "who")).toBe("main");
     expect(committed(project, "missing")).toBeNull();
+  });
+});
+
+describe("pushing a step's work", () => {
+  it("sees uncommitted work, counts commits on top of main, and pushes HEAD to a branch", () => {
+    const { project } = world();
+    const at = workspace(project, repo, 4, "Build", { _tag: "Default" });
+    expect(aheadOfBase(at)).toBe(0);
+    writeFileSync(join(at, "who"), "built");
+    expect(uncommitted(at)).toEqual(["M who"]);
+    sh(at, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qam", "build");
+    expect(uncommitted(at)).toEqual([]);
+    expect(aheadOfBase(at)).toBe(1);
+    pushHead(at, "huey/cirak-4");
+    expect(sh(project, "ls-remote", "origin", "refs/heads/huey/cirak-4").split("\t")[0]).toBe(headOf(at));
+  });
+
+  it("knows whether a copy has a PR's head", () => {
+    const { project } = world();
+    const one = workspace(project, repo, 1, "Fix", { _tag: "Pr", pr: 1 });
+    const pr1 = headOf(one);
+    const two = workspace(project, repo, 2, "Fix", { _tag: "Pr", pr: 2 });
+    expect(contains(one, pr1)).toBe(true);
+    expect(contains(two, pr1)).toBe(false);
   });
 });

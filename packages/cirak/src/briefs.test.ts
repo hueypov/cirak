@@ -15,7 +15,7 @@ describe("followUpOf", () => {
     const { followUp } = followUpOf(fix, repo, 3, same);
     expect(followUp?.chatOf).toBe("Build");
     expect(followUp?.message).toContain("a.ts:1 — x — y");
-    expect(followUp?.message).toContain('--step Fix --event \'{"_tag":"Fixed"}\'');
+    expect(followUp?.message).toContain("cirak fixed --repo o/r --issue 3");
   });
 
   it("starts a new child when the models differ, or the step is not a fix", () => {

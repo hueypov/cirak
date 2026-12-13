@@ -6,7 +6,8 @@ import { Effect } from "effect";
 import { type AgentLane, briefOf, followUpOf } from "./briefs.ts";
 import { checkPr } from "./check.ts";
 import { Lean, type LeanAsk, type LeanError, READ_TOOLS } from "./lean.ts";
-import { sweep, workspace } from "./local.ts";
+import { childSpends } from "./logs.ts";
+import { aheadOfBase, contains, headOf, pushHead, sweep, uncommitted, workspace } from "./local.ts";
 import { eventOfPlan, eventOfTriage, packIntake, planForm, planPrompt, triageForm, triagePrompt } from "./intake.ts";
 import { eventOfReview, gateReview, packReview, reviewForm, reviewPrompt } from "./review.ts";
 import { type AgentStep, type Config, rulesOf, type Target as T3Target, targetOf } from "./config.ts";
@@ -319,6 +320,17 @@ const answer = (t: Target, kept: Kept) =>
     }
   });
 
+/** Once a lane is finished, reads what its T3 children (build, fix) spent from Claude Code's logs, and keeps it once. */
+const keepChildSpends = (t: Target) =>
+  Effect.gen(function* () {
+    const store = yield* Store;
+    const forge = yield* Forge;
+    const spent = yield* store.spent(t.repo, t.issue);
+    if (spent.some((s) => s.step === "Build" || s.step === "Fix")) return;
+    const issue = yield* forge.issue(t.repo, t.issue);
+    for (const spend of childSpends(t.root, issue.url)) yield* store.spend(t.repo, t.issue, spend);
+  }).pipe(Effect.catch((e) => Effect.logWarning(`could not read the children's spend: ${e.why}`)));
+
 /** Runs code steps until an agent or a person must act, and says what that is. */
 export const next = (t: Target) =>
   Effect.gen(function* () {
@@ -331,6 +343,7 @@ export const next = (t: Target) =>
         .pipe(Effect.catch((e) => Effect.logWarning(`could not label the issue: ${e.why}`)));
     }
     while (moverOf(kept.lane) === "code") kept = yield* runCode(t, kept);
+    if (moverOf(kept.lane) === "nobody") yield* keepChildSpends(t);
     if (moverOf(kept.lane) === "nobody") sweep(t.root, t.repo, t.issue, kept.lane._tag === "Done" ? kept.lane.pr : null);
     return yield* answer(t, kept);
   });
@@ -347,6 +360,52 @@ export const record = (t: Target, step: string, event: Event) =>
     if (!allowed?.includes(event._tag))
       return yield* refuse(`${step} records one of ${allowed?.join(", ") ?? "nothing"}`);
     return (yield* move(t, kept, event)).lane;
+  });
+
+const gitOr = <A>(f: () => A) => Effect.try({ try: f, catch: (e) => new StoreError({ why: e instanceof Error ? e.message : String(e) }) });
+
+/**
+ * The builder is done: code pushes its copy's commits to the lane's branch, opens the PR with the builder's summary and
+ * a real `Closes #N` line, and keeps Built. `at` is the builder's copy.
+ */
+export const built = (t: Target, at: string, summary: string) =>
+  Effect.gen(function* () {
+    const store = yield* Store;
+    const forge = yield* Forge;
+    const kept = yield* store.read(t.repo, t.issue, rulesOf(t.config));
+    if (kept.lane._tag !== "Build") return yield* refuse(`the lane is at ${kept.lane._tag}, not Build`);
+    const dirty = yield* gitOr(() => uncommitted(at));
+    if (dirty.length > 0) return yield* refuse(`commit your changes first:\n${dirty.join("\n")}`);
+    if ((yield* gitOr(() => aheadOfBase(at))) === 0) return yield* refuse("nothing is committed on top of the default branch");
+    const branch = `${t.config.prefix}cirak-${t.issue}`;
+    yield* gitOr(() => pushHead(at, branch));
+    const issue = yield* forge.issue(t.repo, t.issue);
+    const into = yield* forge.defaultBranch(t.repo);
+    const pr = yield* forge
+      .openPr(t.repo, { title: issue.title, head: branch, base: into, body: `${summary.trim()}\n\nCloses #${t.issue}\n` })
+      .pipe(Effect.mapError((e) => new StoreError({ why: `pushed ${branch}, but could not open the PR: ${e.why}` })));
+    return (yield* move(t, kept, { _tag: "Built", pr })).lane;
+  });
+
+/** The fixer is done: code pushes its copy to the PR's branch and keeps Fixed. Refused if the copy is behind the PR. */
+export const fixed = (t: Target, at: string) =>
+  Effect.gen(function* () {
+    const store = yield* Store;
+    const forge = yield* Forge;
+    const kept = yield* store.read(t.repo, t.issue, rulesOf(t.config));
+    const lane = kept.lane;
+    if (lane._tag !== "Fix") return yield* refuse(`the lane is at ${lane._tag}, not Fix`);
+    const dirty = yield* gitOr(() => uncommitted(at));
+    if (dirty.length > 0) return yield* refuse(`commit your changes first:\n${dirty.join("\n")}`);
+    const pr = yield* forge.pr(t.repo, lane.pr).pipe(Effect.mapError((e) => new StoreError({ why: e.why })));
+    const head = yield* gitOr(() => headOf(at));
+    if (head === pr.head) return yield* refuse("nothing new is committed on top of the PR");
+    if (!(yield* gitOr(() => contains(at, pr.head))))
+      return yield* refuse(
+        `your copy does not have the PR's head ${pr.head.slice(0, 7)}: run \`git fetch origin pull/${lane.pr}/head && git rebase FETCH_HEAD\`, then again`,
+      );
+    yield* gitOr(() => pushHead(at, pr.branch));
+    return (yield* move(t, kept, { _tag: "Fixed" })).lane;
   });
 
 /** What a person says. `approve` is the plan's or the merge's, whichever the lane waits on. */
