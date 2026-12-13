@@ -5,6 +5,7 @@
 import { spawnSync } from "node:child_process";
 import { Schema } from "effect";
 import type { IssueLine } from "./forge.ts";
+import { type Criteria, type Criterion, listOf, markOf, revise } from "./criteria.ts";
 import { type Event, MAX_TASKS, type Task } from "./lane.ts";
 import { fetchBase } from "./local.ts";
 import { fenced, RULE_FILES } from "./review.ts";
@@ -71,16 +72,17 @@ export const triagePrompt = (pack: IntakePack): string =>
   ].join("\n\n");
 
 /** What the planner is sent. Pure. */
-export const planPrompt = (pack: IntakePack, doneWhen: ReadonlyArray<string>, note: string | null): string =>
+export const planPrompt = (pack: IntakePack, criteria: Criteria, note: string | null): string =>
   [
     `You plan one pull request. ${READ_ONLY} Read the code the change touches, and the decisions and glossary the rules point at, before you plan.`,
     `Write a plan of at most 40 lines of Markdown: the files to change and how, the tests to add or change, and the risks. Keep to what "done when" needs; nothing more. ${CODE_DOES}`,
-    `With the plan, fill in: files (every file you will change or add, with new: true for a file that does not exist yet), covers (for each done-when line by its number, what in the plan does it), and tests (what each new or changed test proves). If the change needs no test, leave tests empty and say why in noTestsWhy. Code checks these against the repo.`,
-    `Then tasks. Most plans are one task: its title, every done-when line, every file. Split into 2–${MAX_TASKS} tasks only when the plan has parts a builder can build and test one at a time, each a real step on its own (for example, a model change, then the screen that uses it). Each task gets a fresh builder that starts from the last task's commits, so order them so each builds on the one before. Every done-when line and every file belongs to some task.`,
-    `## Done when\n\n${doneWhen.map((d, i) => `${i + 1}. ${d}`).join("\n")}`,
+    `With the plan, fill in: files (every file you will change or add, with new: true for a file that does not exist yet), covers (for each done-when line by its id, like c1, what in the plan does it), and tests (what each new or changed test proves). If the change needs no test, leave tests empty and say why in noTestsWhy. Code checks these against the repo.`,
+    `Then doneWhen: the done-when list, each line with its id and words, exactly as given. Change it only if the owner's note below asks: reword a line (keep its id), add one (id null), or leave one out.`,
+    `Then tasks. Most plans are one task: its title, every done-when id, every file. Split into 2–${MAX_TASKS} tasks only when the plan has parts a builder can build and test one at a time, each a real step on its own (for example, a model change, then the screen that uses it). Each task gets a fresh builder that starts from the last task's commits, so order them so each builds on the one before. Every done-when id and every file belongs to some task.`,
+    `## Done when\n\n${listOf(criteria)}`,
     note ? `## The owner asked for changes to the last plan\n\n${fenced(note)}` : "",
     context(pack),
-    `Answer with the form: the plan as Markdown, then files, covers, tests, noTestsWhy and tasks.`,
+    `Answer with the form: the plan as Markdown, then files, covers, tests, noTestsWhy, doneWhen and tasks.`,
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -114,28 +116,37 @@ export const planForm = {
       type: "array",
       items: {
         type: "object",
-        properties: { line: { type: "integer" }, by: { type: "string" } },
-        required: ["line", "by"],
+        properties: { criterion: { type: "string" }, by: { type: "string" } },
+        required: ["criterion", "by"],
         additionalProperties: false,
       },
     },
     tests: { type: "array", items: { type: "string" } },
     noTestsWhy: { type: ["string", "null"] },
+    doneWhen: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: { id: { type: ["string", "null"] }, text: { type: "string" } },
+        required: ["id", "text"],
+        additionalProperties: false,
+      },
+    },
     tasks: {
       type: "array",
       items: {
         type: "object",
         properties: {
           title: { type: "string" },
-          lines: { type: "array", items: { type: "integer" } },
+          criteria: { type: "array", items: { type: "string" } },
           files: { type: "array", items: { type: "string" } },
         },
-        required: ["title", "lines", "files"],
+        required: ["title", "criteria", "files"],
         additionalProperties: false,
       },
     },
   },
-  required: ["plan", "files", "covers", "tests", "noTestsWhy", "tasks"],
+  required: ["plan", "files", "covers", "tests", "noTestsWhy", "doneWhen", "tasks"],
   additionalProperties: false,
 } as const;
 
@@ -148,10 +159,11 @@ const Triage = Schema.Struct({
 const Plan = Schema.Struct({
   plan: Schema.String,
   files: Schema.Array(Schema.Struct({ path: Schema.String, new: Schema.Boolean })),
-  covers: Schema.Array(Schema.Struct({ line: Schema.Int, by: Schema.String })),
+  covers: Schema.Array(Schema.Struct({ criterion: Schema.String, by: Schema.String })),
   tests: Schema.Array(Schema.String),
   noTestsWhy: Schema.NullOr(Schema.String),
-  tasks: Schema.Array(Schema.Struct({ title: Schema.String, lines: Schema.Array(Schema.Int), files: Schema.Array(Schema.String) })),
+  doneWhen: Schema.Array(Schema.Struct({ id: Schema.NullOr(Schema.String), text: Schema.String })),
+  tasks: Schema.Array(Schema.Struct({ title: Schema.String, criteria: Schema.Array(Schema.String), files: Schema.Array(Schema.String) })),
 });
 export type PlanForm = typeof Plan.Type;
 const decodeTriage = Schema.decodeUnknownSync(Triage);
@@ -193,25 +205,24 @@ export const MAX_PLAN_LINES = 60;
 
 /**
  * Every problem code finds in a plan form, one sentence each, for the planner to fix in the same session. Empty: it
- * passes. Pure: `exists` says whether a path is on the default branch. It reads the form, not its meaning: whether
- * a "covers" entry really does what its line asks is the owner's call.
+ * passes. Pure: `criteria` is the done-when list as revised, `exists` says whether a path is on the default branch.
+ * It reads the form, not its meaning: whether a "covers" entry really does what its line asks is the owner's call.
  */
-export const checkPlan = (form: PlanForm, doneWhen: ReadonlyArray<string>, exists: (path: string) => boolean): ReadonlyArray<string> => {
+export const checkPlan = (form: PlanForm, criteria: Criteria, exists: (path: string) => boolean): ReadonlyArray<string> => {
   const problems: Array<string> = [];
   const plan = form.plan.trim();
   if (!plan) problems.push("The plan is empty.");
   const lines = plan.split("\n").length;
   if (lines > MAX_PLAN_LINES) problems.push(`Keep the plan to 40 lines; this one has ${lines}.`);
+  const ids = new Set(criteria.map((c) => c.id));
 
-  const covered = new Set<number>();
+  const covered = new Set<string>();
   for (const c of form.covers) {
-    if (c.line < 1 || c.line > doneWhen.length) problems.push(`covers names done-when line ${c.line}, but there are only ${doneWhen.length}.`);
-    else if (!c.by.trim()) problems.push(`covers for done-when line ${c.line} does not say what does it.`);
-    else covered.add(c.line);
+    if (!ids.has(c.criterion)) problems.push(`covers names ${c.criterion}, which is not a done-when id (${[...ids].join(", ")}).`);
+    else if (!c.by.trim()) problems.push(`covers for ${c.criterion} does not say what does it.`);
+    else covered.add(c.criterion);
   }
-  doneWhen.forEach((d, i) => {
-    if (!covered.has(i + 1)) problems.push(`Nothing in covers does done-when line ${i + 1} ("${d}").`);
-  });
+  for (const c of criteria) if (!covered.has(c.id)) problems.push(`Nothing in covers does ${c.id} ("${c.text}").`);
 
   const paths = form.files.map((f) => ({ path: pathOf(f.path), new: f.new }));
   if (paths.length === 0) problems.push("files is empty: name every file you will change or add.");
@@ -230,44 +241,57 @@ export const checkPlan = (form: PlanForm, doneWhen: ReadonlyArray<string>, exist
   form.tasks.forEach((task, i) => {
     const name = `Task ${i + 1}`;
     if (!task.title.trim()) problems.push(`${name} has no title.`);
-    if (task.lines.length === 0 && task.files.length === 0) problems.push(`${name} has no done-when lines and no files.`);
-    for (const line of task.lines)
-      if (line < 1 || line > doneWhen.length) problems.push(`${name} names done-when line ${line}, but there are only ${doneWhen.length}.`);
+    if (task.criteria.length === 0 && task.files.length === 0) problems.push(`${name} has no done-when ids and no files.`);
+    for (const id of task.criteria) if (!ids.has(id)) problems.push(`${name} names ${id}, which is not a done-when id.`);
     for (const file of task.files) if (!planned.has(pathOf(file))) problems.push(`${name} names ${file}, which is not in files.`);
   });
   if (form.tasks.length > 0) {
-    doneWhen.forEach((_, i) => {
-      if (!form.tasks.some((task) => task.lines.includes(i + 1))) problems.push(`No task does done-when line ${i + 1}.`);
-    });
+    for (const c of criteria) if (!form.tasks.some((task) => task.criteria.includes(c.id))) problems.push(`No task does ${c.id}.`);
     for (const path of planned) if (!form.tasks.some((task) => task.files.some((f) => pathOf(f) === path))) problems.push(`No task changes ${path}.`);
   }
   return problems;
 };
 
 /** The plan as the owner, the builder and the reviewer read it: the Markdown, then which part does each done-when line. Pure. */
-export const planTextOf = (form: PlanForm, doneWhen: ReadonlyArray<string>): string => {
-  const covers = doneWhen.map((d, i) => {
-    const by = form.covers.filter((c) => c.line === i + 1).map((c) => c.by.trim());
-    return `${i + 1}. ${d} — ${by.join("; ")}`;
+export const planTextOf = (form: PlanForm, criteria: Criteria): string => {
+  const covers = criteria.map((c: Criterion) => {
+    const by = form.covers.filter((cover) => cover.criterion === c.id).map((cover) => cover.by.trim());
+    return `- ${markOf(c)} — ${by.join("; ")}`;
   });
-  const tasks = form.tasks.length > 1 ? `\n\n**Tasks**, each built by a fresh builder, in order\n\n${tasksOf(form).map((t, i) => `${i + 1}. ${t.title} (done-when ${t.lines.join(", ") || "none"})`).join("\n")}` : "";
+  const tasks =
+    form.tasks.length > 1
+      ? `\n\n**Tasks**, each built by a fresh builder, in order\n\n${tasksOf(form).map((t, i) => `${i + 1}. ${t.title} (${t.criteria.join(", ") || "no done-when line"})`).join("\n")}`
+      : "";
   return `${form.plan.trim()}\n\n**Covers**\n\n${covers.join("\n")}${tasks}`;
 };
 
 /** The form's tasks as the lane keeps them: trimmed, paths cleaned. Pure. */
 const tasksOf = (form: PlanForm): ReadonlyArray<Task> =>
-  form.tasks.map((t) => ({ title: t.title.trim(), lines: t.lines, files: t.files.map(pathOf) }));
+  form.tasks.map((t) => ({ title: t.title.trim(), criteria: t.criteria, files: t.files.map(pathOf) }));
 
-/** The lane's event for a plan form, or every reason it is refused. Pure. */
-export const eventOfPlan = (form: unknown, doneWhen: ReadonlyArray<string>, exists: (path: string) => boolean): Answer => {
+/**
+ * The lane's event for a plan form, or every reason it is refused. `ownerAsked`: the owner's note asked for changes,
+ * so the done-when list may change too. Pure.
+ */
+export const eventOfPlan = (form: unknown, now: Criteria, ownerAsked: boolean, exists: (path: string) => boolean): Answer => {
   let read: PlanForm;
   try {
     read = decodePlan(form);
   } catch (e) {
     return doesNotFit(e);
   }
-  const problems = checkPlan(read, doneWhen, exists);
-  return problems.length
-    ? { refused: `fix each of these:\n${problems.map((p) => `- ${p}`).join("\n")}\n` }
-    : { event: { _tag: "Planned", plan: planTextOf(read, doneWhen), ...(read.tasks.length > 1 ? { tasks: tasksOf(read) } : {}) } };
+  const revised = revise(now, read.doneWhen, ownerAsked);
+  if ("refused" in revised) return { refused: `fix each of these:\n- ${revised.refused}\n` };
+  const criteria = revised.criteria;
+  const problems = checkPlan(read, criteria, exists);
+  if (problems.length) return { refused: `fix each of these:\n${problems.map((p) => `- ${p}`).join("\n")}\n` };
+  const [first, ...rest] = criteria;
+  return {
+    event: {
+      _tag: "Planned",
+      plan: planTextOf(read, criteria),
+      ...(read.tasks.length > 1 ? { tasks: tasksOf(read) } : {}),
+      ...(criteria !== now ? { criteria: [first!, ...rest] } : {}),
+    },
+  };
 };

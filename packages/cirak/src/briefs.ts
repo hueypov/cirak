@@ -5,6 +5,7 @@
 import type { Config } from "./config.ts";
 import type { IssueInfo, Repo } from "./forge.ts";
 import { repoText } from "./forge.ts";
+import { listOf } from "./criteria.ts";
 import { buildsOf, type Lane } from "./lane.ts";
 import { REPORT_SHAPE } from "./report.ts";
 
@@ -45,7 +46,7 @@ const taskOf = (lane: BuildLane) => {
       ? "Your copy is at the default branch's tip."
       : `Your copy has tasks 1–${lane.task} built and committed by earlier builders; build on them.`;
   const last = lane.task === count - 1 ? " This is the last task: your report's summary is the PR's, so cover the whole change." : "";
-  return `The plan is split into ${count} tasks, each built by its own builder. ${at} Build task ${lane.task + 1} only: "${task.title}" (done-when ${task.lines.join(", ") || "none"}; files: ${task.files.join(", ") || "none"}). Leave later tasks to their builders.${last}\n`;
+  return `The plan is split into ${count} tasks, each built by its own builder. ${at} Build task ${lane.task + 1} only: "${task.title}" (done-when ${task.criteria.join(", ") || "none"}; files: ${task.files.join(", ") || "none"}). Leave later tasks to their builders.${last}\n`;
 };
 
 const STUCK = '{"_tag":"Stuck","reason":"<one line>"}';
@@ -66,7 +67,7 @@ Then run
   \`cirak built --repo ${repoText(repo)} --issue ${issue} --report-file <that file>\`
 It pushes your commits and opens the PR. If it refuses, do what it says and run it again.
 Done when:
-${list(lane.brief.doneWhen)}
+${listOf(lane.brief.criteria)}
 Plan:
 ${lane.brief.plan}
 
@@ -79,7 +80,7 @@ If you cannot finish, instead: ${r([])}`;
 Step: FIX, round ${lane.round} of ${config.rounds}. Your copy is at PR #${lane.pr}'s head. Fix the problem below at its root, make the checks pass, and commit. ${fixedLine(repo, issue)}
 ${problemOf(lane)}
 Done when:
-${list(lane.brief.doneWhen)}
+${listOf(lane.brief.criteria)}
 
 ${COMMON}
 

@@ -12,13 +12,14 @@
  * Any step can end Parked (a person must look) or Closed (triage found nothing to do).
  */
 import { Schema } from "effect";
+import { type Criteria, Criterion, CriterionId, criteriaOf, type Judged } from "./criteria.ts";
 
 const Sha = Schema.String.pipe(Schema.check(Schema.isPattern(/^[0-9a-f]{40}$/)));
 const Text = Schema.NonEmptyString;
 const Pr = Schema.Int.pipe(Schema.check(Schema.isGreaterThan(0)));
 
-/** One part of a plan that a fresh builder builds and commits on its own: its done-when lines (1-based) and files. */
-export const Task = Schema.Struct({ title: Text, lines: Schema.Array(Schema.Int), files: Schema.Array(Text) });
+/** One part of a plan that a fresh builder builds and commits on its own: the criteria it meets, and its files. */
+export const Task = Schema.Struct({ title: Text, criteria: Schema.Array(CriterionId), files: Schema.Array(Text) });
 export type Task = typeof Task.Type;
 
 /** Most tasks a plan may split into. */
@@ -28,8 +29,15 @@ export const MAX_TASKS = 4;
 export const Event = Schema.Union([
   Schema.TaggedStruct("Triaged", { doneWhen: Schema.NonEmptyArray(Text) }),
   Schema.TaggedStruct("NotActionable", { reason: Text }),
-  /** `tasks`: set only when the plan splits into more than one; otherwise the whole plan is one build. */
-  Schema.TaggedStruct("Planned", { plan: Text, tasks: Schema.optionalKey(Schema.Array(Task)) }),
+  /**
+   * `tasks`: set only when the plan splits into more than one; otherwise the whole plan is one build. `criteria`: set
+   * only when the owner's note changed the done-when lines; the whole list, as revised.
+   */
+  Schema.TaggedStruct("Planned", {
+    plan: Text,
+    tasks: Schema.optionalKey(Schema.Array(Task)),
+    criteria: Schema.optionalKey(Schema.NonEmptyArray(Criterion)),
+  }),
   Schema.TaggedStruct("PlanApproved", {}),
   Schema.TaggedStruct("PlanChangesAsked", { note: Text }),
   /** One task of a split plan is built and pushed to the lane's branch; the next task's builder starts from it. */
@@ -43,7 +51,11 @@ export const Event = Schema.Union([
   Schema.TaggedStruct("MainMoved", {}),
   Schema.TaggedStruct("ChecksPassed", { sha: Sha }),
   Schema.TaggedStruct("ChecksFailed", { sha: Sha, output: Text }),
-  Schema.TaggedStruct("ReviewPassed", { sha: Sha }),
+  /** `judged`: each criterion at the version the review passed it. Merge needs every current one (ready.ts). */
+  Schema.TaggedStruct("ReviewPassed", {
+    sha: Sha,
+    judged: Schema.optionalKey(Schema.Array(Schema.Struct({ id: CriterionId, version: Schema.Int }))),
+  }),
   Schema.TaggedStruct("ReviewFailed", { sha: Sha, findings: Schema.NonEmptyArray(Text) }),
   Schema.TaggedStruct("Fixed", { summary: Schema.optionalKey(Text), deviations: Schema.optionalKey(Schema.Array(Text)) }),
   Schema.TaggedStruct("HeadMoved", { sha: Sha }),
@@ -61,7 +73,7 @@ export type EventTag = Event["_tag"];
  * oldest first. `tasks`: the plan's split, empty when it is built as one.
  */
 export type Brief = {
-  readonly doneWhen: ReadonlyArray<string>;
+  readonly criteria: Criteria;
   readonly plan: string;
   readonly tasks: ReadonlyArray<Task>;
   readonly deviations: ReadonlyArray<string>;
@@ -78,15 +90,16 @@ export type Problem =
 
 export type Lane =
   | { readonly _tag: "Triage" }
-  | { readonly _tag: "Plan"; readonly doneWhen: ReadonlyArray<string>; readonly note: string | null }
-  | { readonly _tag: "AwaitPlanOk"; readonly doneWhen: ReadonlyArray<string>; readonly plan: string; readonly tasks: ReadonlyArray<Task> }
+  | { readonly _tag: "Plan"; readonly criteria: Criteria; readonly note: string | null }
+  | { readonly _tag: "AwaitPlanOk"; readonly criteria: Criteria; readonly plan: string; readonly tasks: ReadonlyArray<Task> }
   /** `task`: which build this is, from 0, below `buildsOf(brief)`. */
   | { readonly _tag: "Build"; readonly brief: Brief; readonly task: number }
   | { readonly _tag: "Check"; readonly brief: Brief; readonly pr: number; readonly round: number }
   | { readonly _tag: "Review"; readonly brief: Brief; readonly pr: number; readonly round: number; readonly sha: string }
   | { readonly _tag: "Fix"; readonly brief: Brief; readonly pr: number; readonly round: number; readonly problem: Problem }
-  | { readonly _tag: "Ship"; readonly brief: Brief; readonly pr: number; readonly round: number; readonly sha: string }
-  | { readonly _tag: "AwaitShipOk"; readonly brief: Brief; readonly pr: number; readonly round: number; readonly sha: string }
+  /** `judged`: what the passing review graded, at `sha`. */
+  | { readonly _tag: "Ship"; readonly brief: Brief; readonly pr: number; readonly round: number; readonly sha: string; readonly judged: ReadonlyArray<Judged> }
+  | { readonly _tag: "AwaitShipOk"; readonly brief: Brief; readonly pr: number; readonly round: number; readonly sha: string; readonly judged: ReadonlyArray<Judged> }
   | { readonly _tag: "Done"; readonly pr: number; readonly sha: string }
   | { readonly _tag: "Closed"; readonly reason: string }
   | { readonly _tag: "Parked"; readonly reason: string; readonly from: Resumable };
@@ -137,17 +150,17 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
 
   switch (lane._tag) {
     case "Triage":
-      if (event._tag === "Triaged") return { _tag: "Plan", doneWhen: event.doneWhen, note: null };
+      if (event._tag === "Triaged") return { _tag: "Plan", criteria: criteriaOf(event.doneWhen), note: null };
       if (event._tag === "NotActionable") return { _tag: "Closed", reason: event.reason };
       return refuse();
     case "Plan":
       return event._tag === "Planned"
-        ? { _tag: "AwaitPlanOk", doneWhen: lane.doneWhen, plan: event.plan, tasks: event.tasks ?? [] }
+        ? { _tag: "AwaitPlanOk", criteria: event.criteria ?? lane.criteria, plan: event.plan, tasks: event.tasks ?? [] }
         : refuse();
     case "AwaitPlanOk":
       if (event._tag === "PlanApproved")
-        return { _tag: "Build", brief: { doneWhen: lane.doneWhen, plan: lane.plan, tasks: lane.tasks, deviations: [] }, task: 0 };
-      if (event._tag === "PlanChangesAsked") return { _tag: "Plan", doneWhen: lane.doneWhen, note: event.note };
+        return { _tag: "Build", brief: { criteria: lane.criteria, plan: lane.plan, tasks: lane.tasks, deviations: [] }, task: 0 };
+      if (event._tag === "PlanChangesAsked") return { _tag: "Plan", criteria: lane.criteria, note: event.note };
       return refuse();
     case "Build": {
       const last = lane.task === buildsOf(lane.brief) - 1;
@@ -165,7 +178,7 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
     case "Review":
       if (event._tag === "ReviewPassed") {
         if (event.sha !== lane.sha) return { _tag: "Check", brief: lane.brief, pr: lane.pr, round: lane.round };
-        return { ...lane, _tag: rules.askBeforeShip ? "AwaitShipOk" : "Ship" };
+        return { ...lane, _tag: rules.askBeforeShip ? "AwaitShipOk" : "Ship", judged: event.judged ?? [] };
       }
       if (event._tag === "ReviewFailed") return fix(lane, { from: "review", findings: event.findings }, rules);
       if (event._tag === "HeadMoved") return { _tag: "Check", brief: lane.brief, pr: lane.pr, round: lane.round };

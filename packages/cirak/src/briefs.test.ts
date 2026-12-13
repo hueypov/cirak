@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { briefOf, followUpOf } from "./briefs.ts";
 import { type Config, defaults } from "./config.ts";
+import { criteriaOf } from "./criteria.ts";
 
 const repo = { owner: "o", name: "r" };
-const brief = { doneWhen: ["it works"], plan: "do it", tasks: [], deviations: [] };
+const brief = { criteria: criteriaOf(["it works"]), plan: "do it", tasks: [], deviations: [] };
 const fix = { _tag: "Fix", brief, pr: 7, round: 1, problem: { from: "review", findings: ["a.ts:1 — x — y"] } } as const;
 const same: Config = {
   ...defaults,
@@ -28,10 +29,10 @@ describe("followUpOf", () => {
 describe("briefOf", () => {
   const info = { title: "Names", body: "", url: "https://github.com/o/r/issues/3", open: true };
   const tasks = [
-    { title: "Model", lines: [1], files: ["a.ts"] },
-    { title: "Screen", lines: [2], files: ["b.ts"] },
+    { title: "Model", criteria: ["c1"], files: ["a.ts"] },
+    { title: "Screen", criteria: ["c2"], files: ["b.ts"] },
   ];
-  const split = { doneWhen: ["one", "two"], plan: "plan", tasks, deviations: [] };
+  const split = { criteria: criteriaOf(["one", "two"]), plan: "plan", tasks, deviations: [] };
 
   it("gives a whole plan to one builder", () => {
     const text = briefOf({ _tag: "Build", brief, task: 0 }, repo, 3, info, same);

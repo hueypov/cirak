@@ -9,6 +9,7 @@ import * as GitHubLive from "@kalfa/github/live";
 import * as GitHubSettings from "@kalfa/github/Settings";
 import { Context, Effect, Layer, Redacted, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
+import type { ReadyToMerge } from "./ready.ts";
 
 export type Repo = { readonly owner: string; readonly name: string };
 export const repoText = (repo: Repo) => `${repo.owner}/${repo.name}`;
@@ -53,13 +54,8 @@ export class Forge extends Context.Service<
     /** Puts `label` on the issue and takes every other label with the same prefix off. */
     readonly setLabel: (repo: Repo, n: number, label: string, prefix: string) => Effect.Effect<void, ForgeError>;
     readonly pr: (repo: Repo, pr: number) => Effect.Effect<PrInfo, ForgeError>;
-    /** Merges only if the head is still `sha`; answers the merge commit. */
-    readonly merge: (
-      repo: Repo,
-      pr: number,
-      sha: string,
-      method: "merge" | "squash" | "rebase",
-    ) => Effect.Effect<string, ForgeError>;
+    /** Merges a PR proven ready, only if its head is still the proven commit; answers the merge commit. */
+    readonly merge: (repo: Repo, ready: ReadyToMerge, method: "merge" | "squash" | "rebase") => Effect.Effect<string, ForgeError>;
   }
 >()("cirak/Forge") {}
 
@@ -193,8 +189,8 @@ const make = Effect.gen(function* () {
           state: p.merged ? ("merged" as const) : p.state === "open" ? ("open" as const) : ("closed" as const),
         })),
       ),
-    merge: (repo, pr, sha, method) =>
-      run(GitHub.call(MergePull, { params: { ...params(repo), pull_number: pr }, payload: { sha, merge_method: method } })).pipe(
+    merge: (repo, ready, method) =>
+      run(GitHub.call(MergePull, { params: { ...params(repo), pull_number: ready.pr }, payload: { sha: ready.sha, merge_method: method } })).pipe(
         Effect.flatMap((m) =>
           m.merged ? Effect.succeed(m.sha) : Effect.fail(new ForgeError({ operation: "merge", why: "GitHub did not merge it" })),
         ),

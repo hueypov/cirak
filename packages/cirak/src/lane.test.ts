@@ -13,10 +13,18 @@ const toBuild: ReadonlyArray<Event> = [
 const toReview: ReadonlyArray<Event> = [...toBuild, { _tag: "Built", pr: 7 }, { _tag: "ChecksPassed", sha: A }];
 
 describe("lane", () => {
+  it("keeps the owner's revised done-when lines, and what the review judged", () => {
+    const revised = [{ id: "c1", version: 2, text: "x, reworded" }] as const;
+    const planned = fold([{ _tag: "Triaged", doneWhen: ["x"] }, { _tag: "Planned", plan: "p", criteria: revised }], rules);
+    expect(planned).toMatchObject({ _tag: "AwaitPlanOk", criteria: revised });
+    const shipping = fold([...toReview, { _tag: "ReviewPassed", sha: A, judged: [{ id: "c1", version: 1 }] }], rules);
+    expect(shipping).toMatchObject({ _tag: "Ship", judged: [{ id: "c1", version: 1 }] });
+  });
+
   it("builds a split plan one task at a time, then opens the PR once", () => {
     const tasks = [
-      { title: "a", lines: [1], files: ["a.ts"] },
-      { title: "b", lines: [1], files: ["b.ts"] },
+      { title: "a", criteria: ["c1"], files: ["a.ts"] },
+      { title: "b", criteria: ["c1"], files: ["b.ts"] },
     ];
     const split: ReadonlyArray<Event> = [
       { _tag: "Triaged", doneWhen: ["x"] },

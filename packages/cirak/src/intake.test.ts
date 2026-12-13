@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { criteriaOf } from "./criteria.ts";
 import { eventOfPlan, eventOfTriage, type IntakePack, planPrompt, triagePrompt } from "./intake.ts";
 
 const pack: IntakePack = {
@@ -11,11 +12,11 @@ const pack: IntakePack = {
 
 describe("prompts", () => {
   it("hand over the issue, the rules and the file list", () => {
-    for (const text of [triagePrompt(pack), planPrompt(pack, ["tests pass"], null)]) {
+    for (const text of [triagePrompt(pack), planPrompt(pack, criteriaOf(["tests pass"]), null)]) {
       for (const part of ["Add unit tests", "for matching", "Swift only.", "App/Models.swift"]) expect(text).toContain(part);
     }
-    expect(planPrompt(pack, ["tests pass"], "smaller please")).toContain("smaller please");
-    for (const text of [triagePrompt(pack), planPrompt(pack, ["tests pass"], null)]) expect(text).toContain("Never write a done-when line or a plan step about branches");
+    expect(planPrompt(pack, criteriaOf(["tests pass"]), "smaller please")).toContain("smaller please");
+    for (const text of [triagePrompt(pack), planPrompt(pack, criteriaOf(["tests pass"]), null)]) expect(text).toContain("Never write a done-when line or a plan step about branches");
   });
 });
 
@@ -36,7 +37,7 @@ describe("eventOfTriage", () => {
 describe("duplicates", () => {
   it("shows triage the other issues", () => {
     expect(triagePrompt(pack)).toContain("#5 (closed) Match names too");
-    expect(planPrompt(pack, ["x"], null)).not.toContain("Match names too");
+    expect(planPrompt(pack, criteriaOf(["x"]), null)).not.toContain("Match names too");
   });
 
   it("closes a duplicate of a listed issue, and refuses an unknown or actionable one", () => {
@@ -52,32 +53,36 @@ describe("duplicates", () => {
 describe("eventOfPlan", () => {
   const on = new Set(["App/Models.swift", "README.md"]);
   const exists = (path: string) => on.has(path);
-  const doneWhen = ["E160B stays a letter", "tests cover it"];
+  const criteria = criteriaOf(["E160B stays a letter", "tests cover it"]);
+  const asGiven = criteria.map((c) => ({ id: c.id, text: c.text }));
   const good = {
     plan: "- change Models.swift\n- add a test",
     files: [{ path: "./App/Models.swift", new: false }, { path: "Tests/ModelsTests.swift", new: true }],
-    covers: [{ line: 1, by: "the regex in Models.swift" }, { line: 2, by: "ModelsTests" }],
+    covers: [{ criterion: "c1", by: "the regex in Models.swift" }, { criterion: "c2", by: "ModelsTests" }],
     tests: ["E160B parses as a code"],
     noTestsWhy: null,
-    tasks: [{ title: "All of it", lines: [1, 2], files: ["App/Models.swift", "Tests/ModelsTests.swift"] }],
+    doneWhen: asGiven,
+    tasks: [{ title: "All of it", criteria: ["c1", "c2"], files: ["App/Models.swift", "Tests/ModelsTests.swift"] }],
   };
-  const problems = (form: object) => {
-    const answer = eventOfPlan(form, doneWhen, exists);
+  const plan = (form: object, ownerAsked = false) => eventOfPlan(form, criteria, ownerAsked, exists);
+  const problems = (form: object, ownerAsked = false) => {
+    const answer = plan(form, ownerAsked);
     return "refused" in answer ? answer.refused : "";
   };
 
-  it("takes a plan that passes, and shows what covers each line", () => {
-    const answer = eventOfPlan(good, doneWhen, exists);
+  it("takes a plan that passes, and shows what covers each line by id", () => {
+    const answer = plan(good);
     expect(answer).toHaveProperty("event._tag", "Planned");
-    const plan = "event" in answer && answer.event._tag === "Planned" ? answer.event.plan : "";
-    expect(plan).toContain("- change Models.swift");
-    expect(plan).toContain("1. E160B stays a letter — the regex in Models.swift");
+    const text = "event" in answer && answer.event._tag === "Planned" ? answer.event.plan : "";
+    expect(text).toContain("- change Models.swift");
+    expect(text).toContain("- `c1 v1` E160B stays a letter — the regex in Models.swift");
+    expect("event" in answer && "criteria" in answer.event).toBe(false);
   });
 
-  it("refuses a line nothing covers, and a cover for a line that is not there", () => {
-    const text = problems({ ...good, covers: [{ line: 1, by: "x" }, { line: 5, by: "y" }] });
-    expect(text).toContain("done-when line 2");
-    expect(text).toContain("line 5, but there are only 2");
+  it("refuses a line nothing covers, and a cover for an unknown id", () => {
+    const text = problems({ ...good, covers: [{ criterion: "c1", by: "x" }, { criterion: "c5", by: "y" }] });
+    expect(text).toContain("Nothing in covers does c2");
+    expect(text).toContain("c5, which is not a done-when id");
   });
 
   it("refuses a missing file, and a new one that already exists", () => {
@@ -89,35 +94,39 @@ describe("eventOfPlan", () => {
 
   it("needs a test, or a reason for none", () => {
     expect(problems({ ...good, tests: [] })).toContain("tests is empty");
-    expect(eventOfPlan({ ...good, tests: [], noTestsWhy: "docs only" }, doneWhen, exists)).toHaveProperty("event");
+    expect(plan({ ...good, tests: [], noTestsWhy: "docs only" })).toHaveProperty("event");
+  });
+
+  it("changes the done-when list only when the owner asked, keeping ids and bumping versions", () => {
+    const reworded = { ...good, doneWhen: [{ id: "c1", text: "E160B is never read as B" }, asGiven[1]!, { id: null, text: "a new line" }], covers: [...good.covers, { criterion: "c3", by: "z" }], tasks: [{ ...good.tasks[0]!, criteria: ["c1", "c2", "c3"] }] };
+    expect(problems(reworded)).toContain("only the owner's note can change them");
+    expect(plan(reworded, true)).toMatchObject({
+      event: { criteria: [{ id: "c1", version: 2, text: "E160B is never read as B" }, { id: "c2", version: 1 }, { id: "c3", version: 1, text: "a new line" }] },
+    });
+    expect(problems({ ...good, doneWhen: [{ id: "c9", text: "x" }] }, true)).toContain("c9 is not one of the done-when ids");
   });
 
   it("keeps one task as a plain plan, and shows a split's tasks", () => {
-    const one = eventOfPlan(good, doneWhen, exists);
-    expect(one).toHaveProperty("event._tag", "Planned");
+    const one = plan(good);
     expect("event" in one && "tasks" in one.event).toBe(false);
-    const two = eventOfPlan(
-      {
-        ...good,
-        tasks: [
-          { title: "Model", lines: [1], files: ["App/Models.swift"] },
-          { title: "Tests", lines: [2], files: ["./Tests/ModelsTests.swift"] },
-        ],
-      },
-      doneWhen,
-      exists,
-    );
+    const two = plan({
+      ...good,
+      tasks: [
+        { title: "Model", criteria: ["c1"], files: ["App/Models.swift"] },
+        { title: "Tests", criteria: ["c2"], files: ["./Tests/ModelsTests.swift"] },
+      ],
+    });
     expect(two).toMatchObject({ event: { tasks: [{ title: "Model" }, { title: "Tests", files: ["Tests/ModelsTests.swift"] }] } });
-    const plan = "event" in two && two.event._tag === "Planned" ? two.event.plan : "";
-    expect(plan).toContain("1. Model (done-when 1)");
+    const text = "event" in two && two.event._tag === "Planned" ? two.event.plan : "";
+    expect(text).toContain("1. Model (c1)");
   });
 
   it("refuses tasks that miss a line or a file, name strangers, or are too many", () => {
-    const text = problems({ ...good, tasks: [{ title: "Model", lines: [1, 9], files: ["App/Models.swift", "x.ts"] }] });
-    expect(text).toContain("No task does done-when line 2");
+    const text = problems({ ...good, tasks: [{ title: "Model", criteria: ["c1", "c9"], files: ["App/Models.swift", "x.ts"] }] });
+    expect(text).toContain("No task does c2");
     expect(text).toContain("No task changes Tests/ModelsTests.swift");
     expect(text).toContain("x.ts, which is not in files");
-    expect(text).toContain("done-when line 9");
+    expect(text).toContain("names c9");
     expect(problems({ ...good, tasks: [] })).toContain("tasks is empty");
     expect(problems({ ...good, tasks: Array.from({ length: 5 }, () => good.tasks[0]) })).toContain("at most 4 tasks");
   });
