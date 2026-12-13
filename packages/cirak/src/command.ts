@@ -161,6 +161,7 @@ const person = (name: "approve" | "resume") =>
       issue: issueFlag,
       recheck: Flag.Boolean("recheck").pipe(
         Flag.withDescription("resume only: run the checks again first, after fixing main or a check"),
+        Flag.withDefault(false),
       ),
     },
     ({ repo, issue, recheck }) =>
