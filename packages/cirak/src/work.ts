@@ -7,6 +7,7 @@ import { type AgentLane, briefOf, followUpOf } from "./briefs.ts";
 import { checkAt, runCheck } from "./check.ts";
 import { isTestPath, silentTestChanges } from "./tests.ts";
 import { mutate, rangesOf } from "./mutation.ts";
+import { overviewOf } from "./overview.ts";
 import { addedLines } from "./exam.ts";
 import { type Ci, ciOf, redText } from "./ci.ts";
 import { CODEOWNERS_FILES, ownedOf, ownerRulesOf } from "./codeowners.ts";
@@ -861,6 +862,36 @@ export const status = (t: Target) =>
   Effect.gen(function* () {
     const store = yield* Store;
     return yield* store.read(t.repo, t.issue, rulesOf(t.config));
+  });
+
+/** Every lane on the ledger, summed up: outcomes, spend by step, fix rounds, stalls, findings by rule, runs off their model. */
+export const report = (config: Config) =>
+  Effect.gen(function* () {
+    const store = yield* Store;
+    const lanes = yield* store.lanes();
+    const facts = yield* Effect.forEach(lanes, (l) =>
+      Effect.gen(function* () {
+        const [owner = "", name = ""] = l.repo.split("/");
+        const repo = { owner, name };
+        return { ...l, events: yield* store.history(repo, l.issue), spends: yield* store.spent(repo, l.issue) };
+      }),
+    );
+    const repos = [...new Set(lanes.map((l) => l.repo))];
+    const ratings = new Map(
+      yield* Effect.forEach(repos, (r) => {
+        const [owner = "", name = ""] = r.split("/");
+        return store.ratings({ owner, name }).pipe(Effect.map((got) => [r, got] as const));
+      }),
+    );
+    const a = config.agents;
+    return overviewOf(facts, ratings, {
+      Triage: a.triage.model,
+      Plan: a.plan.model,
+      Review: a.review.model,
+      Tests: a.build.model,
+      Build: a.build.model,
+      Fix: a.fix.model,
+    });
   });
 
 /** What the lane's lean runs spent: each run, and the total in dollars. */

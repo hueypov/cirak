@@ -16,6 +16,7 @@
  *   cirak operator --issue N                 the operator's T3 target and its fixed prompt (JSON)
  *   cirak rate --issue N --finding K --as W  the owner's word on a finding of the last review: fix or noise
  *   cirak rules                              the rubric's rules, the owner's ratings, and which only advise
+ *   cirak report                             every lane on this machine, summed up (JSON)
  *
  * Every lane command runs inside the project's folder (or a worktree of it) and reads the repo from its `origin`.
  * `--repo owner/name` only guards: it must name that same repo.
@@ -321,6 +322,12 @@ const operator = Command.make(
     }).pipe(Effect.provide(live)),
 );
 
+const report = Command.make("report", {}, () =>
+  Effect.gen(function* () {
+    yield* json(yield* Work.report(load(here())));
+  }).pipe(Effect.provide(StoreLive.layer)),
+);
+
 export const command = Command.make("cirak").pipe(
   Command.withSubcommands([
     init,
@@ -331,6 +338,7 @@ export const command = Command.make("cirak").pipe(
     fixed,
     rate,
     rules,
+    report,
     answer,
     person("approve"),
     changes,

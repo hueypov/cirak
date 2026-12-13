@@ -164,7 +164,10 @@ Built, with these changes:
 - Needs research: how a T3 child can take a hook. Options: a `PreToolUse` hook in the copy's `.claude/settings.json`;
   a git `pre-push` hook in the copy that refuses every push; macOS sandbox.
 
-## Part F: the overview
+## Part F: the overview ✅
+
+Built as planned. It reads raw events, not folded lanes, since each repo folds with its own settings.
+"Off model" compares runs with the steps' models in the folder where it runs.
 
 ### 14. `cirak report`
 
