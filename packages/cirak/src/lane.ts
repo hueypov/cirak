@@ -81,6 +81,8 @@ export const Event = Schema.Union([
   Schema.TaggedStruct("MainMoved", {}),
   Schema.TaggedStruct("ChecksPassed", { sha: Sha }),
   Schema.TaggedStruct("ChecksFailed", { sha: Sha, output: Text }),
+  /** The checks passed at `sha`, but these mutants of the added lines survived every test. */
+  Schema.TaggedStruct("MutantsSurvived", { sha: Sha, survivors: Schema.NonEmptyArray(Text) }),
   /** GitHub's CI failed on the PR at `sha`; `output` is the failed jobs' log ends. */
   Schema.TaggedStruct("CiFailed", { sha: Sha, output: Text }),
   /** `judged`: each criterion at the version the review passed it. Merge needs every current one (ready.ts). */
@@ -139,7 +141,8 @@ export const buildsOf = (brief: Brief): number => Math.max(1, brief.tasks.length
 
 /**
  * How much was open after each failed check or review, oldest first, with where it came from: the stall rule reads it.
- * A check or CI that fails counts 1; a review counts its failed rows and findings; a conflict with main counts 1.
+ * A check or CI that fails counts 1; a review counts its failed rows and findings; the mutation test its survivors; a
+ * conflict with main counts 1.
  */
 export type Open = { readonly from: Problem["from"]; readonly open: number };
 export type Opens = ReadonlyArray<Open>;
@@ -158,12 +161,15 @@ export const stalled = (opens: Opens): boolean => {
 };
 
 /** How many things a problem leaves open, for the stall rule. */
-const openOf = (problem: Problem): number => (problem.from === "review" ? problem.findings.length : 1);
+const openOf = (problem: Problem): number =>
+  problem.from === "review" ? problem.findings.length : problem.from === "mutation" ? problem.survivors.length : 1;
 
 /** Why a fix round was started. */
 export type Problem =
   | { readonly from: "checks"; readonly output: string }
   | { readonly from: "ci"; readonly output: string }
+  /** Mutants no test caught: the fix may only add or change tests. */
+  | { readonly from: "mutation"; readonly survivors: ReadonlyArray<string> }
   | { readonly from: "review"; readonly findings: ReadonlyArray<string> }
   | { readonly from: "main"; readonly files: ReadonlyArray<string> };
 
@@ -249,7 +255,7 @@ const fix = (lane: Looping, problem: Problem, rules: Rules): Lane => {
   if (fixing.round > rules.rounds) return { _tag: "Parked", reason: `${rules.rounds} fix rounds used and it still fails`, from: fixing };
   if (stalled(opens)) {
     const counts = opens.filter((o) => o.from === problem.from).map((o) => o.open);
-    const where = { review: "review", main: "merge with main", checks: "checks", ci: "GitHub CI" }[problem.from];
+    const where = { review: "review", main: "merge with main", checks: "checks", ci: "GitHub CI", mutation: "mutation test" }[problem.from];
     return {
       _tag: "Parked",
       reason: `fixing has stalled: the ${where} left ${counts.join(", ")} open over its rounds, with no new lowest in the last two. Resume to give it one more round.`,
@@ -326,6 +332,7 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
     case "Check":
       if (event._tag === "ChecksPassed") return { ...lane, _tag: "Review", sha: event.sha };
       if (event._tag === "ChecksFailed") return fix(lane, { from: "checks", output: event.output }, rules);
+      if (event._tag === "MutantsSurvived") return fix(lane, { from: "mutation", survivors: event.survivors }, rules);
       if (event._tag === "CaughtUp") return lane;
       if (event._tag === "MainConflicts") return fix(lane, { from: "main", files: event.files }, rules);
       return refuse();

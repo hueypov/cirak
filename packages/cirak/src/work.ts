@@ -6,6 +6,8 @@ import { Effect } from "effect";
 import { type AgentLane, briefOf, followUpOf } from "./briefs.ts";
 import { checkAt, runCheck } from "./check.ts";
 import { isTestPath, silentTestChanges } from "./tests.ts";
+import { mutate, rangesOf } from "./mutation.ts";
+import { addedLines } from "./exam.ts";
 import { type Ci, ciOf, redText } from "./ci.ts";
 import { CODEOWNERS_FILES, ownedOf, ownerRulesOf } from "./codeowners.ts";
 import { examReasons } from "./exam.ts";
@@ -17,6 +19,7 @@ import {
   aheadOfBase,
   catchUp,
   changedFiles,
+  changedAll,
   changedSince,
   committed,
   diffOf,
@@ -110,6 +113,8 @@ const commentOf = (event: Event, lane: Lane): string => {
         return `Checks passed at ${short(event.sha)}.`;
       case "CiFailed":
         return `GitHub's CI failed at ${short(event.sha)}.\n\n<details><summary>output</summary>\n\n\`\`\`\n${event.output}\n\`\`\`\n</details>`;
+      case "MutantsSurvived":
+        return `Checks passed at ${short(event.sha)}, but ${event.survivors.length} mutants of the new lines survived every test:\n${event.survivors.map((s) => `- ${s}`).join("\n")}`;
       case "ChecksFailed":
         return `Checks failed at ${short(event.sha)}.\n\n<details><summary>output</summary>\n\n\`\`\`\n${event.output}\n\`\`\`\n</details>`;
       case "ReviewPassed":
@@ -304,6 +309,25 @@ const intake = (t: Target, lane: Extract<Lane, { _tag: "Triage" | "Plan" }>, iss
         );
   }).pipe(Effect.catch((why: string) => Effect.succeed({ _tag: "Stuck", reason: `could not ${lane._tag.toLowerCase()}: ${why}` } satisfies Event)));
 
+/** The mutation step at `sha`: survivors, or Stuck when Stryker cannot run; null when every mutant was caught, or there is nothing to mutate. */
+const mutationAt = (t: Target, sha: string) =>
+  Effect.gen(function* () {
+    if (!t.config.mutation.on) return null;
+    const diff = yield* tryOr(() => {
+      fetchBase(t.root);
+      return diffOf(t.root, sha);
+    });
+    const ran = mutate(t.root, sha, rangesOf(addedLines(diff), t.config.mutation.lines, t.issue), t.config);
+    if (ran._tag === "Broken")
+      return { _tag: "Stuck", reason: `the mutation test could not run: ${ran.why}\n\nFix it, or turn it off with [mutation] on = false in .cirak.toml, then resume.` } satisfies Event;
+    if (ran._tag === "Skipped") return null;
+    const [first, ...rest] = ran.survivors.slice(0, MAX_SURVIVORS);
+    return first === undefined ? null : ({ _tag: "MutantsSurvived", sha, survivors: [first, ...rest] } satisfies Event);
+  }).pipe(Effect.catch((why: string) => Effect.succeed({ _tag: "Stuck", reason: `the mutation test could not run: ${why}` } satisfies Event)));
+
+/** The most survivors one fix round is handed: the rest come back next round, if they still survive. */
+const MAX_SURVIVORS = 25;
+
 /** Where the lane's commits are: on this machine until its PR is opened. */
 const homeOf = (t: Target, pr: number | null): LaneHome => ({ issue: t.issue, branch: branchOf(t), published: pr !== null });
 
@@ -396,8 +420,10 @@ const runCode = (t: Target, kept: Kept): Effect.Effect<CodeRan, unknown, Store |
       const head = caught.head;
       const result = checkAt(t.root, head, t.config);
       switch (result._tag) {
-        case "Green":
-          return yield* move(t, kept, { _tag: "ChecksPassed", sha: head });
+        case "Green": {
+          const mutation = yield* mutationAt(t, head);
+          return yield* move(t, kept, mutation ?? { _tag: "ChecksPassed", sha: head });
+        }
         case "Red":
           return yield* move(t, kept, { _tag: "ChecksFailed", sha: head, output: result.output });
         case "MainRed":
@@ -760,6 +786,10 @@ export const fixed = (t: Target, at: string, report: Report) =>
       );
     if (lane.problem.from === "main" && !(yield* gitOr(() => hasFetchedMain(at))))
       return yield* refuse("the default branch is not merged in yet: run `git merge refs/cirak/base`, resolve, commit, then again");
+    if (lane.problem.from === "mutation") {
+      const source = (yield* gitOr(() => changedAll(at, tip))).filter((f) => !isTestPath(f));
+      if (source.length) return yield* refuse(`this round may change only tests, and the fix changes: ${source.join(", ")}. Undo those, then again.`);
+    }
     yield* saveFrom(t, at, lane.pr);
     return (yield* move(t, kept, { _tag: "Fixed", summary: report.summary, ...(report.deviations.length ? { deviations: report.deviations } : {}) })).lane;
   });

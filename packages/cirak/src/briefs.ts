@@ -124,6 +124,8 @@ const problemOf = (lane: FixLane) => {
   switch (problem.from) {
     case "checks":
       return `The checks failed:\n\`\`\`\n${problem.output}\n\`\`\``;
+    case "mutation":
+      return `The checks pass, but code changed the new lines in small ways (mutants), and no test noticed these:\n${list(problem.survivors)}\nAdd or sharpen tests so each of these would fail. Change only test files: code refuses a fix that changes source. A mutant that truly changes nothing (an equivalent one) may stay; say which and why in deviations.`;
     case "ci":
       return `GitHub's CI failed on the PR (the checks on this machine passed, so look for what differs there: OS, versions, env, secrets). The failed jobs, with the end of each log:\n\`\`\`\n${problem.output}\n\`\`\`\nFix the cause in the code. Do not change the workflow to hide it.`;
     case "review":

@@ -80,6 +80,10 @@ export const committed = (root: string, path: string): string | null => {
 export const changedFiles = (root: string, sha: string): ReadonlyArray<string> =>
   must(root, "diff", "--name-only", `refs/cirak/base...${sha}`).split("\n").filter(Boolean);
 
+/** Every file `at`'s HEAD changes since commit `from`. */
+export const changedAll = (at: string, from: string): ReadonlyArray<string> =>
+  must(at, "diff", "--name-only", from, "HEAD").split("\n").filter(Boolean);
+
 /** Which of `paths` `at`'s HEAD changes since commit `from`. */
 export const changedSince = (at: string, from: string, paths: ReadonlyArray<string>): ReadonlyArray<string> =>
   paths.length === 0 ? [] : must(at, "diff", "--name-only", from, "HEAD", "--", ...paths).split("\n").filter(Boolean);

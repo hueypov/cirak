@@ -50,8 +50,8 @@ export type Run =
   | { readonly _tag: "Failed"; readonly check: Check; readonly output: string }
   | { readonly _tag: "Broken"; readonly why: string };
 
-/** Installs and runs `checks` at `commit` in a throwaway worktree, stopping at the first that fails. */
-const runAt = (root: string, commit: string, checks: ReadonlyArray<Check>, config: Config): Run => {
+/** Runs `use` in a throwaway worktree at `commit`, after the repo's install; removes the worktree after. */
+export const withCopy = <A>(root: string, commit: string, config: Config, use: (copy: string) => A): A | { readonly _tag: "Broken"; readonly why: string } => {
   const at = mkdtempSync(join(tmpdir(), "cirak-check-"));
   const copy = join(at, "copy");
   try {
@@ -61,17 +61,23 @@ const runAt = (root: string, commit: string, checks: ReadonlyArray<Check>, confi
       const installed = run(copy, config.install, config.within);
       if (!installed.ok) return { _tag: "Broken", why: `install failed (${config.install.join(" ")}):\n${installed.output}` };
     }
+    return use(copy);
+  } finally {
+    git(root, "worktree", "remove", "--force", copy);
+    rmSync(at, { recursive: true, force: true });
+  }
+};
+
+/** Installs and runs `checks` at `commit` in a throwaway worktree, stopping at the first that fails. */
+const runAt = (root: string, commit: string, checks: ReadonlyArray<Check>, config: Config): Run =>
+  withCopy(root, commit, config, (copy): Run => {
     for (const check of checks) {
       const result = run(copy, check.run, config.within);
       if (result.timedOut) return { _tag: "Broken", why: `${check.name} ${result.output}` };
       if (!result.ok) return { _tag: "Failed", check, output: `${check.name} failed (${check.run.join(" ")}):\n${result.output}` };
     }
     return { _tag: "Passed" };
-  } finally {
-    git(root, "worktree", "remove", "--force", copy);
-    rmSync(at, { recursive: true, force: true });
-  }
-};
+  });
 
 /** Runs one check at `sha`, a commit in the project's git, with the repo's install first. */
 export const runCheck = (root: string, sha: string, check: Check, config: Config): Run => runAt(root, sha, [check], config);

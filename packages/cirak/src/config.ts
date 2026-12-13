@@ -58,6 +58,12 @@ const File = Schema.Struct({
     Schema.Struct({ focus_from: Schema.optionalKey(Schema.Int.pipe(Schema.check(Schema.isGreaterThan(0)))) }),
   ),
   exam: Schema.optionalKey(Schema.Struct({ paths: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)) })),
+  mutation: Schema.optionalKey(
+    Schema.Struct({
+      on: Schema.optionalKey(Schema.Boolean),
+      lines: Schema.optionalKey(Schema.Int.pipe(Schema.check(Schema.isBetween({ minimum: 1, maximum: 500 })))),
+    }),
+  ),
 });
 type File = typeof File.Type;
 
@@ -95,6 +101,11 @@ export type Config = {
   readonly focusFrom: number;
   /** More files that judge the work, beyond çırak's own list (exam.ts): changing one waits on the owner. */
   readonly exam: ReadonlyArray<string>;
+  /**
+   * `[mutation]`: run Stryker on the added source lines after the checks pass (mutation.ts). It runs only where there is
+   * something to mutate: TS or JS lines in a package tested with vitest. `lines`: the most lines one round mutates.
+   */
+  readonly mutation: { readonly on: boolean; readonly lines: number };
   /** `[checks] tests`: the check that runs the tests, by name; null to find it by name (testCheckOf). */
   readonly testCheck: string | null;
   /** Where each value came from, for `cirak config`. */
@@ -120,6 +131,7 @@ export const defaults: Config = {
   rounds: 10,
   focusFrom: 400,
   exam: [],
+  mutation: { on: true, lines: 60 },
   testCheck: null,
   files: [],
 };
@@ -157,6 +169,7 @@ export const layer = (config: Config, file: File, path: string): Config => ({
   rounds: file.fix?.rounds ?? config.rounds,
   focusFrom: file.review?.focus_from ?? config.focusFrom,
   exam: file.exam?.paths ?? config.exam,
+  mutation: { on: file.mutation?.on ?? config.mutation.on, lines: file.mutation?.lines ?? config.mutation.lines },
   testCheck: file.checks?.tests ?? config.testCheck,
   files: [...config.files, path],
 });
