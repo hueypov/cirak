@@ -84,7 +84,14 @@ export const fenced = (text: string, lang = "") => {
 };
 
 /** What the reviewer is sent. Pure: the same pack gives the same text. */
-export const reviewPrompt = (pack: ReviewPack): string =>
+/** What one of several reviewers spends most of its reading on, when a big change gets more than one. */
+export const FOCUSES = [
+  "correctness: bugs, edge cases, wrong results, crashes, error handling",
+  "tests: does each done-when line and each new behavior have a test that would fail without the change; are the tests themselves right",
+  "the rubric and the repo's rules: smallest change, no secrets, no silent catch, and every rule in AGENTS.md and CLAUDE.md",
+] as const;
+
+export const reviewPrompt = (pack: ReviewPack, focus: string | null = null): string =>
   [
     `You review one pull request, #${pack.pr}, at ${pack.head}. Your working folder holds the code at that commit. You can read any file in it (Read, Grep, Glob); you cannot change anything.`,
     `Think first, answer last. Read the diff, then open whatever files you need to judge it in context. You fill a sheet; code works out pass or fail from it, so grade honestly and do not soften.`,
@@ -101,6 +108,9 @@ export const reviewPrompt = (pack: ReviewPack): string =>
       : "",
     `## Changed files\n\n${pack.files.map((f) => `- ${f.path} (+${f.added} -${f.removed})`).join("\n")}`,
     `## Diff\n\n${fenced(pack.diff, "diff")}`,
+    focus
+      ? `## Your focus for this run\n\nOther reviewers read this same commit, each with its own focus. Still fill the whole sheet: every done-when id gets a row. But spend most of your reading on: ${focus}.`
+      : "",
     `Answer with the sheet: rows (one per done-when id), then findings.`,
   ]
     .filter(Boolean)
@@ -184,19 +194,14 @@ export const sheetProblems = (sheet: Sheet, criteria: Criteria, rubric: Rubric):
   return problems;
 };
 
+/** How a finding is written on the lane and the issue: `[rule] path:line — what — why`. `ruleOf` reads it back. */
 const findingText = (f: Sheet["findings"][number]) => `[${f.rule}] ${f.path}${f.line === null ? "" : `:${f.line}`} — ${f.what} — ${f.why}`;
 
-/**
- * The verdict, worked out from the sheet by code: a row that failed or a finding sends the PR to a fix round; a row
- * the reviewer could not see, with nothing else wrong, stops for the owner; otherwise it passes, at each criterion's
- * current version. Pure.
- */
-export const eventOfReview = (
-  form: unknown,
-  sha: string,
-  criteria: Criteria,
-  rubric: Rubric,
-): { readonly event: Event } | { readonly refused: string } => {
+/** The rubric rule a finding was written under, or null for a done-when row that was not met. Pure. */
+export const ruleOf = (finding: string): string | null => /^\[([a-z0-9][a-z0-9-]*)\] /.exec(finding)?.[1] ?? null;
+
+/** A reviewer's form, read and checked against this review's criteria and rubric. Pure. */
+export const readSheet = (form: unknown, criteria: Criteria, rubric: Rubric): { readonly value: Sheet } | { readonly refused: string } => {
   let sheet: Sheet;
   try {
     sheet = decodeSheet(form);
@@ -204,12 +209,57 @@ export const eventOfReview = (
     return { refused: `the sheet does not fit: ${e instanceof Error ? e.message : String(e)}` };
   }
   const problems = sheetProblems(sheet, criteria, rubric);
-  if (problems.length) return { refused: `fix each of these:\n${problems.map((p) => `- ${p}`).join("\n")}\n` };
+  return problems.length ? { refused: `fix each of these:\n${problems.map((p) => `- ${p}`).join("\n")}\n` } : { value: sheet };
+};
+
+const worst = { fail: 2, unseen: 1, pass: 0 } as const;
+
+/**
+ * Several reviewers' sheets as one: a row passes only if every reviewer passed it (a fail beats an unseen); findings
+ * are joined, the same rule at the same place kept once. Pure.
+ */
+export const joinSheets = (sheets: ReadonlyArray<Sheet>): Sheet => {
+  const rows = new Map<string, Sheet["rows"][number]>();
+  for (const sheet of sheets)
+    for (const row of sheet.rows) {
+      const had = rows.get(row.id);
+      if (!had || worst[row.grade] > worst[had.grade]) rows.set(row.id, row);
+    }
+  const findings = new Map<string, Sheet["findings"][number]>();
+  for (const sheet of sheets) for (const f of sheet.findings) findings.set(`${f.rule} ${f.path}:${f.line ?? ""}`, findings.get(`${f.rule} ${f.path}:${f.line ?? ""}`) ?? f);
+  return { rows: [...rows.values()], findings: [...findings.values()] };
+};
+
+/**
+ * The verdict, worked out from the sheet by code: a row that failed, or a finding under a rule that blocks, sends the PR
+ * to a fix round; a row the reviewer could not see, with nothing else wrong, stops for the owner; otherwise it passes,
+ * at each criterion's current version, with the findings of rules that only advise carried as advice. Pure.
+ */
+export const verdictOf = (sheet: Sheet, sha: string, criteria: Criteria, advise: ReadonlySet<string> = new Set()): Event => {
   const failed = sheet.rows.filter((r) => r.grade === "fail").map((r) => `${r.id} not met — ${r.says}`);
-  const open = [...failed, ...sheet.findings.map(findingText)];
-  if (open.length) return { event: { _tag: "ReviewFailed", sha, findings: [open[0]!, ...open.slice(1)] } };
+  const blocking = sheet.findings.filter((f) => !advise.has(f.rule)).map(findingText);
+  const advice = sheet.findings.filter((f) => advise.has(f.rule)).map(findingText);
+  const open = [...failed, ...blocking];
+  if (open.length) return { _tag: "ReviewFailed", sha, findings: [open[0]!, ...open.slice(1)] };
   const unseen = sheet.rows.filter((r) => r.grade === "unseen");
   if (unseen.length)
-    return { event: { _tag: "Stuck", reason: `the review could not see enough to pass ${unseen.map((r) => `${r.id} (${r.says})`).join("; ")}. Look, then resume.` } };
-  return { event: { _tag: "ReviewPassed", sha, judged: criteria.map((c) => ({ id: c.id, version: c.version })) } };
+    return { _tag: "Stuck", reason: `the review could not see enough to pass ${unseen.map((r) => `${r.id} (${r.says})`).join("; ")}. Look, then resume.` };
+  return {
+    _tag: "ReviewPassed",
+    sha,
+    judged: criteria.map((c) => ({ id: c.id, version: c.version })),
+    ...(advice.length ? { advice } : {}),
+  };
+};
+
+/** One reviewer's form as the lane's event, or why it is refused. Pure. */
+export const eventOfReview = (
+  form: unknown,
+  sha: string,
+  criteria: Criteria,
+  rubric: Rubric,
+  advise: ReadonlySet<string> = new Set(),
+): { readonly event: Event } | { readonly refused: string } => {
+  const read = readSheet(form, criteria, rubric);
+  return "value" in read ? { event: verdictOf(read.value, sha, criteria, advise) } : read;
 };

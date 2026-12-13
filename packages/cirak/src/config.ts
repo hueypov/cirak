@@ -52,6 +52,9 @@ const File = Schema.Struct({
     }),
   ),
   fix: Schema.optionalKey(Schema.Struct({ rounds: Schema.optionalKey(Schema.Int.pipe(Schema.check(Schema.isBetween({ minimum: 0, maximum: 20 })))) })),
+  review: Schema.optionalKey(
+    Schema.Struct({ focus_from: Schema.optionalKey(Schema.Int.pipe(Schema.check(Schema.isGreaterThan(0)))) }),
+  ),
 });
 type File = typeof File.Type;
 
@@ -85,6 +88,8 @@ export type Config = {
   readonly within: number;
   readonly ship: { readonly ask: boolean; readonly method: "merge" | "squash" | "rebase" };
   readonly rounds: number;
+  /** A change that adds more lines than this gets several reviewers, each with its own focus. */
+  readonly focusFrom: number;
   /** Where each value came from, for `cirak config`. */
   readonly files: ReadonlyArray<string>;
 };
@@ -105,7 +110,8 @@ export const defaults: Config = {
   checks: [],
   within: 1200,
   ship: { ask: false, method: "squash" },
-  rounds: 3,
+  rounds: 10,
+  focusFrom: 400,
   files: [],
 };
 
@@ -140,6 +146,7 @@ export const layer = (config: Config, file: File, path: string): Config => ({
   within: file.checks?.within ?? config.within,
   ship: { ask: file.ship?.ask ?? config.ship.ask, method: file.ship?.method ?? config.ship.method },
   rounds: file.fix?.rounds ?? config.rounds,
+  focusFrom: file.review?.focus_from ?? config.focusFrom,
   files: [...config.files, path],
 });
 

@@ -12,7 +12,9 @@ import { childSpends } from "./logs.ts";
 import { aheadOfBase, catchUp, contains, fetchLane, hasFetchedMain, headOf, onBase, prHasMain, pushHead, sweep, uncommitted, workspace } from "./local.ts";
 import { deviationsText, prBodyOf, type Report } from "./report.ts";
 import { eventOfPlan, eventOfTriage, MAX_OTHERS, packIntake, planForm, planPrompt, triageForm, triagePrompt } from "./intake.ts";
-import { eventOfReview, gateReview, packReview, reviewForm, reviewPrompt } from "./review.ts";
+import { FOCUSES, gateReview, joinSheets, packReview, readSheet, reviewForm, reviewPrompt, ruleOf, verdictOf } from "./review.ts";
+import { adviseOf, modeOf, type RatingWord, talliesOf } from "./ratings.ts";
+import { chooseRubric, RUBRIC_FILE } from "./rubric.ts";
 import { type AgentStep, type Config, rulesOf, type Target as T3Target, targetOf } from "./config.ts";
 import { Forge, type Repo } from "./forge.ts";
 import { agentEvents, buildsOf, type Event, type Lane, moverOf, personEvents, type Step } from "./lane.ts";
@@ -39,6 +41,7 @@ const labelOf = (lane: Lane): string => {
 };
 
 const short = (sha: string) => sha.slice(0, 7);
+const numbered = (lines: ReadonlyArray<string>) => lines.map((line, i) => `${i + 1}. ${line}`).join("\n");
 
 /** The one comment each event leaves on the issue, so its history stays there. */
 const commentOf = (event: Event, lane: Lane): string => {
@@ -69,9 +72,9 @@ const commentOf = (event: Event, lane: Lane): string => {
       case "ChecksFailed":
         return `Checks failed at ${short(event.sha)}.\n\n<details><summary>output</summary>\n\n\`\`\`\n${event.output}\n\`\`\`\n</details>`;
       case "ReviewPassed":
-        return `Review passed at ${short(event.sha)}.`;
+        return `Review passed at ${short(event.sha)}.${event.advice?.length ? `\n\nAdvice, not blocking (rate one with "<number> is noise" or "<number> is right"):\n${numbered(event.advice)}` : ""}`;
       case "ReviewFailed":
-        return `Review failed at ${short(event.sha)}:\n${event.findings.map((f) => `- ${f}`).join("\n")}`;
+        return `Review failed at ${short(event.sha)} (rate a finding with "<number> is noise" or "<number> is right"):\n${numbered(event.findings)}`;
       case "Fixed":
         return `Fix pushed. Checking again.${event.summary ? `\n\n${event.summary}` : ""}${event.deviations?.length ? `\n\nWhere it left the plan:\n${deviationsText(event.deviations)}` : ""}`;
       case "HeadMoved":
@@ -114,18 +117,22 @@ const keepSpend = (t: Target, step: Step, model: string, session: string | null,
   });
 
 type Answer = { readonly event: Event } | { readonly refused: string };
+type Read<A> = { readonly value: A } | { readonly refused: string };
+type Ran<A> = { readonly value: A } | { readonly stuck: Event };
+
+const stuck = (reason: string): Ran<never> => ({ stuck: { _tag: "Stuck", reason } });
 
 /**
- * One lean step: its model, then its backup if the run fails. A refused form is asked again, in the same session, up to
- * `asks` times: cheap, since the session is cached.
- * Every run's spend is kept. Answers the lane's event: the step's own, or Stuck with the reason.
+ * One lean run, read by `readOf`: its model, then its backup if the run fails. A refused form is asked again, in the
+ * same session, up to `asks` times: cheap, since the session is cached. Every run's spend is kept. Answers what
+ * `readOf` read, or the Stuck event that says why there is nothing.
  */
-const runLean = (
+const leanRead = <A>(
   t: Target,
   step: Step,
   agent: AgentStep,
   ask: Omit<LeanAsk, "model" | "effort" | "budget" | "resume">,
-  answerOf: (form: unknown) => Answer,
+  readOf: (form: unknown) => Read<A>,
   asks = 1,
 ) =>
   Effect.gen(function* () {
@@ -138,34 +145,50 @@ const runLean = (
       const first = yield* lean.run(base).pipe(Effect.result);
       if (first._tag === "Failure") {
         yield* keepSpend(t, step, model, null, first.failure);
-        if (first.failure.kind === "budget") {
-          const reason = `the ${agent} run hit its $${settings.budget} budget. Raise [agents.${agent}] budget, then resume.`;
-          return { _tag: "Stuck", reason } satisfies Event;
-        }
+        if (first.failure.kind === "budget") return stuck(`the ${agent} run hit its $${settings.budget} budget. Raise [agents.${agent}] budget, then resume.`);
         fails.push(`${model}: ${first.failure.why}`);
         continue;
       }
       yield* keepSpend(t, step, model, first.success.session, first.success);
       let session = first.success.session;
-      let answered = answerOf(first.success.form);
-      for (let ask = 0; ask < asks && !("event" in answered); ask++) {
+      let read = readOf(first.success.form);
+      for (let n = 0; n < asks && "refused" in read; n++) {
         const again = yield* lean
-          .run({ ...base, prompt: `Your form was refused: ${answered.refused} Answer the form again.`, resume: session })
+          .run({ ...base, prompt: `Your form was refused: ${read.refused} Answer the form again.`, resume: session })
           .pipe(Effect.result);
         if (again._tag === "Failure") {
           yield* keepSpend(t, step, model, session, again.failure);
-          const reason = `the ${agent} form was refused (${answered.refused}), and asking again failed: ${again.failure.why}`;
-          return { _tag: "Stuck", reason } satisfies Event;
+          return stuck(`the ${agent} form was refused (${read.refused}), and asking again failed: ${again.failure.why}`);
         }
         session = again.success.session;
         yield* keepSpend(t, step, model, session, again.success);
-        answered = answerOf(again.success.form);
+        read = readOf(again.success.form);
       }
-      if ("event" in answered) return answered.event;
-      return { _tag: "Stuck", reason: `the ${agent} form was refused ${asks + 1} times: ${answered.refused}` } satisfies Event;
+      return "value" in read ? ({ value: read.value } satisfies Ran<A>) : stuck(`the ${agent} form was refused ${asks + 1} times: ${read.refused}`);
     }
-    return { _tag: "Stuck", reason: `the ${agent} run failed on every model. ${fails.join("; ")}` } satisfies Event;
+    return stuck(`the ${agent} run failed on every model. ${fails.join("; ")}`);
   });
+
+/** One lean step whose form is the lane's event. Answers the event, or Stuck with the reason. */
+const runLean = (
+  t: Target,
+  step: Step,
+  agent: AgentStep,
+  ask: Omit<LeanAsk, "model" | "effort" | "budget" | "resume">,
+  answerOf: (form: unknown) => Answer,
+  asks = 1,
+) =>
+  leanRead(
+    t,
+    step,
+    agent,
+    ask,
+    (form): Read<Event> => {
+      const answer = answerOf(form);
+      return "event" in answer ? { value: answer.event } : answer;
+    },
+    asks,
+  ).pipe(Effect.map((ran) => ("value" in ran ? ran.value : ran.stuck)));
 
 const tryOr = <A>(f: () => A) => Effect.try({ try: f, catch: (e) => (e instanceof Error ? e.message : String(e)) });
 
@@ -185,11 +208,30 @@ const review = (t: Target, lane: Extract<Lane, { _tag: "Review" }>, issue: { tit
     );
     const stop = gateReview(pack);
     if (stop !== null) return { _tag: "Stuck", reason: stop } satisfies Event;
-    const cwd = yield* tryOr(() => workspace(t.root, t.repo, t.issue, "Review", { _tag: "Pr", pr: lane.pr }));
-    return yield* runLean(t, "Review", "review", { cwd, tools: READ_TOOLS, prompt: reviewPrompt(pack), form: reviewForm }, (form) =>
-      eventOfReview(form, lane.sha, lane.brief.criteria, pack.rubric),
-      REVIEW_ASKS,
+    const store = yield* Store;
+    const advise = adviseOf(yield* store.ratings(t.repo).pipe(Effect.mapError((e) => e.why)));
+    const added = pack.files.reduce((sum, f) => sum + f.added, 0);
+    const focuses: ReadonlyArray<string | null> = added > t.config.focusFrom ? FOCUSES : [null];
+    const runs = yield* Effect.forEach(
+      focuses,
+      (focus) =>
+        Effect.gen(function* () {
+          const cwd = yield* tryOr(() => workspace(t.root, t.repo, t.issue, "Review", { _tag: "Pr", pr: lane.pr }));
+          return yield* leanRead(
+            t,
+            "Review",
+            "review",
+            { cwd, tools: READ_TOOLS, prompt: reviewPrompt(pack, focus), form: reviewForm },
+            (form) => readSheet(form, lane.brief.criteria, pack.rubric),
+            REVIEW_ASKS,
+          );
+        }),
+      { concurrency: "unbounded" },
     );
+    const sheets = runs.flatMap((ran) => ("value" in ran ? [ran.value] : []));
+    const failed = runs.flatMap((ran) => ("stuck" in ran ? [ran.stuck] : []));
+    if (failed.length) return failed[0]!;
+    return verdictOf(joinSheets(sheets), lane.sha, lane.brief.criteria, advise);
   }).pipe(Effect.catch((why: string) => Effect.succeed({ _tag: "Stuck", reason: `could not review: ${why}` } satisfies Event)));
 
 /** Times a refused review sheet is asked again: its checks are strict too. */
@@ -494,6 +536,42 @@ export const fixed = (t: Target, at: string, report: Report) =>
       return yield* refuse("the default branch is not merged in yet: run `git merge refs/cirak/base`, resolve, commit, then again");
     yield* gitOr(() => pushHead(at, pr.branch));
     return (yield* move(t, kept, { _tag: "Fixed", summary: report.summary, ...(report.deviations.length ? { deviations: report.deviations } : {}) })).lane;
+  });
+
+/**
+ * The owner's rating of finding `finding` (from 1) of the lane's last review: "fix" or "noise". A done-when row that was
+ * not met is not a rule's finding, and is not rated.
+ */
+export const rate = (t: Target, finding: number, as: RatingWord) =>
+  Effect.gen(function* () {
+    const store = yield* Store;
+    const kept = yield* store.read(t.repo, t.issue, rulesOf(t.config));
+    const at = kept.events.findLastIndex((e) => e._tag === "ReviewFailed" || (e._tag === "ReviewPassed" && (e.advice?.length ?? 0) > 0));
+    const review = kept.events[at];
+    if (!review) return yield* refuse(`issue #${t.issue} has no review finding to rate`);
+    const findings = review._tag === "ReviewFailed" ? review.findings : review._tag === "ReviewPassed" ? (review.advice ?? []) : [];
+    const text = findings[finding - 1];
+    if (text === undefined) return yield* refuse(`the last review has ${findings.length} findings, not ${finding}`);
+    const rule = ruleOf(text);
+    if (rule === null) return yield* refuse(`finding ${finding} is a done-when line that was not met, not a rule's finding: it is not rated`);
+    yield* store.rate(t.repo, { issue: t.issue, at: at + 1, finding, rule, as });
+    const tally = talliesOf(yield* store.ratings(t.repo)).get(rule) ?? { fix: 0, noise: 0 };
+    return { rule, ...tally, mode: modeOf(tally) };
+  });
+
+/** Every rubric rule the repo's reviews use, with the owner's ratings and whether it blocks. */
+export const rubricRules = (t: Target, own: string | null) =>
+  Effect.gen(function* () {
+    const store = yield* Store;
+    const tallies = talliesOf(yield* store.ratings(t.repo));
+    const rubric = chooseRubric(own);
+    return {
+      rubric: own && rubric.ids.length ? RUBRIC_FILE : "çırak's default",
+      rules: rubric.ids.map((rule) => {
+        const tally = tallies.get(rule) ?? { fix: 0, noise: 0 };
+        return { rule, ...tally, mode: modeOf(tally) };
+      }),
+    };
   });
 
 /** What a person says. `approve` is the plan's or the merge's, whichever the lane waits on. */

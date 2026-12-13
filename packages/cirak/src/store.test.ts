@@ -50,4 +50,17 @@ describe("store", () => {
     expect(outcome.refused.why).toMatch(/does not take Built/);
     expect(outcome.after).toBe(0);
   });
+
+  it("keeps ratings per repo, oldest first", async () => {
+    const kept = await run(
+      Effect.gen(function* () {
+        const store = yield* Store;
+        yield* store.rate(repo, { issue: 1, at: 5, finding: 1, rule: "bug", as: "noise" });
+        yield* store.rate(repo, { issue: 1, at: 5, finding: 2, rule: "bug", as: "fix" });
+        yield* store.rate(other, { issue: 1, at: 5, finding: 1, rule: "bug", as: "fix" });
+        return yield* store.ratings(repo);
+      }),
+    );
+    expect(kept.map((r) => r.as)).toEqual(["noise", "fix"]);
+  });
 });

@@ -14,6 +14,7 @@ import * as SqliteLedger from "@kalfa/ledger/sqlite";
 import { Context, Effect, Layer, Schema, Stream } from "effect";
 import { type Repo, repoText } from "./forge.ts";
 import { apply, Event, type Lane, type Rules, start } from "./lane.ts";
+import { Rating } from "./ratings.ts";
 
 /** One run's spend, kept beside the lane on `cost/<owner>/<repo>/<n>`. */
 export const Spend = Schema.Struct({
@@ -47,6 +48,10 @@ export class Store extends Context.Service<
     readonly spend: (repo: Repo, issue: number, spend: Spend) => Effect.Effect<void, StoreError>;
     /** Every run's spend on this issue, oldest first. */
     readonly spent: (repo: Repo, issue: number) => Effect.Effect<ReadonlyArray<Spend>, StoreError>;
+    /** Keeps the owner's rating of one finding. */
+    readonly rate: (repo: Repo, rating: Rating) => Effect.Effect<void, StoreError>;
+    /** Every rating in the repo, oldest first. */
+    readonly ratings: (repo: Repo) => Effect.Effect<ReadonlyArray<Rating>, StoreError>;
   }
 >()("cirak/Store") {}
 
@@ -54,6 +59,8 @@ const streamOf = (repo: Repo, issue: number) => `lane/${repoText(repo)}/${issue}
 const costOf = (repo: Repo, issue: number) => `cost/${repoText(repo)}/${issue}`;
 const decodeEvent = Schema.decodeUnknownSync(Event);
 const decodeSpend = Schema.decodeUnknownSync(Spend);
+const ratingsOf = (repo: Repo) => `ratings/${repoText(repo)}`;
+const decodeRating = Schema.decodeUnknownSync(Rating);
 const encodeEvent = Schema.encodeSync(Event);
 
 const make = Effect.gen(function* () {
@@ -117,7 +124,37 @@ const make = Effect.gen(function* () {
       Effect.mapError((e) => new StoreError({ why: `could not keep the spend: ${e._tag}` })),
     );
 
-  return Store.of({ read, append, spend, spent });
+  /** Every entry of a side stream (spend, ratings), decoded. */
+  const all = <A>(stream: string, decode: (body: unknown) => A, what: string) =>
+    ledger.read(stream, Revision.make(0)).pipe(
+      Stream.runCollect,
+      Effect.mapError((e) => new StoreError({ why: `could not read the ${what}: ${e._tag}` })),
+      Effect.flatMap((entries) =>
+        Effect.try({
+          try: () => [...entries].map((entry) => decode(entry.body)),
+          catch: (e) => new StoreError({ why: `the ${what} on the ledger does not read: ${e instanceof Error ? e.message : e}` }),
+        }),
+      ),
+    );
+
+  /** Adds one entry at the end of a side stream. */
+  const add = (stream: string, type: string, body: Schema.Json, what: string) =>
+    ledger.read(stream, Revision.make(0)).pipe(
+      Stream.runCollect,
+      Effect.flatMap((entries) => {
+        const had = [...entries];
+        return ledger.append(stream, EntryId.make(`${had.length + 1}-${type.toLowerCase()}`), { type, body }, {
+          expectedRevision: Revision.make(had.length === 0 ? 0 : had.at(-1)!.revision),
+        });
+      }),
+      Effect.asVoid,
+      Effect.mapError((e) => new StoreError({ why: `could not keep the ${what}: ${e._tag}` })),
+    );
+
+  const rate: Store["Service"]["rate"] = (repo, rating) => add(ratingsOf(repo), "Rating", rating, "rating");
+  const ratings: Store["Service"]["ratings"] = (repo) => all(ratingsOf(repo), decodeRating, "ratings");
+
+  return Store.of({ read, append, spend, spent, rate, ratings });
 });
 
 /** The store over whatever Ledger is given: the memory ledger in tests. */

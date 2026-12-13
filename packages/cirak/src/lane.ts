@@ -55,6 +55,8 @@ export const Event = Schema.Union([
   Schema.TaggedStruct("ReviewPassed", {
     sha: Sha,
     judged: Schema.optionalKey(Schema.Array(Schema.Struct({ id: CriterionId, version: Schema.Int }))),
+    /** Findings under rules the owner's ratings made advice only: shown, never blocking. */
+    advice: Schema.optionalKey(Schema.Array(Text)),
   }),
   Schema.TaggedStruct("ReviewFailed", { sha: Sha, findings: Schema.NonEmptyArray(Text) }),
   Schema.TaggedStruct("Fixed", { summary: Schema.optionalKey(Text), deviations: Schema.optionalKey(Schema.Array(Text)) }),
@@ -82,6 +84,29 @@ export type Brief = {
 /** How many builds the plan takes: one per task, or one for the whole plan. */
 export const buildsOf = (brief: Brief): number => Math.max(1, brief.tasks.length);
 
+/**
+ * How much was open after each failed check or review, oldest first, with where it came from: the stall rule reads it.
+ * A check that fails counts 1; a review counts its failed rows and findings; a conflict with main counts 1.
+ */
+export type Open = { readonly from: Problem["from"]; readonly open: number };
+export type Opens = ReadonlyArray<Open>;
+
+/**
+ * The stall rule, tea's: fixing goes on while what is open keeps reaching a new lowest. It stops when the last two
+ * rounds from the same place (checks, review or main) both failed to go below the lowest before them. Pure.
+ */
+export const stalled = (opens: Opens): boolean => {
+  const last = opens.at(-1);
+  if (!last) return false;
+  const same = opens.filter((o) => o.from === last.from).map((o) => o.open);
+  if (same.length < 3) return false;
+  const before = Math.min(...same.slice(0, -2));
+  return Math.min(...same.slice(-2)) >= before;
+};
+
+/** How many things a problem leaves open, for the stall rule. */
+const openOf = (problem: Problem): number => (problem.from === "review" ? problem.findings.length : 1);
+
 /** Why a fix round was started. */
 export type Problem =
   | { readonly from: "checks"; readonly output: string }
@@ -94,12 +119,12 @@ export type Lane =
   | { readonly _tag: "AwaitPlanOk"; readonly criteria: Criteria; readonly plan: string; readonly tasks: ReadonlyArray<Task> }
   /** `task`: which build this is, from 0, below `buildsOf(brief)`. */
   | { readonly _tag: "Build"; readonly brief: Brief; readonly task: number }
-  | { readonly _tag: "Check"; readonly brief: Brief; readonly pr: number; readonly round: number }
-  | { readonly _tag: "Review"; readonly brief: Brief; readonly pr: number; readonly round: number; readonly sha: string }
-  | { readonly _tag: "Fix"; readonly brief: Brief; readonly pr: number; readonly round: number; readonly problem: Problem }
+  | { readonly _tag: "Check"; readonly brief: Brief; readonly pr: number; readonly round: number; readonly opens: Opens }
+  | { readonly _tag: "Review"; readonly brief: Brief; readonly pr: number; readonly round: number; readonly opens: Opens; readonly sha: string }
+  | { readonly _tag: "Fix"; readonly brief: Brief; readonly pr: number; readonly round: number; readonly opens: Opens; readonly problem: Problem }
   /** `judged`: what the passing review graded, at `sha`. */
-  | { readonly _tag: "Ship"; readonly brief: Brief; readonly pr: number; readonly round: number; readonly sha: string; readonly judged: ReadonlyArray<Judged> }
-  | { readonly _tag: "AwaitShipOk"; readonly brief: Brief; readonly pr: number; readonly round: number; readonly sha: string; readonly judged: ReadonlyArray<Judged> }
+  | { readonly _tag: "Ship"; readonly brief: Brief; readonly pr: number; readonly round: number; readonly opens: Opens; readonly sha: string; readonly judged: ReadonlyArray<Judged> }
+  | { readonly _tag: "AwaitShipOk"; readonly brief: Brief; readonly pr: number; readonly round: number; readonly opens: Opens; readonly sha: string; readonly judged: ReadonlyArray<Judged> }
   | { readonly _tag: "Done"; readonly pr: number; readonly sha: string }
   | { readonly _tag: "Closed"; readonly reason: string }
   | { readonly _tag: "Parked"; readonly reason: string; readonly from: Resumable };
@@ -111,7 +136,7 @@ export type Step = Lane["_tag"];
 export const start: Lane = { _tag: "Triage" };
 
 export type Rules = {
-  /** Fix rounds allowed before the lane parks. */
+  /** The most fix rounds a lane ever takes, stalled or not: a safety cap. The stall rule stops it first. */
   readonly rounds: number;
   /** Ask a person before merging, even when checks and review pass. */
   readonly askBeforeShip: boolean;
@@ -128,11 +153,25 @@ export class Refused extends Error {
   }
 }
 
-const fix = (lane: { brief: Brief; pr: number; round: number }, problem: Problem, rules: Rules): Lane => {
-  const fixing: Resumable = { _tag: "Fix", brief: lane.brief, pr: lane.pr, round: lane.round + 1, problem };
-  return fixing.round > rules.rounds
-    ? { _tag: "Parked", reason: `${rules.rounds} fix rounds used and it still fails`, from: fixing }
-    : fixing;
+type Looping = { readonly brief: Brief; readonly pr: number; readonly round: number; readonly opens: Opens };
+
+/** Back to the checks, keeping the loop's count and history. */
+const checkAgain = (lane: Looping, brief: Brief = lane.brief): Lane => ({ _tag: "Check", brief, pr: lane.pr, round: lane.round, opens: lane.opens });
+
+const fix = (lane: Looping, problem: Problem, rules: Rules): Lane => {
+  const opens = [...lane.opens, { from: problem.from, open: openOf(problem) }];
+  const fixing: Resumable = { _tag: "Fix", brief: lane.brief, pr: lane.pr, round: lane.round + 1, opens, problem };
+  if (fixing.round > rules.rounds) return { _tag: "Parked", reason: `${rules.rounds} fix rounds used and it still fails`, from: fixing };
+  if (stalled(opens)) {
+    const counts = opens.filter((o) => o.from === problem.from).map((o) => o.open);
+    const where = problem.from === "review" ? "review" : problem.from === "main" ? "merge with main" : "checks";
+    return {
+      _tag: "Parked",
+      reason: `fixing has stalled: the ${where} left ${counts.join(", ")} open over its rounds, with no new lowest in the last two. Resume to give it one more round.`,
+      from: fixing,
+    };
+  }
+  return fixing;
 };
 
 const isResumable = (lane: Lane): lane is Resumable =>
@@ -166,7 +205,7 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
       const last = lane.task === buildsOf(lane.brief) - 1;
       const brief = { ...lane.brief, deviations: [...lane.brief.deviations, ...("deviations" in event ? (event.deviations ?? []) : [])] };
       if (event._tag === "TaskBuilt" && !last) return { _tag: "Build", brief, task: lane.task + 1 };
-      if (event._tag === "Built" && last) return { _tag: "Check", brief, pr: event.pr, round: 0 };
+      if (event._tag === "Built" && last) return { _tag: "Check", brief, pr: event.pr, round: 0, opens: [] };
       return refuse();
     }
     case "Check":
@@ -177,29 +216,29 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
       return refuse();
     case "Review":
       if (event._tag === "ReviewPassed") {
-        if (event.sha !== lane.sha) return { _tag: "Check", brief: lane.brief, pr: lane.pr, round: lane.round };
+        if (event.sha !== lane.sha) return checkAgain(lane);
         return { ...lane, _tag: rules.askBeforeShip ? "AwaitShipOk" : "Ship", judged: event.judged ?? [] };
       }
       if (event._tag === "ReviewFailed") return fix(lane, { from: "review", findings: event.findings }, rules);
-      if (event._tag === "HeadMoved") return { _tag: "Check", brief: lane.brief, pr: lane.pr, round: lane.round };
+      if (event._tag === "HeadMoved") return checkAgain(lane);
       return refuse();
     case "Fix":
       return event._tag === "Fixed"
-        ? { _tag: "Check", brief: { ...lane.brief, deviations: [...lane.brief.deviations, ...(event.deviations ?? [])] }, pr: lane.pr, round: lane.round }
+        ? checkAgain(lane, { ...lane.brief, deviations: [...lane.brief.deviations, ...(event.deviations ?? [])] })
         : refuse();
     case "AwaitShipOk":
       if (event._tag === "ShipApproved") return { ...lane, _tag: "Ship" };
-      if (event._tag === "HeadMoved") return { _tag: "Check", brief: lane.brief, pr: lane.pr, round: lane.round };
+      if (event._tag === "HeadMoved") return checkAgain(lane);
       return refuse();
     case "Ship":
       if (event._tag === "Merged") return { _tag: "Done", pr: lane.pr, sha: event.sha };
-      if (event._tag === "HeadMoved" || event._tag === "MainMoved") return { _tag: "Check", brief: lane.brief, pr: lane.pr, round: lane.round };
+      if (event._tag === "HeadMoved" || event._tag === "MainMoved") return checkAgain(lane);
       return refuse();
     case "Parked": {
       if (event._tag !== "Resumed") return refuse();
       const from = lane.from;
       if (event.recheck !== true) return from;
-      return "pr" in from ? { _tag: "Check", brief: from.brief, pr: from.pr, round: from.round } : refuse();
+      return "pr" in from ? checkAgain(from) : refuse();
     }
     case "Done":
     case "Closed":
