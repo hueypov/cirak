@@ -10,7 +10,7 @@ import { checkAt, testsAt, testsIn, withCopy } from "./check.ts";
 import { silentTestChanges } from "./tests.ts";
 import { mutantsForm, mutantsPrompt, mutateIn, readAnswered, spansOf } from "./mutation.ts";
 import { mutantText, placeIn } from "./mutant.ts";
-import { fileProblems, includedBy, readRun, readWritten, resultsOf, SURPRISE_WORDS, writerForm, writerPrompt } from "./testwriter.ts";
+import { fileProblems, findingProperties, includedBy, readRun, readWritten, resultsOf, SURPRISE_WORDS, writerForm, writerPrompt } from "./testwriter.ts";
 import { overviewOf } from "./overview.ts";
 import { addedLines } from "./exam.ts";
 import { type Ci, ciOf, redText } from "./ci.ts";
@@ -122,13 +122,19 @@ const commentOf = (event: Event, lane: Lane): string => {
       case "ExamMerged":
         return `Rule changes merged as ${short(event.sha)}. ${lane._tag === "Tests" ? "Writing a test for each property first." : "Building."}`;
       case "TestsWritten":
+        if (lane._tag === "Fix" || (lane._tag === "AwaitTestsOk" && lane.fixing !== null))
+          return `Tests for the review's findings, at ${short(event.sha)} on the lane:\n${event.files.map((f) => `- ${f}`).join("\n") || "- (none)"}\n\nRun there:\n${event.checked.map((c) => `- ${c.property}: ${c.result}`).join("\n") || "- (no test)"}${
+            event.found
+              ? `\n\nThese did not do as their finding says:\n${event.found.map((f) => `- ${f.property}: ${SURPRISE_WORDS[f.for]}${f.why ? ` (${f.why})` : ""}`).join("\n")}\n\nSay **ok** in your chat to fix on these tests anyway, or ask for **changes** with what the writer should do.`
+              : "\n\nEach fails, as its finding says. Fixing."
+          }`;
         return `Tests written first, at ${short(event.sha)} on the default branch:\n${event.files.map((f) => `- ${f}`).join("\n") || "- (none)"}\n\nRun there:\n${event.checked.map((c) => `- ${c.property}: ${c.result}`).join("\n") || "- (no test)"}${
           event.found
             ? `\n\nThese did not do as their property says:\n${event.found.map((f) => `- ${f.property}: ${SURPRISE_WORDS[f.for]}${f.why ? ` (${f.why})` : ""}`).join("\n")}\n\nSay **ok** in your chat to build on these tests anyway, or ask for **changes** with what the writer should do.`
             : "\n\nEach did as its property says. Building."
         }`;
       case "TestsOk":
-        return "The owner takes the tests as they are. Building.";
+        return `The owner takes the tests as they are. ${lane._tag === "Fix" ? "Fixing." : "Building."}`;
       case "TestsRedo":
         return `Tests sent back to the writer: ${event.note}`;
       case "Mutated":
@@ -511,6 +517,7 @@ const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, S
       const issue = yield* forge.issue(t.repo, t.issue);
       return yield* move(t, kept, yield* writeTests(t, lane, issue));
     }
+    if (lane._tag === "TestFindings") return yield* move(t, kept, yield* testFindings(t, lane, yield* forge.issue(t.repo, t.issue)));
     if (lane._tag === "Mutate" || lane._tag === "AnswerMutants") {
       const head = yield* tryOr(() => tipOf(t.root, homeOf(t, lane.pr))).pipe(Effect.orElseSucceed(() => null));
       if (head === null) return yield* move(t, kept, { _tag: "Stuck", reason: `the lane's commits are gone (${laneRef(t.issue)})` });
@@ -784,6 +791,7 @@ const writeTests = (t: Target, lane: Extract<Lane, { _tag: "Tests" }>, issue: { 
       issue: `#${t.issue} (${issue.title})`,
       plan: lane.brief.plan,
       base,
+      on: "default",
       properties: lane.brief.properties,
       api: lane.brief.api,
       box,
@@ -808,6 +816,53 @@ const writeTests = (t: Target, lane: Extract<Lane, { _tag: "Tests" }>, issue: { 
       ...(first ? { found: [first, ...rest] } : {}),
     } satisfies Event;
   }).pipe(Effect.catch((why: string) => Effect.succeed({ _tag: "Stuck", reason: `could not write the tests: ${why}` } satisfies Event)));
+
+/**
+ * The test writer's job after a failed review (tea: routes.ts:332, the writer goes first, since the builder cannot add a
+ * test): one test per finding, written lean on the lane's head, committed there by code, and run there. Each must fail.
+ * A surprise asks the owner. The commit goes on the lane, and the fix starts from it. A redo writes on top of the last
+ * tests, and may write their files again.
+ */
+const testFindings = (t: Target, lane: Extract<Lane, { _tag: "TestFindings" }>, issue: { title: string }) =>
+  Effect.gen(function* () {
+    const fixing = lane.fixing;
+    const home = homeOf(t, fixing.pr);
+    const base = yield* tryOr(() => tipOf(t.root, home));
+    const redo = lane.redo;
+    const box = yield* tryOr(() => boxAt(t, base));
+    const open = redo === null ? box : { ...box, taken: box.taken.filter((path) => !redo.files.includes(path)) };
+    const earlier =
+      redo === null
+        ? null
+        : {
+            note: redo.note,
+            files: redo.files.flatMap((path) => {
+              const text = textAt(t.root, redo.sha, path);
+              return text === null ? [] : [{ path, text }];
+            }),
+          };
+    const properties = findingProperties(fixing.problem.findings);
+    const cwd = yield* tryOr(() => workspace(t.root, t.repo, t.issue, "TestFindings", { _tag: "Lane", home }));
+    const prompt = writerPrompt({ issue: `#${t.issue} (${issue.title})`, plan: fixing.brief.plan, base, on: "head", properties, api: null, box: open, redo: earlier });
+    const ran = yield* leanRead(t, "TestFindings", "tests", { cwd, tools: READ_TOOLS, prompt, form: writerForm }, (form) => readWritten(form, properties, open), WRITER_ASKS);
+    if ("stuck" in ran) return ran.stuck;
+    const drafted = ran.value;
+    const sha = yield* tryOr(() => commitFiles(t.root, base, drafted.files, `Tests for the review's findings on #${t.issue}\n\nOne test per finding, by çırak's test writer, before the fix.`));
+    const tested = testsAt(t.root, sha, t.config);
+    if (tested._tag === "Broken") return { _tag: "Stuck", reason: `could not run the tests on the lane: ${tested.why}` } satisfies Event;
+    const read = readRun(properties, drafted, resultsOf(tested.report, drafted.tests));
+    if ("missing" in read)
+      return { _tag: "Stuck", reason: `the run on the lane said nothing for the test of ${read.missing.join(", ")}: it did not run, or its file failed to load.\n\n${tested.output}` } satisfies Event;
+    yield* tryOr(() => saveLane(t.root, home, sha));
+    const [first, ...rest] = read.found;
+    return {
+      _tag: "TestsWritten",
+      sha,
+      files: [...new Set([...(redo?.files ?? []), ...drafted.files.map((f) => f.path)])],
+      checked: read.checked,
+      ...(first ? { found: [first, ...rest] } : {}),
+    } satisfies Event;
+  }).pipe(Effect.catch((why: string) => Effect.succeed({ _tag: "Stuck", reason: `could not write the tests for the findings: ${why}` } satisfies Event)));
 
 /**
  * The mutants that live by an answer already given on this lane: each `noise`, and each `cannot` the owner let live.
@@ -1038,8 +1093,8 @@ const answer = (t: Target, kept: Kept) =>
           mover: "person",
           step: lane._tag,
           at,
-          ask: `The tests written first did not all do as their property says:\n${lane.found.map((f) => `- ${f.property}: ${SURPRISE_WORDS[f.for]}${f.why ? ` (${f.why})` : ""}`).join("\n")}\n\nBuild on them anyway, or send them back to the writer?`,
-          say: ["approve (build on them)", "changes --note <what the writer should do>"],
+          ask: `The tests ${lane.fixing === null ? "written first" : "for the review's findings"} did not all do as their property says:\n${lane.found.map((f) => `- ${f.property}: ${SURPRISE_WORDS[f.for]}${f.why ? ` (${f.why})` : ""}`).join("\n")}\n\nBuild on them anyway, or send them back to the writer?`,
+          say: [`approve (${lane.fixing === null ? "build" : "fix"} on them)`, "changes --note <what the writer should do>"],
         } satisfies Next;
       case "AwaitMutantsOk":
         return {
@@ -1076,6 +1131,7 @@ const answer = (t: Target, kept: Kept) =>
       case "ExamReview":
       case "ExamMerge":
       case "Tests":
+      case "TestFindings":
       case "Mutate":
       case "AnswerMutants":
       case "Publish":
@@ -1254,6 +1310,16 @@ export const fixed = (t: Target, at: string, report: Report) =>
       );
     if (lane.problem.from === "main" && !(yield* gitOr(() => hasFetchedMain(at))))
       return yield* refuse("the default branch is not merged in yet: run `git merge refs/cirak/base`, resolve, commit, then again");
+    // The builder may not change the test writer's tests for the findings (tea), unless a deviation says why.
+    const tests = lane.problem.from === "review" ? lane.problem.tests : undefined;
+    if (tests !== undefined) {
+      const changed = yield* gitOr(() => changedSince(at, tests.sha, tests.files));
+      const silent = silentTestChanges(changed, [...lane.brief.deviations, ...report.deviations]);
+      if (silent.length)
+        return yield* refuse(
+          `you changed the tests written for the findings: ${silent.join(", ")}. Undo that, or, if it is truly needed, add a deviation that names each file and says why.`,
+        );
+    }
     yield* saveFrom(t, at, lane.pr);
     return (yield* move(t, kept, { _tag: "Fixed", summary: report.summary, ...(report.deviations.length ? { deviations: report.deviations } : {}) })).lane;
   });

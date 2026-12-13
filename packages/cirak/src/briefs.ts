@@ -108,7 +108,11 @@ const problemOf = (lane: FixLane) => {
     case "ci":
       return `GitHub's CI failed on the PR (the checks on this machine passed, so look for what differs there: OS, versions, env, secrets). The failed jobs, with the end of each log:\n\`\`\`\n${problem.output}\n\`\`\`\nFix the cause in the code. Do not change the workflow to hide it.`;
     case "review":
-      return `The review asked for these fixes:\n${list(problem.findings)}`;
+      return `The review asked for these fixes:\n${list(problem.findings)}${
+        problem.tests
+          ? `\n\nThe test writer wrote a test for them first, on the lane (${problem.tests.files.join(", ")}): they fail now. Make them pass. Do not change them; if one is truly wrong, list it in deviations with why, or code refuses your fix.`
+          : ""
+      }`;
     case "main":
       return `The default branch moved, and merging it into the work conflicts in:\n${list(problem.files)}\nRun \`git merge refs/cirak/base\`: code's copy of the default branch, as fetched when it found the conflict. Resolve only the conflicts: keep what both sides meant, change nothing else. Make the checks pass, and commit the merge.`;
   }

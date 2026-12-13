@@ -5,7 +5,7 @@
  * event the lane's current step does not take, so no state can be reached by a path the flow does not have.
  *
  *   Triage → Plan → AwaitPlanOk → (Exam → ExamReview → AwaitExamOk → ExamMerge →) (Tests (→ AwaitTestsOk) →) Build → Check (→ Mutate (→ AnswerMutants (→ AwaitMutantsOk)))
- *     ⇄ Fix ⇄ Review → Publish → Ship (→ AwaitShipOk) → Done
+ *     ⇄ (TestFindings (→ AwaitTestsOk) →) Fix ⇄ Review → Publish → Ship (→ AwaitShipOk) → Done
  *
  * A review that says one of the owner's decisions is wrong waits on the owner first (AwaitDecision).
  *
@@ -20,6 +20,8 @@
  * Tests first (tea's test writer, testwriter.ts): when the plan has properties and the repo has a test command, a lean
  * writer writes one test each before any build, and code runs them on the default branch: a `new` property's must fail
  * there, an `existing` one's must pass. A surprise asks the owner. The builder starts from the tests' commit.
+ * A failed review goes to the same writer first (tea, routes.ts:332): one test per finding, on the lane's head, which
+ * must fail there. Then the fix round makes them pass, and may not change them.
  *
  * Mutation (tea's, mutation.ts): after the checks pass, Stryker mutates the added lines. Every mutant that lives goes to
  * the test writer: a test that kills it, or why none can (the owner says) or should (noise, the owner rates it).
@@ -253,7 +255,8 @@ const openOf = (problem: Problem): number => (problem.from === "review" ? proble
 export type Problem =
   | { readonly from: "checks"; readonly output: string }
   | { readonly from: "ci"; readonly output: string }
-  | { readonly from: "review"; readonly findings: ReadonlyArray<string> }
+  /** `tests`: the test writer's tests for these findings, on the lane, which the fix makes pass and does not change (tea). */
+  | { readonly from: "review"; readonly findings: ReadonlyArray<string>; readonly tests?: { readonly sha: string; readonly files: ReadonlyArray<string> } }
   | { readonly from: "main"; readonly files: ReadonlyArray<string> };
 
 /** A question triage asked, and the owner's answer. */
@@ -283,8 +286,27 @@ export type Lane =
   | ({ readonly _tag: "ExamMerge"; readonly pr: number; readonly sha: string; readonly files: ReadonlyArray<string> } & Examining)
   /** `redo`: the owner sent the last tests back, with why. */
   | { readonly _tag: "Tests"; readonly brief: Brief; readonly redo: { readonly note: string; readonly sha: string; readonly files: ReadonlyArray<string> } | null }
-  /** The tests at `sha` surprised: the owner takes them or sends them back. */
-  | { readonly _tag: "AwaitTestsOk"; readonly brief: Brief; readonly sha: string; readonly files: ReadonlyArray<string>; readonly found: ReadonlyArray<Found> }
+  /**
+   * The tests at `sha` surprised: the owner takes them or sends them back. `fixing`: the fix round they were written for,
+   * when they test a review's findings; null for the tests written first.
+   */
+  | {
+      readonly _tag: "AwaitTestsOk";
+      readonly brief: Brief;
+      readonly sha: string;
+      readonly files: ReadonlyArray<string>;
+      readonly found: ReadonlyArray<Found>;
+      readonly fixing: Fixing | null;
+    }
+  /**
+   * A review failed, and the builder cannot add a test (tea, routes.ts:332): the test writer writes one per finding on
+   * the lane's head first, then `fixing` runs. `redo`: the owner sent its last tests back, with why.
+   */
+  | {
+      readonly _tag: "TestFindings";
+      readonly fixing: Fixing;
+      readonly redo: { readonly note: string; readonly sha: string; readonly files: ReadonlyArray<string> } | null;
+    }
   /** `task`: which build this is, from 0, below `buildsOf(brief)`. */
   | { readonly _tag: "Build"; readonly brief: Brief; readonly task: number }
   /** `pr`: null until Publish opens it. `task`: the task whose review this loop works toward, or null for the last review over every line. */
@@ -317,6 +339,9 @@ export type Lane =
   | { readonly _tag: "Done"; readonly pr: number; readonly sha: string }
   | { readonly _tag: "Closed"; readonly reason: string }
   | { readonly _tag: "Parked"; readonly reason: string; readonly from: Resumable };
+
+/** A fix round for a review's findings. */
+export type Fixing = Extract<Lane, { _tag: "Fix" }> & { readonly problem: { readonly from: "review" } };
 
 /** What a lane carries through the rule changes: the brief, the changes, and how many times they went back. */
 type Examining = { readonly brief: Brief; readonly changes: ReadonlyArray<ExamChange>; readonly tries: number };
@@ -397,18 +422,26 @@ export const judgedIds = (brief: Brief, task: number | null): ReadonlyArray<stri
 const fix = (lane: LoopFrom, problem: Problem, rules: Rules): Lane => {
   const opens = [...lane.opens, { from: problem.from, open: openOf(problem) }];
   const fixing: Resumable = { _tag: "Fix", brief: lane.brief, pr: lane.pr, round: lane.round + 1, opens, task: lane.task ?? null, problem };
-  if (fixing.round > rules.rounds) return { _tag: "Parked", reason: `rounds spent: the build and ${rules.rounds} fixes, and it still fails. Resume for one more round, or close it.`, from: fixing };
+  const next: Resumable =
+    rules.testsFirst && fixing.problem.from === "review" ? { _tag: "TestFindings", fixing: { ...fixing, problem: fixing.problem }, redo: null } : fixing;
+  if (fixing.round > rules.rounds) return { _tag: "Parked", reason: `rounds spent: the build and ${rules.rounds} fixes, and it still fails. Resume for one more round, or close it.`, from: next };
   if (stalled(opens)) {
     const counts = opens.filter((o) => o.from === problem.from).map((o) => o.open);
     const where = { review: "review", main: "merge with main", checks: "checks", ci: "GitHub CI" }[problem.from];
     return {
       _tag: "Parked",
       reason: `fixing has stalled: the ${where} left ${counts.join(", ")} open over its rounds, with no new lowest in the last two. Resume to give it one more round.`,
-      from: fixing,
+      from: next,
     };
   }
-  return fixing;
+  return next;
 };
+
+/** The fix round, with the test writer's tests for its findings. Pure. */
+const withTests = (fixing: Fixing, tests: { readonly sha: string; readonly files: ReadonlyArray<string> }): Lane => ({
+  ...fixing,
+  problem: { ...fixing.problem, tests },
+});
 
 /** A review's findings no line covers, as lines of their own; under the task under review, when there is one (tea). Pure. */
 const withFoundIn = (brief: Brief, found: ReadonlyArray<string>, task: number | null): Brief => {
@@ -489,13 +522,28 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
       if (event._tag !== "TestsWritten") return refuse();
       const tests = { sha: event.sha, files: event.files };
       return event.found
-        ? { _tag: "AwaitTestsOk", brief: lane.brief, ...tests, found: event.found }
+        ? { _tag: "AwaitTestsOk", brief: lane.brief, ...tests, found: event.found, fixing: null }
         : { _tag: "Build", brief: { ...lane.brief, tests }, task: 0 };
     }
-    case "AwaitTestsOk":
-      if (event._tag === "TestsOk") return { _tag: "Build", brief: { ...lane.brief, tests: { sha: lane.sha, files: lane.files } }, task: 0 };
-      if (event._tag === "TestsRedo") return { _tag: "Tests", brief: lane.brief, redo: { note: event.note, sha: lane.sha, files: lane.files } };
+    case "AwaitTestsOk": {
+      const tests = { sha: lane.sha, files: lane.files };
+      const redo = event._tag === "TestsRedo" ? { note: event.note, ...tests } : null;
+      if (lane.fixing !== null) {
+        if (event._tag === "TestsOk") return withTests(lane.fixing, tests);
+        if (redo !== null) return { _tag: "TestFindings", fixing: lane.fixing, redo };
+        return refuse();
+      }
+      if (event._tag === "TestsOk") return { _tag: "Build", brief: { ...lane.brief, tests }, task: 0 };
+      if (redo !== null) return { _tag: "Tests", brief: lane.brief, redo };
       return refuse();
+    }
+    case "TestFindings": {
+      if (event._tag !== "TestsWritten") return refuse();
+      const tests = { sha: event.sha, files: event.files };
+      return event.found
+        ? { _tag: "AwaitTestsOk", brief: lane.fixing.brief, ...tests, found: event.found, fixing: lane.fixing }
+        : withTests(lane.fixing, tests);
+    }
     case "Build": {
       const last = lane.task === buildsOf(lane.brief) - 1;
       const split = lane.brief.tasks.length > 1;
@@ -624,6 +672,7 @@ export const moverOf = (lane: Lane): Mover => {
     case "ExamReview":
     case "ExamMerge":
     case "Tests":
+    case "TestFindings":
     case "Mutate":
     case "AnswerMutants":
     case "Publish":

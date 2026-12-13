@@ -257,6 +257,45 @@ describe("lane", () => {
     });
   });
 
+  it("sends a failed review to the test writer first, then fixes on its tests (tea, routes.ts:332)", () => {
+    const first = { ...rules, testsFirst: true };
+    const failed = [...toReview, { _tag: "ReviewFailed", sha: A, findings: ["[bug] x — y"] } as const];
+    const writing = fold(failed, first);
+    expect(writing).toMatchObject({ _tag: "TestFindings", redo: null, fixing: { _tag: "Fix", round: 1, problem: { from: "review", findings: ["[bug] x — y"] } } });
+    expect(moverOf(writing)).toBe("code");
+    const B = "b".repeat(40);
+    const fixing = apply(writing, { _tag: "TestsWritten", sha: B, files: ["x.test.ts"], checked: [{ property: "p1", result: "red" }] }, first);
+    expect(fixing).toMatchObject({ _tag: "Fix", round: 1, problem: { from: "review", tests: { sha: B, files: ["x.test.ts"] } } });
+    expect(fold(failed, rules)).toMatchObject({ _tag: "Fix", problem: { from: "review" } });
+    expect(fold(failed, rules)).not.toHaveProperty("problem.tests");
+  });
+
+  it("asks about a finding's test that passes already, and fixes on it or writes it again", () => {
+    const first = { ...rules, testsFirst: true };
+    const B = "b".repeat(40);
+    const asked = fold(
+      [
+        ...toReview,
+        { _tag: "ReviewFailed", sha: A, findings: ["[bug] x — y"] },
+        { _tag: "TestsWritten", sha: B, files: ["x.test.ts"], checked: [{ property: "p1", result: "green" }], found: [{ property: "p1", for: "already_passes" }] },
+      ],
+      first,
+    );
+    expect(asked).toMatchObject({ _tag: "AwaitTestsOk", sha: B, fixing: { _tag: "Fix" } });
+    expect(apply(asked, { _tag: "TestsOk" }, first)).toMatchObject({ _tag: "Fix", problem: { tests: { sha: B } } });
+    expect(apply(asked, { _tag: "TestsRedo", note: "it passes: test the edge" }, first)).toMatchObject({
+      _tag: "TestFindings",
+      redo: { note: "it passes: test the edge", sha: B, files: ["x.test.ts"] },
+    });
+  });
+
+  it("parks at the rounds cap before the test writer, and a resume writes the tests first", () => {
+    const first = { ...rules, rounds: 0, testsFirst: true };
+    const parked = fold([...toReview, { _tag: "ReviewFailed", sha: A, findings: ["[bug] x — y"] }], first);
+    expect(parked).toMatchObject({ _tag: "Parked", from: { _tag: "TestFindings" } });
+    expect(apply(parked, { _tag: "Resumed" }, first)).toMatchObject({ _tag: "TestFindings", fixing: { round: 1 } });
+  });
+
   it("skips tests first with no test command, or no properties", () => {
     const first = { ...rules, testsFirst: true };
     expect(fold(planned, rules)).toMatchObject({ _tag: "Build", brief: { tests: null } });

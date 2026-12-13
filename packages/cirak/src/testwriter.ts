@@ -180,10 +180,26 @@ export const readWritten = (
 };
 
 /** What the writer is sent (tea: brief.ts, `writer`). Pure. */
+/**
+ * A review's findings as properties for the test writer, one each (tea: pipeline/program.ts `propertiesOf`, round > 1):
+ * each `new`, so its test must fail on the lane's head, where the finding still holds. Pure.
+ */
+export const findingProperties = (findings: ReadonlyArray<string>): ReadonlyArray<Property> =>
+  findings.map((finding, i) => ({
+    id: `p${i + 1}`,
+    when: `the code does what this review finding says: ${finding}`,
+    result: "a test shows it: it fails on the code as it is, and passes once the finding is fixed",
+    why: "a review found it, and only a test keeps it fixed",
+    behavior: "new",
+    code: [],
+  }));
+
 export const writerPrompt = (ask: {
   readonly issue: string;
   readonly plan: string;
   readonly base: string;
+  /** Where `base` is: the default branch (tests first), or the lane's head (tests for a review's findings). */
+  readonly on: "default" | "head";
   readonly properties: ReadonlyArray<Property>;
   readonly api: string | null;
   readonly box: Box;
@@ -192,8 +208,12 @@ export const writerPrompt = (ask: {
   [
     `# Tests for ${ask.issue}`,
     "You are the test writer. You read the code and write tests; you change nothing in the repository. Hand back each new file whole in the form: code commits them.",
-    `Write one test for each property below, against commit ${ask.base} (the default branch, your working folder).`,
-    "A `new` property's test must fail on that commit: the feature is not there yet. A test that imports a name the build will add cannot load before the build, and that counts as failing: that is the red the plan asks for.",
+    ask.on === "default"
+      ? `Write one test for each property below, against commit ${ask.base} (the default branch, your working folder).`
+      : `A review of the build found problems. Before the builder fixes them, write one test for each below, against commit ${ask.base} (the lane's head, your working folder). The builder may not change your tests.`,
+    ask.on === "default"
+      ? "A `new` property's test must fail on that commit: the feature is not there yet. A test that imports a name the build will add cannot load before the build, and that counts as failing: that is the red the plan asks for."
+      : "A `new` property's test must fail on that commit: the problem is still there.",
     "An `existing` property's test must pass on it: that part already works.",
     "If no test can check a property, answer `cannot` for it, and say why. Name each test exactly as its `it`/`test` title reads, inside its file.",
     "## The plan\n\n" + ask.plan,

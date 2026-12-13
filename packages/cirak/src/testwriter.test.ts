@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { failuresOf, fileProblems, type Property, readRun, readWritten, type Report, resultsOf } from "./testwriter.ts";
+import { failuresOf, fileProblems, findingProperties, type Property, readRun, readWritten, type Report, resultsOf } from "./testwriter.ts";
 
 const box = { includes: ["**/*.test.ts", "fixtures/**"], taken: ["src/a.test.ts"] };
 
@@ -81,5 +81,17 @@ describe("resultsOf and readRun", () => {
   it("names each failure by file, describe and title", () => {
     const r = report([{ name: "/tmp/copy/src/b.test.ts", assertionResults: [{ ...assertion("keeps", "failed"), failureMessages: ["AssertionError: 1 !== 2\n  at x"] }] }]);
     expect(failuresOf(r, "/tmp/copy")).toEqual(["src/b.test.ts > suite > keeps: AssertionError: 1 !== 2"]);
+  });
+});
+
+describe("findingProperties", () => {
+  it("makes one new property per finding, whose test must fail on the lane's head", () => {
+    const props = findingProperties(["[bug] a — b", "[style] c — d"]);
+    expect(props.map((p) => [p.id, p.behavior])).toEqual([["p1", "new"], ["p2", "new"]]);
+    expect(props[1]?.when).toContain("[style] c — d");
+    expect(readRun(props, { files: [], tests: [{ property: "p1", file: "x.test.ts", name: "a" }], cannot: [] }, [{ property: "p1", result: "green" }])).toEqual({
+      checked: [{ property: "p1", result: "green" }],
+      found: [{ property: "p1", for: "already_passes" }],
+    });
   });
 });
