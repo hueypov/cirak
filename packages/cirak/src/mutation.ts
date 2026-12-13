@@ -1,3 +1,4 @@
+
 /**
  * The mutation step, tea's (stages/mutation): after the checks pass and before review, code runs StrykerJS on the
  * source lines the change added. No agent sits in it.
@@ -26,6 +27,7 @@ import type { Config } from "./config.ts";
 import type { Added } from "./exam.ts";
 import { idOf, type Lives, mutantText, type Survived } from "./mutant.ts";
 import { File, onceEach } from "./testwriter.ts";
+import { fillBrief, loadBrief } from "./prompts.ts";
 
 /** Lines `from` to `to` of one file, both in, counted from 1. */
 export type Span = { readonly file: string; readonly from: number; readonly to: number };
@@ -425,7 +427,7 @@ export const readAnswered = (
   };
 };
 
-/** What the writer is sent for its mutants job (tea: brief.ts, `mutantsWriter`). Pure. */
+/** What the writer is sent for its mutants job: briefs/test-writer-mutants.md (tea: brief.ts, `mutantsWriter`). Pure. */
 export const mutantsPrompt = (ask: {
   readonly issue: string;
   readonly head: string;
@@ -434,18 +436,26 @@ export const mutantsPrompt = (ask: {
   readonly taken: ReadonlyArray<string>;
   readonly note: string | null;
 }): string =>
-  [
-    `# Mutants that survived on ${ask.issue}, at commit ${ask.head}`,
-    "You are the test writer. You read the code and write tests; you change nothing in the repository. Hand back each new file whole in the form: code commits them.",
-    "Mutation testing made small changes to the code. No test of the repository failed with these in, so a real bug of the same kind would pass too. Answer each one:",
-    "- `test`: write a test that passes on the code as it is and fails with the mutant in. Give its file and its exact name.\n- `cannot`: it changes nothing a test can see. Say why; the owner is asked.\n- `noise`: a test could tell it apart, but would only lock a detail. Say why; the owner rates it.",
-    "Never put a mutant into the code, even to try it.",
-    `## Mutants\n\n${ask.survived.map((m) => `- ${mutantText(m)}`).join("\n")}`,
-    ask.note ? `## Last time\n\n${ask.note}` : "",
-    "## What you may write\n\n" +
-      ["Only new files, and only where one of these patterns matches:", ...ask.includes.map((i) => `- \`${i}\``), "Never change a file that exists, product code or test."].join("\n") +
-      (ask.taken.length ? `\n\nThese exist already, so they are never written:\n${ask.taken.map((t) => `- \`${t}\``).join("\n")}` : ""),
-    "Answer with the form: files (each new file, path and whole text), then answers (one per mutant; the unused fields null).",
-  ]
-    .filter(Boolean)
-    .join("\n\n");
+  // tea program.ts:1490 tells the mutants step these slots.
+  fillBrief(loadBrief("test-writer-mutants"), {
+    // tea: ticketWords(at). çırak's ask carries the issue's name only.
+    ticket: ask.issue,
+    // tea: jobsList(plan). çırak's plan has no jobs or fixtures.
+    jobs: "None.",
+    // tea: decidedWords(carry). The owner's decisions are not in çırak's mutants ask.
+    decided: "None.",
+    head: ask.head,
+    // tea: the survivors as fenced JSON. çırak's own line per mutant names the same id, mutator, original and replacement.
+    survived: ask.survived.map((m) => `- ${mutantText(m)}`).join("\n"),
+    // tea: propertiesOf(carry). The plan's Properties are not in çırak's mutants ask.
+    properties: "None.",
+    includes: listedPaths(ask.includes),
+    taken: listedPaths(ask.taken),
+    // tea: settings.test_writer.run. çırak's command is config's `tests.run`, which this ask does not carry.
+    test_command: "the repo's test command",
+    // tea sends its note in place of the brief; çırak sends it with the brief.
+    last: ask.note ?? "None.",
+  });
+
+/** A list of paths, or "None.", as tea's `listed`. */
+const listedPaths = (items: ReadonlyArray<string>) => (items.length ? items.map((i) => `- \`${i}\``).join("\n") : "None.");

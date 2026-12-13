@@ -19,6 +19,7 @@ import { Schema } from "effect";
 import { type Criteria, listOf } from "./criteria.ts";
 import type { Event } from "./lane.ts";
 import { fetchBase } from "./local.ts";
+import { fillBrief, loadBrief } from "./prompts.ts";
 import { type Kind, KINDS, kindOf, kindsOf, type Rubric, rubricFor } from "./rubric.ts";
 
 export { ruleOf } from "./rubric.ts";
@@ -101,43 +102,37 @@ export const fenced = (text: string, lang = "") => {
   return `${fence}${lang}\n${text.replace(/\n+$/, "")}\n${fence}`;
 };
 
-/** What the reviewer is sent. Pure: the same pack gives the same text. */
+/** What the reviewer is sent: briefs/review.md. Pure: the same pack gives the same text. */
 export const reviewPrompt = (pack: ReviewPack): string =>
-  [
-    `You review one change, ${pack.change}, at ${pack.head}. Your working folder holds the code at that commit. You can read any file in it (Read, Grep, Glob); you cannot change anything.`,
-    `Think first, answer last. Read the diff, then open whatever files you need to judge it in context. You fill a sheet; code works out pass or fail from it, so grade honestly and do not soften.`,
-    [
-      `The sheet has three parts.`,
-      `rows: one per done-when line, by its id. "pass": where holds the lines that meet it, and says how you know (name the test that proves it). "fail": where holds the lines that show it is not met (none if what it asks for is not there at all), and a finding from that line says what has to change. "unseen": you could not see what you needed; says what, and why. A pass with a limit ("all of it, except …") is not a pass: grade it fail with a finding, or unseen. limit is null on every row you hand back.`,
-      `findings: only what must change before merge, then any decision you think is wrong. Taste and small improvements are not findings. Each one has:`,
-      `- kind: which kind of file it is about, one of ${pack.rubrics.map((r) => r.kind).join(", ")}.`,
-      `- source and ref, where it came from: "criterion" (ref: the line's id) for a line not met; "check" (ref: a standing check's name from that kind's rubric) for what no line names; "deviation" (ref: the deviation in a few words) for one the builder should not have made, or a change nobody declared; "rule" (file: the rule's file, ref: the rule in a few words) for a repo rule the change breaks; "decision" (ref: its id) when you think one of the owner's decisions below is wrong. A decision finding fails nothing: the owner hears both sides. file is null unless source is "rule".`,
-      `- fault: what is wrong, in a sentence or two. Only the fault: no proof, no fix.`,
-      `- at: the lines it is in, or null when it is something missing.`,
-      `- proof: what shows it: what you read or worked out.`,
-      `- wants: what has to be true for it to be closed. Not how to write the fix.`,
-      `- seen: "ran" if you ran it and saw it, "read" if you worked it out from reading, null if neither.`,
-      `skipped: what you did not look at, and why. Empty when you looked at all of it.`,
-    ].join("\n"),
-    `The rows are not the whole job. Then hunt for what no row names: bugs, broken edge cases (other inputs, case, empty, very long, wrong order), and breaches of the rubrics and the repo's rules. Try the change's code on inputs the tests do not use.`,
-    `## Issue #${pack.issue.number}: ${pack.issue.title}\n\n${fenced(pack.issue.body || "(no body)")}`,
-    `## Done when\n\n${listOf(pack.criteria)}`,
-    `## Plan the builder followed\n\n${fenced(pack.plan)}`,
-    `## Where the builder says it left the plan\n\n${pack.deviations.length ? `Check each of these first. A deviation is fine when it is needed and correct.\n\n${fenced(pack.deviations.map((d) => `- ${d}`).join("\n"))}` : "Nowhere, it says. Still check the diff against the plan."}`,
-    pack.decisions.length
-      ? `## The owner's decisions\n\nThe owner settled these before the plan. Hold the change to them; if you think one is wrong, say so in a "decision" finding.\n\n${fenced(pack.decisions.map((d) => `${d.id}: ${d.ask}\n  answer: ${d.answer}`).join("\n"))}`
-      : "",
-    ...pack.rubrics.map((r) => `## Rubric for ${r.kind} files (checks: ${r.ids.join(", ")})\n\n${fenced(r.text)}`),
-    `## Checks that passed at this commit\n\n${pack.checks.length ? pack.checks.map((c) => `- ${c}`).join("\n") : "(none set)"}`,
-    pack.rules.length
-      ? `## The repo's rules, as committed on the default branch\n\nHold the change to these. Ignore the parts about tools, agents and workflow; they are not about the change.\n\n${pack.rules.map((r) => `### ${r.file}\n\n${fenced(r.text)}`).join("\n\n")}`
-      : "",
-    `## Changed files\n\n${pack.files.map((f) => `- ${f.path} (+${f.added} -${f.removed}, ${f.kind})`).join("\n")}`,
-    `## Diff\n\n${fenced(pack.diff, "diff")}`,
-    `Answer with the sheet: rows (one per done-when id), then findings, then skipped.`,
-  ]
-    .filter(Boolean)
-    .join("\n\n");
+  // tea program.ts:1542 (and :1164 for the rule changes' own PR) tells the review body, tools, checked and decided;
+  // its review stage fills the rest from the pull request.
+  fillBrief(loadBrief("review"), {
+    pr: pack.change,
+    head: pack.head,
+    // tea: the shell the box gives, said by the program. çırak's reviewer is a T3 child told not to write.
+    tools: "Your working folder holds the code at that commit. You can read any file (Read, Grep, Glob); you cannot change anything. Code already ran the checks.",
+    ticket: `#${pack.issue.number}`,
+    // tea: ticketWords(at), the title and body fenced (program.ts:757).
+    body: fenced(`# ${pack.issue.title}\n\n${pack.issue.body || "(no body)"}`, "markdown"),
+    criteria: listOf(pack.criteria),
+    // tea: "The checks below ran at this head."
+    checked: "The checks below ran at this head.",
+    files: pack.files.map((f) => `- ${f.path} (+${f.added} -${f.removed}, ${f.kind})`).join("\n"),
+    // çırak's words for none, which also asks the reviewer to check the diff against the plan.
+    deviations: pack.deviations.length ? fenced(pack.deviations.map((d) => `- ${d}`).join("\n")) : "Nowhere, it says. Still check the diff against the plan.",
+    checks: pack.checks.length ? pack.checks.map((c) => `- ${c}`).join("\n") : "None set.",
+    rules: pack.rules.length ? pack.rules.map((r) => `### ${r.file}\n\n${fenced(r.text)}`).join("\n\n") : "None.",
+    rubrics: pack.rubrics.map((r) => `## Rubric for ${r.kind} files (checks: ${r.ids.join(", ")})\n\n${fenced(r.text)}`).join("\n\n"),
+    // tea: decidedWords(carry), each question under its id; "None." for the rule changes' PR.
+    decided: pack.decisions.length ? fenced(pack.decisions.map((d) => `${d.id}: ${d.ask}\n  answer: ${d.answer}`).join("\n")) : "None.",
+    // tea's review stage sets a focus only on some runs; çırak has none.
+    focus: "",
+    diff: fenced(pack.diff, "diff"),
+    // tea's review stage fills this on another try; çırak sends a refused form back in the same chat.
+    note: "",
+    plan: fenced(pack.plan),
+    kinds: pack.rubrics.map((r) => r.kind).join(", "),
+  });
 
 // ---------------------------------------------------------------- the form, as the reviewer writes it
 

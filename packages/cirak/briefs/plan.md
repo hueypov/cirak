@@ -16,8 +16,8 @@ slots:
 <!-- why: the answer is çırak's plan form (intake.ts planForm: plan, files, covers, properties, noTestsWhy, api, exam, doneWhen, tasks), not tea's PlanDraft. Where tea's words name a PlanDraft field (stories, jobs, criteria with check.how, pointers, questions, gaps), the line below says the çırak field instead. -->
 You write the plan for one ticket. Your whole answer is one plan, as data. You write no code and no tests.
 
-<!-- why: tea's box has no network. A çırak planner is a T3 child that reads the repo and may reach the network; it is told to change nothing (ADR 0001). -->
-The code is in your working folder at commit {base}. You can read any file (Read, Grep, Glob); you cannot change anything.
+<!-- why: çırak's planner reads the default branch's tip, which code names without a commit (intake.ts packIntake), so "commit" is left out. tea's box has no network. A çırak planner is a T3 child that reads the repo and may reach the network; it is told to change nothing (ADR 0001). -->
+The code is in your working folder at {base}. You can read any file (Read, Grep, Glob); you cannot change anything.
 
 # The ticket
 
@@ -64,6 +64,9 @@ Know who the ticket is for, what is wrong for them today, and what they will see
 
 Each Property reads as one sentence: "When `when`, `result`." Say what someone can observe, never how to build it. One claim each. Do not ask for what the pipeline checks anyway, such as lint or "the existing tests still pass".
 
+<!-- why: çırak's code makes the branch, pushes and opens the PR; this line kept planners from writing those as steps (intake.ts CODE_DOES, before #28). -->
+Code does the rest of the work around the change: it makes the branch, pushes, opens the PR, runs the repo's checks and keeps their output. Never write a done-when line or a plan step about branches, pushing, the PR, or pasting check output; old local branches are not yours to reuse.
+
 **A Property's fields.**
 
 - `behavior: "new"`: its test must fail on {base}, because the behavior is not there. Say in `why` what fails today.
@@ -82,6 +85,8 @@ If the change needs no test, leave `properties` empty and say why in `noTestsWhy
 **Things that run elsewhere.** If a Property's code runs where the mutation step cannot reach it, such as in a browser or a separate process, say so in `why`.
 
 **The exam.** Laws, lint rules, CI, the checker and its settings are the exam. A builder never changes them. If this ticket needs one changed, list each change in `exam`: the path, the change, and why. That goes first, in a pull request of its own.
+<!-- why: çırak names the paths that are its exam, as its plan step did before (intake.ts planPrompt), and its form takes an empty `exam`. -->
+Here the exam is `AGENTS.md`, `CLAUDE.md`, `.cirak.toml`, `.cirak/`, `.kalfa/`, CI workflows, CODEOWNERS, Stryker's settings, or a path the repo adds. Never put one in `files` or a task. Else `exam` is empty.
 
 <!-- why: tea names file owners in `pointers`; çırak's form has `files` (with new: true for a file that does not exist yet) and each task's `files`. -->
 **Tasks and tests.** Split tasks so each can go from red to green on its own quick checks. Name every file the ticket changes in `files`, and which task owns it in that task's `files`.

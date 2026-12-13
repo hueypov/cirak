@@ -6,6 +6,7 @@
 import { Schema } from "effect";
 import { patternOf } from "./codeowners.ts";
 import { type Criteria, criteriaOf } from "./criteria.ts";
+import { fillBrief, loadBrief } from "./prompts.ts";
 
 /** CODEOWNERS-style patterns; a repo adds its own with `[exam] paths`. */
 export const EXAM_PATHS = [
@@ -99,24 +100,25 @@ export const readExam = (
   return problems.length ? { refused: `fix each of these:\n${problems.map((p) => `- ${p}`).join("\n")}` } : { value: read.files };
 };
 
-/** What the exam writer is sent: each change, and on a redo what it was sent back for. Pure. */
+/** What the exam writer is sent: briefs/exam.md, each change, and on a redo what it was sent back for. Pure. */
 export const examPrompt = (ask: {
   readonly issue: string;
   readonly changes: ReadonlyArray<ExamChange>;
   readonly redo: { readonly note: string; readonly files: ReadonlyArray<{ readonly path: string; readonly text: string }> } | null;
 }): string =>
-  [
-    `# Rule changes for ${ask.issue}`,
-    "You write the rule changes the plan lists, and nothing else: they land in a pull request of their own, before any test or code, and the owner says yes to them. Your folder is the default branch; the files as they are now are there to read.",
-    "Hand back each listed file whole, as it should read after the change. A file that does not exist yet is new.",
-    `## The changes\n\n${ask.changes.map((c) => `- \`${c.path}\`: ${c.change} (why: ${c.why})`).join("\n")}`,
-    ask.redo
-      ? `## Sent back\n\nYour last version was sent back for this:\n\n${ask.redo.note}\n\nYour last version of each file, to write again on the default branch as it is now:\n\n${ask.redo.files.map((f) => `\`${f.path}\`\n\`\`\`\n${f.text}\n\`\`\``).join("\n\n")}`
-      : "",
-    "Answer with the form: files, each with its path and whole text.",
-  ]
-    .filter(Boolean)
-    .join("\n\n");
+  // tea program.ts:1089 tells the exam step ticket, changes, sent_back and folder.
+  fillBrief(loadBrief("exam"), {
+    // tea: the title and body. çırak's exam ask carries the issue's name only.
+    ticket: ask.issue,
+    // tea: listed(`${path}: ${change} (${why})`).
+    changes: ask.changes.map((c) => `- \`${c.path}\`: ${c.change} (why: ${c.why})`).join("\n"),
+    // tea: listed(redo.why), else "None." (tea's `listed` of nothing).
+    sent_back: ask.redo ? ask.redo.note : "None.",
+    // tea: folderWords(redo). çırak's redo is always written on the default branch as it is now.
+    folder: ask.redo
+      ? `Your folder is the default branch. Your last version of each file, to write again on it as it is now:\n\n${ask.redo.files.map((f) => `\`${f.path}\`\n\`\`\`\n${f.text}\n\`\`\``).join("\n\n")}`
+      : "Your folder is the default branch; the files as they are now are there to read. A file that does not exist yet is new.",
+  });
 
 /**
  * The rule changes' PR's own lines to judge it by, one per change, in the plan's order, made by code (tea:

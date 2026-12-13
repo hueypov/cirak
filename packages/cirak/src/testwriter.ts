@@ -11,6 +11,8 @@
  */
 import { Schema } from "effect";
 import { patternOf } from "./codeowners.ts";
+import { fillBrief, loadBrief } from "./prompts.ts";
+import { fenced } from "./review.ts";
 
 /** A property's id, `p<n>`, given by code in the plan's order. */
 export const PropertyId = Schema.String.pipe(Schema.check(Schema.isPattern(/^p[1-9][0-9]*$/)));
@@ -194,6 +196,10 @@ export const findingProperties = (findings: ReadonlyArray<string>): ReadonlyArra
     code: [],
   }));
 
+/** The writer's list of paths, or "None.", as tea's `listed`. */
+const listed = (items: ReadonlyArray<string>) => (items.length ? items.map((i) => `- \`${i}\``).join("\n") : "None.");
+
+/** What the test writer is sent: briefs/test-writer.md. Pure. */
 export const writerPrompt = (ask: {
   readonly issue: string;
   readonly plan: string;
@@ -205,33 +211,36 @@ export const writerPrompt = (ask: {
   readonly box: Box;
   readonly redo: { readonly note: string; readonly files: ReadonlyArray<File> } | null;
 }): string =>
-  [
-    `# Tests for ${ask.issue}`,
-    "You are the test writer. You read the code and write tests; you change nothing in the repository. Hand back each new file whole in the form: code commits them.",
-    ask.on === "default"
-      ? `Write one test for each property below, against commit ${ask.base} (the default branch, your working folder).`
-      : `A review of the build found problems. Before the builder fixes them, write one test for each below, against commit ${ask.base} (the lane's head, your working folder). The builder may not change your tests.`,
-    ask.on === "default"
-      ? "A `new` property's test must fail on that commit: the feature is not there yet. A test that imports a name the build will add cannot load before the build, and that counts as failing: that is the red the plan asks for."
-      : "A `new` property's test must fail on that commit: the problem is still there.",
-    "An `existing` property's test must pass on it: that part already works.",
-    "If no test can check a property, answer `cannot` for it, and say why. Name each test exactly as its `it`/`test` title reads, inside its file.",
-    "## The plan\n\n" + ask.plan,
-    ask.api ? `## The names the build will add\n\nA \`new\` test compiles against these:\n\n\`\`\`ts\n${ask.api}\n\`\`\`` : "",
-    "## Properties\n\n" +
-      ask.properties
-        .flatMap((p) => [`- ${p.id} (${p.behavior}): when ${p.when}, ${p.result}.`, `  Why it matters: ${p.why}`, ...p.code.map((c) => `  Checks \`${c.name}\` in \`${c.file}\``)])
-        .join("\n"),
-    "## What you may write\n\n" +
-      ["Only new files, and only where one of these patterns matches:", ...ask.box.includes.map((i) => `- \`${i}\``), "Never change a file that exists, product code or test."].join("\n") +
-      (ask.box.taken.length ? `\n\nThese exist already, so they are never written:\n${ask.box.taken.map((t) => `- \`${t}\``).join("\n")}` : ""),
-    ask.redo
-      ? `## The owner sent your last tests back\n\n${ask.redo.note}\n\nYour last files, to write again as needed:\n\n${ask.redo.files.map((f) => `\`${f.path}\`\n\`\`\`ts\n${f.text}\n\`\`\``).join("\n\n")}`
-      : "",
-    "Answer with the form: files (each new file, path and whole text), then answers (one per property: kind test with file and name, or kind cannot with why; the unused fields null).",
-  ]
-    .filter(Boolean)
-    .join("\n\n");
+  // tea program.ts:1285 (and :660 on a redo) tells the test writer these slots.
+  fillBrief(loadBrief("test-writer"), {
+    // tea: ticketWords(at). çırak's ask carries the issue's name only.
+    ticket: ask.issue,
+    // tea: `Version ${version}. ${summary}`. çırak's plan is one Markdown text.
+    plan: ask.plan,
+    // tea: jobsList(plan). çırak's plan has no jobs or fixtures.
+    jobs: "None.",
+    // tea: decidedWords(carry). The owner's decisions are not in çırak's writer ask.
+    decided: "None.",
+    base: ask.base,
+    where:
+      ask.on === "default"
+        ? `${ask.base} is the default branch. A test that imports a name the build will add cannot load before the build, and that counts as failing.`
+        : `${ask.base} is the lane's head. A review of the build found problems; before the builder fixes them, write one test for each Property below. A \`new\` one must fail there: the problem is still there. The builder may not change your tests.`,
+    // tea: the Properties as fenced JSON.
+    properties: fenced(JSON.stringify(ask.properties, null, 1), "json"),
+    // tea: the plan's interface fenced as ts, else "None.".
+    interface: ask.api === null ? "None." : fenced(ask.api, "ts"),
+    // tea: listed(plan.pointers). çırak's plan has no pointers.
+    pointers: "None.",
+    includes: listed(ask.box.includes),
+    taken: listed(ask.box.taken),
+    // tea: settings.test_writer.run. çırak's command is config's `tests.run`, which this ask does not carry.
+    test_command: "the repo's test command",
+    // tea: listed(redo.files). çırak adds the owner's note and each file's last text.
+    redo: ask.redo
+      ? `${ask.redo.note}\n\n${ask.redo.files.map((f) => `\`${f.path}\`\n${fenced(f.text, "ts")}`).join("\n\n")}`
+      : "None.",
+  });
 
 // --- The run on the base (tea: results.ts, checked.ts) ---
 

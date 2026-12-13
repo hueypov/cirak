@@ -8,16 +8,13 @@ import { repoText } from "./forge.ts";
 import { listOf } from "./criteria.ts";
 import { buildsOf, type Lane } from "./lane.ts";
 import { REPORT_SHAPE } from "./report.ts";
+import { fillBrief, loadBrief } from "./prompts.ts";
+import { fenced } from "./review.ts";
 
 export type AgentLane = Extract<Lane, { _tag: "Build" | "Fix" }>;
 
 const list = (lines: ReadonlyArray<string>) => lines.map((line) => `- ${line}`).join("\n");
 
-const COMMON = `Rules:
-- Work only in the folder \`cirak workspace\` printed for you (see the top). Never in any other checkout.
-- Read AGENTS.md (and CLAUDE.md) at the repo root first. Find decisions, glossary and patterns with \`cat .kalfa/kalfa.toml\` (or \`cirak init --facts\`, field \`records\`); read the ones your change touches.
-- Do only this step. If you cannot finish it, record Stuck with one line saying why, and stop.
-- Report in two lines at most. The record line is what counts.`;
 
 const record = (repo: Repo, issue: number, step: string, events: ReadonlyArray<string>) =>
   `Finish with exactly one of:\n${events
@@ -60,41 +57,86 @@ const taskOf = (lane: BuildLane) => {
 
 const STUCK = '{"_tag":"Stuck","reason":"<one line>"}';
 
+/** A list of lines, or "None.", as tea's `listed`. */
+const listed = (lines: ReadonlyArray<string>) => (lines.length ? list(lines) : "None.");
+
+/**
+ * build.md filled for one Build or Fix lane. tea program.ts:1372 tells the build step summary, properties, tests,
+ * interface, pointers, exam, checks, quick and decided; ticket, round and open come from `buildToTheEnd`'s ask
+ * (program.ts:1385), and branch from the working tree. `start` and `finish` are çırak's own lines. `info` is null in
+ * a follow-up: the build's chat already holds the ticket.
+ */
+const buildBrief = (
+  lane: AgentLane,
+  issue: number,
+  info: IssueInfo | null,
+  config: Config,
+  start: string,
+  finish: string,
+): string =>
+  fillBrief(loadBrief("build"), {
+    start,
+    // tea: at.url, the ticket. çırak names it by number and title.
+    ticket: info === null ? `#${issue}` : `#${issue} ${info.title}`,
+    body: info === null ? "As in your build's brief, above in this chat." : fenced(info.body || "(no body)", "markdown"),
+    // tea counts build rounds: the build is round 1, and each fix one more.
+    round: String(lane._tag === "Build" ? 1 : lane.round + 1),
+    // tea: the working tree's branch. çırak's lane branch (work.ts branchOf).
+    branch: `${config.prefix}cirak-${issue}`,
+    // tea: the plan's summary. çırak's plan is one Markdown text.
+    summary: lane.brief.plan,
+    // tea: the Properties as fenced JSON.
+    properties: lane.brief.properties.length ? fenced(JSON.stringify(lane.brief.properties, null, 1), "json") : "None.",
+    criteria: listOf(lane.brief.criteria),
+    // tea: listed(carry.exam), the test writer's files.
+    tests: listed(lane.brief.tests?.files ?? []),
+    // tea: the plan's interface fenced as ts, else "None.".
+    interface: lane.brief.api === null ? "None." : fenced(lane.brief.api, "ts"),
+    // tea: listed(plan.pointers). çırak's plan has no pointers.
+    pointers: "None.",
+    exam: listed(lane.brief.tests?.files ?? []),
+    // tea: listed(settings.build.checks).
+    checks: listed(config.checks.map((c) => `\`${c.run.join(" ")}\``)),
+    // tea: the mutation step's test command. çırak's is `tests.run`.
+    quick: config.tests.run === null ? "the repo's tests" : config.tests.run.join(" "),
+    // tea: carry.open, what the last review left open. çırak's Fix lane carries its problem.
+    open: lane._tag === "Fix" ? problemOf(lane) : "None.",
+    // tea: decidedWords(carry). çırak's lane brief does not carry the owner's decisions.
+    decided: "None.",
+    finish,
+  });
+
 export const briefOf = (lane: AgentLane, repo: Repo, issue: number, info: IssueInfo, config: Config): string => {
-  const head = `You are one step of çırak's lane for ${info.url}\nIssue: ${info.title}\n\nFirst run \`cirak workspace --repo ${repoText(repo)} --issue ${issue} --step ${lane._tag}\` and \`cd\` into the folder it prints. It is your own fresh copy of the repo.\n`;
+  const head = `You are one step of çırak's lane for ${info.url}\nIssue: ${info.title}\n\nFirst run \`cirak workspace --repo ${repoText(repo)} --issue ${issue} --step ${lane._tag}\` and \`cd\` into the folder it prints. It is your own fresh copy of the repo.`;
   const r = (events: ReadonlyArray<string>) => record(repo, issue, lane._tag, [...events, STUCK]);
 
   switch (lane._tag) {
     case "Build":
-      return `${head}
-Step: BUILD. ${taskOf(lane)}Make the checks pass, and commit:
-${list(config.checks.map((c) => `\`${c.run.join(" ")}\``))}
-Do not push and do not open a PR: code saves your commits${buildsOf(lane.brief) > 1 ? ", starts the next task from them" : ""}, and opens the PR once checks and review pass. When it is committed, write a report file outside the repo (for example \`/tmp/cirak-${issue}-build.json\`):
+      return buildBrief(
+        lane,
+        issue,
+        info,
+        config,
+        `${head}\n\nStep: BUILD. ${taskOf(lane)}`,
+        `Make the checks pass, and commit. Do not push and do not open a PR: code saves your commits${buildsOf(lane.brief) > 1 ? ", starts the next task from them" : ""}, and opens the PR once checks and review pass. When it is committed, write a report file outside the repo (for example \`/tmp/cirak-${issue}-build.json\`):
   ${REPORT_SHAPE}
 ${DEVIATIONS}
 Then run
   \`cirak built --repo ${repoText(repo)} --issue ${issue} --report-file <that file>\`
 It saves your commits on the lane. If it refuses, do what it says and run it again.
-Done when:
-${listOf(lane.brief.criteria)}
-Plan:
-${lane.brief.plan}
 
-${COMMON}
-
-If you cannot finish, instead: ${r([])}`;
+If you cannot finish, instead: ${r([])}`,
+      );
 
     case "Fix":
-      return `${head}
-Step: FIX, round ${lane.round} of ${config.rounds}. Your copy is at the lane's head${lane.pr === null ? "" : ` (PR #${lane.pr})`}. Do not push: code does. Fix the problem below at its root, make the checks pass, and commit. ${fixedLine(repo, issue)}
-${problemOf(lane)}
-Done when:
-${listOf(lane.brief.criteria)}
-
-${COMMON}
-
-If you cannot finish, instead: ${r([])}`;
-
+      return buildBrief(
+        lane,
+        issue,
+        info,
+        config,
+        `${head}\n\nStep: FIX, round ${lane.round} of ${config.rounds}. Your copy is at the lane's head${lane.pr === null ? "" : ` (PR #${lane.pr})`}. Fix the problem under "What the last review left open" at its root, make the checks pass, and commit.`,
+        `${fixedLine(repo, issue)}\n\nIf you cannot finish, instead: ${r([])}`,
+      );
   }
 };
 
@@ -129,13 +171,12 @@ export const followUpOf = (
   config: Config,
 ): { readonly followUp?: { readonly chatOf: "Build"; readonly message: string } } => {
   if (lane._tag !== "Fix" || config.agents.fix.model !== config.agents.build.model) return {};
+  // tea tells build.md again each round (program.ts:1372), so the follow-up is the whole brief, in the build's chat.
+  const start = `Step: FIX, round ${lane.round} of ${config.rounds}${lane.pr === null ? "" : `, on PR #${lane.pr}`}, from your build. Go back to the folder you built in (\`cd\` into it). Fix the problem under "What the last review left open" at its root, make the checks pass, and commit.`;
   return {
     followUp: {
       chatOf: "Build",
-      message: `Step: FIX, round ${lane.round} of ${config.rounds}${lane.pr === null ? "" : `, on PR #${lane.pr}`}, from your build. Go back to the folder you built in (\`cd\` into it). Fix the problem below at its root, make the checks pass, and commit. ${fixedLine(repo, issue)}
-${problemOf(lane)}
-
-The same rules as before. If you cannot finish, instead: ${record(repo, issue, "Fix", [STUCK])}`,
+      message: buildBrief(lane, issue, null, config, start, `${fixedLine(repo, issue)}\n\nIf you cannot finish, instead: ${record(repo, issue, "Fix", [STUCK])}`),
     },
   };
 };
