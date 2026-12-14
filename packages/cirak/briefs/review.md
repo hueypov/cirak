@@ -124,7 +124,8 @@ Use the judgment each asks for. Leave out its steps about posting and labels. Wh
 - `kind`: the one review it belongs to, one of {kinds}.
 <!-- why: tea's `from` is one field; çırak's form splits it into `source`, `ref` and `file` (review.ts Found). -->
 - `source` and `ref`: where it came from. `"criterion"` (ref: the criterion's id), `"check"` (ref: a standing check's name from that kind's rubric), `"deviation"` (ref: the deviation in a few words), `"rule"` (ref: the rule in a few words), or `"decision"` (ref: the question's id).
-- `file`: for a rule, its file: `CLAUDE.md` or `AGENTS.md`, the repository's top-level rule files. A rule from any other file is a standing check. Else null.
+<!-- why: tea names `CLAUDE.md` or `AGENTS.md` here. çırak sends and accepts its own rule files, which add `.kalfa/kalfa.toml` (review.ts RULE_FILES), so the line points at the files under # The rules. -->
+- `file`: for a rule, its file: one of the rule files under # The rules. A rule from any other file is a standing check. Else null.
 - `fault`: what is wrong, in a sentence or two. No proof and no fix.
 - `at`: the lines, or null when it is something missing.
 - `proof`: what shows it: the input and what came out.

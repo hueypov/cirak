@@ -1,4 +1,3 @@
-
 /**
  * The mutation step, tea's (stages/mutation): after the checks pass and before review, code runs StrykerJS on the
  * source lines the change added. No agent sits in it.
