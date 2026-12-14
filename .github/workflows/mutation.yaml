@@ -1,0 +1,162 @@
+# Mutation, as tea runs it: advice only. Stryker mutates the source lines this PR changed, incrementally,
+# writes a summary and uploads its report. It never fails on the score.
+name: mutation
+
+on:
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  mutation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
+        with:
+          version: 10
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 26
+          cache: pnpm
+
+      - name: install
+        run: pnpm install --frozen-lockfile
+
+      # The changed source lines: added or changed .ts lines under packages/cirak/src, tests left out,
+      # as Stryker's mutate ranges (path:from-to).
+      - name: changed lines
+        id: lines
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          node --input-type=module -e '
+          import { execFileSync } from "node:child_process";
+          import { appendFileSync, writeFileSync } from "node:fs";
+          const git = (...a) => execFileSync("git", a, { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+          const base = git("merge-base", process.env.BASE, process.env.HEAD).trim();
+          const diff = git("diff", "--unified=0", "--no-color", "--diff-filter=AM", base, process.env.HEAD, "--", "packages/cirak/src");
+          const mutate = [];
+          let file = null;
+          for (const line of diff.split("\n")) {
+            if (line.startsWith("+++ ")) {
+              const path = line.slice(4).replace(/^b\//, "");
+              file = /\.ts$/.test(path) && !/\.test\.ts$/.test(path) ? path : null;
+              continue;
+            }
+            const hunk = /^@@ -\S+ \+(\d+)(?:,(\d+))? @@/.exec(line);
+            if (file === null || hunk === null) continue;
+            const from = Number(hunk[1]);
+            const count = hunk[2] === undefined ? 1 : Number(hunk[2]);
+            if (count > 0) mutate.push(`${file}:${from}-${from + count - 1}`);
+          }
+          writeFileSync(process.env.RUNNER_TEMP + "/mutate.json", JSON.stringify(mutate));
+          appendFileSync(process.env.GITHUB_OUTPUT, `count=${mutate.length}\n`);
+          '
+
+      - name: nothing to mutate
+        if: steps.lines.outputs.count == '0'
+        run: echo "No source lines changed under packages/cirak/src: nothing to mutate." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: restore the incremental file
+        if: steps.lines.outputs.count != '0'
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: reports/stryker-incremental.json
+          key: stryker-incremental-${{ github.event.pull_request.number }}-${{ github.sha }}
+          restore-keys: |
+            stryker-incremental-${{ github.event.pull_request.number }}-
+
+      # Stryker, its vitest runner and its instrumenter at tea's version, added to this throwaway checkout only.
+      - name: add Stryker
+        if: steps.lines.outputs.count != '0'
+        run: >-
+          pnpm --filter @hueypov/cirak add -D --silent
+          @stryker-mutator/core@10.1.1
+          @stryker-mutator/vitest-runner@10.1.1
+          @stryker-mutator/instrumenter@10.1.1
+
+      # From the repo's root, as tea runs it: the sandbox is the whole repo. Vitest runs in the package.
+      - name: Stryker
+        if: steps.lines.outputs.count != '0'
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          echo '{}' > "$RUNNER_TEMP/no-tsconfig.json"
+          node --input-type=module -e '
+          import { readFileSync, writeFileSync } from "node:fs";
+          const temp = process.env.RUNNER_TEMP;
+          writeFileSync(temp + "/stryker.json", JSON.stringify({
+            testRunner: "vitest",
+            vitest: { dir: "packages/cirak" },
+            plugins: ["@stryker-mutator/vitest-runner", process.cwd() + "/packages/cirak/src/arid.ts"],
+            ignorers: ["arid"],
+            coverageAnalysis: "perTest",
+            mutate: JSON.parse(readFileSync(temp + "/mutate.json", "utf8")),
+            incremental: true,
+            incrementalFile: "reports/stryker-incremental.json",
+            reporters: ["clear-text", "json", "html"],
+            jsonReporter: { fileName: "reports/mutation/mutation.json" },
+            htmlReporter: { fileName: "reports/mutation/mutation.html" },
+            tempDirName: temp + "/stryker-tmp",
+            // Stryker rewrites a tsconfig with TypeScript s JavaScript API, which TypeScript 7 does not have.
+            tsconfigFile: temp + "/no-tsconfig.json",
+            concurrency: 2,
+            timeoutMS: 60000,
+            thresholds: { high: 80, low: 60, break: null },
+          }));
+          '
+          packages/cirak/node_modules/.bin/stryker run "$RUNNER_TEMP/stryker.json"
+
+      - name: summary
+        if: always() && steps.lines.outputs.count != '0'
+        run: |
+          node --input-type=module -e '
+          import { appendFileSync, existsSync, readFileSync } from "node:fs";
+          const out = (s) => appendFileSync(process.env.GITHUB_STEP_SUMMARY, s + "\n");
+          const path = "reports/mutation/mutation.json";
+          out("## Mutation (advice only)");
+          if (!existsSync(path)) { out("Stryker wrote no report; see the Stryker step log."); process.exit(0); }
+          const report = JSON.parse(readFileSync(path, "utf8"));
+          const count = {};
+          const lived = [];
+          for (const [file, entry] of Object.entries(report.files)) for (const m of entry.mutants) {
+            count[m.status] = (count[m.status] ?? 0) + 1;
+            if (m.status === "Survived" || m.status === "NoCoverage") lived.push(`| ${file}:${m.location.start.line} | ${m.mutatorName} | ${m.status} |`);
+          }
+          const killed = (count.Killed ?? 0) + (count.Timeout ?? 0);
+          const graded = killed + (count.Survived ?? 0) + (count.NoCoverage ?? 0);
+          out(`Killed ${killed} of ${graded}` + (graded > 0 ? ` (${Math.round((100 * killed) / graded)}%)` : "") + ".");
+          out("");
+          out("| status | mutants |");
+          out("| --- | --- |");
+          for (const [s, n] of Object.entries(count)) out(`| ${s} | ${n} |`);
+          if (lived.length > 0) {
+            out("");
+            out("### Lived");
+            out("| where | mutator | status |");
+            out("| --- | --- | --- |");
+            for (const row of lived) out(row);
+          }
+          '
+
+      - name: upload the report
+        if: always() && steps.lines.outputs.count != '0'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: mutation-report
+          path: reports/mutation/
+          if-no-files-found: ignore
+          retention-days: 14
