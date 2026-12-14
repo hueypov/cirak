@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { failuresOf, fileProblems, findingProperties, type Property, readRun, readWritten, type Report, resultsOf } from "./testwriter.ts";
+import { failuresOf, fileProblems, findingProperties, type Property, readRun, readWritten, type Report, resultsOf, saidOf } from "./testwriter.ts";
 
 const box = { includes: ["**/*.test.ts", "fixtures/**"], taken: ["src/a.test.ts"] };
 
@@ -37,6 +37,19 @@ describe("readWritten", () => {
     );
     expect("value" in got && got.value.tests.map((t) => t.property)).toEqual(["p1", "p2"]);
     expect("value" in got && got.value.cannot).toEqual([{ property: "p3", why: "UI only" }]);
+  });
+
+  it("keeps the writer's plants and gaps, and puts them in the commit's words", () => {
+    const got = readWritten(
+      { files: [], answers: [answer("p1", "cannot", { why: "a" }), answer("p2", "cannot", { why: "b" }), answer("p3", "cannot", { why: "c" })], plants: ["plant x breaks law y"], gaps: [" no notes ", " "] },
+      properties,
+      box,
+    );
+    const drafted = "value" in got ? got.value : null;
+    expect(drafted?.plants).toEqual(["plant x breaks law y"]);
+    expect(drafted?.gaps).toEqual(["no notes"]);
+    expect(saidOf(drafted!)).toBe("\n\nPlants:\n- plant x breaks law y\n\nGaps:\n- no notes");
+    expect(saidOf({ gaps: [] })).toBe("");
   });
   it("refuses a property with no answer, or two", () => {
     const got = readWritten({ files: [], answers: [answer("p1", "cannot", { why: "a" }), answer("p1", "cannot", { why: "b" }), answer("p9", "cannot", { why: "c" })] }, properties, box);
@@ -97,7 +110,7 @@ describe("findingProperties", () => {
     const props = findingProperties(["[bug] a — b", "[style] c — d"]);
     expect(props.map((p) => [p.id, p.behavior])).toEqual([["p1", "new"], ["p2", "new"]]);
     expect(props[1]?.when).toContain("[style] c — d");
-    expect(readRun(props, { files: [], tests: [{ property: "p1", file: "x.test.ts", name: "a" }], cannot: [] }, [{ property: "p1", result: "green" }])).toEqual({
+    expect(readRun(props, { tests: [{ property: "p1", file: "x.test.ts", name: "a" }], cannot: [] }, [{ property: "p1", result: "green" }])).toEqual({
       checked: [{ property: "p1", result: "green" }],
       found: [{ property: "p1", for: "already_passes" }],
     });

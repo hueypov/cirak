@@ -32,7 +32,7 @@ describe("reviewPrompt", () => {
   it("puts the builder's deviations before the diff, or says there are none", () => {
     const text = reviewPrompt(pack);
     expect(text).toContain("used a regex, not a parser");
-    expect(text.indexOf("left the plan")).toBeLessThan(text.indexOf("## Diff"));
+    expect(text.indexOf("# What the builder declared")).toBeLessThan(text.indexOf("# The diff"));
     expect(reviewPrompt({ ...pack, deviations: [] })).toContain("Nowhere, it says.");
   });
 

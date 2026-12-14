@@ -95,6 +95,14 @@ describe("eventOfPlan", () => {
     return "refused" in answer ? answer.refused : "";
   };
 
+  it("shows the plan's open questions and gaps to the owner", () => {
+    const question = { ask: "Name it Foo?", options: ["Foo", "Bar"], lean: "Foo", why: "users say Foo", cost: null, sure: 70, doubt: "ask a user" };
+    const answer = plan({ ...good, questions: [question], gaps: ["the notes say nothing on names"] });
+    const text = "event" in answer && answer.event._tag === "Planned" ? answer.event.plan : "";
+    expect(text).toContain("- Name it Foo? Options: Foo; Bar. Lean: Foo. Why: users say Foo Sure: 70%. Doubt: ask a user");
+    expect(text).toContain("**Gaps** the planner found\n\n- the notes say nothing on names");
+  });
+
   it("takes a plan that passes, and shows what covers each line by id", () => {
     const answer = plan(good);
     expect(answer).toHaveProperty("event._tag", "Planned");

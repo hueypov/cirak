@@ -6,18 +6,17 @@ import type { Config } from "./config.ts";
 import type { IssueInfo, Repo } from "./forge.ts";
 import { repoText } from "./forge.ts";
 import { listOf } from "./criteria.ts";
+import { pointersWords } from "./guides.ts";
 import { buildsOf, type Lane } from "./lane.ts";
+import { EXAM_PATHS } from "./exam.ts";
 import { REPORT_SHAPE } from "./report.ts";
+import { fillBrief, loadBrief } from "./prompts.ts";
+import { decidedWords, type Decision, fenced } from "./review.ts";
 
 export type AgentLane = Extract<Lane, { _tag: "Build" | "Fix" }>;
 
 const list = (lines: ReadonlyArray<string>) => lines.map((line) => `- ${line}`).join("\n");
 
-const COMMON = `Rules:
-- Work only in the folder \`cirak workspace\` printed for you (see the top). Never in any other checkout.
-- Read AGENTS.md (and CLAUDE.md) at the repo root first. Find decisions, glossary and patterns with \`cat .kalfa/kalfa.toml\` (or \`cirak init --facts\`, field \`records\`); read the ones your change touches.
-- Do only this step. If you cannot finish it, record Stuck with one line saying why, and stop.
-- Report in two lines at most. The record line is what counts.`;
 
 const record = (repo: Repo, issue: number, step: string, events: ReadonlyArray<string>) =>
   `Finish with exactly one of:\n${events
@@ -60,42 +59,106 @@ const taskOf = (lane: BuildLane) => {
 
 const STUCK = '{"_tag":"Stuck","reason":"<one line>"}';
 
-export const briefOf = (lane: AgentLane, repo: Repo, issue: number, info: IssueInfo, config: Config): string => {
-  const head = `You are one step of çırak's lane for ${info.url}\nIssue: ${info.title}\n\nFirst run \`cirak workspace --repo ${repoText(repo)} --issue ${issue} --step ${lane._tag}\` and \`cd\` into the folder it prints. It is your own fresh copy of the repo.\n`;
+/** A list of lines, or "None.", as tea's `listed`. */
+const listed = (lines: ReadonlyArray<string>) => (lines.length ? list(lines) : "None.");
+
+/**
+ * build.md filled for one Build or Fix lane. tea program.ts:1372 tells the build step summary, properties, tests,
+ * interface, pointers, exam, checks, quick and decided; ticket, round and open come from `buildToTheEnd`'s ask
+ * (program.ts:1385). tea's branch slot is left out: çırak's copy is detached (build.md says why). `start` and `finish` are çırak's own lines. `info` is null in
+ * a follow-up: the build's chat already holds the ticket.
+ */
+const buildBrief = (
+  lane: AgentLane,
+  issue: number,
+  info: IssueInfo | null,
+  config: Config,
+  start: string,
+  finish: string,
+  decisions: ReadonlyArray<Decision>,
+): string =>
+  fillBrief(loadBrief("build"), {
+    start,
+    // tea: at.url, the ticket. çırak names it by number and title.
+    ticket: info === null ? `#${issue}` : `#${issue} ${info.title}`,
+    body: info === null ? "As in your build's brief, above in this chat." : fenced(info.body || "(no body)", "markdown"),
+    // tea counts build rounds: the build is round 1, and each fix one more.
+    round: String(lane._tag === "Build" ? 1 : lane.round + 1),
+    // tea: the plan's summary. çırak's plan is one Markdown text.
+    summary: lane.brief.plan,
+    // tea: the Properties as fenced JSON.
+    properties: lane.brief.properties.length ? fenced(JSON.stringify(lane.brief.properties, null, 1), "json") : "None.",
+    criteria: listOf(lane.brief.criteria),
+    // tea: listed(carry.exam), the test writer's files.
+    tests: listed(lane.brief.tests?.files ?? []),
+    // tea: the plan's interface fenced as ts, else "None.".
+    interface: lane.brief.api === null ? "None." : fenced(lane.brief.api, "ts"),
+    // tea: listed(pointers.map((p) => `${p.at}: ${p.why}`)) (program.ts:1377).
+    pointers: pointersWords(lane.brief.pointers ?? []),
+    // çırak's data differs: to tea's test files it adds its own exam paths and the repo's `[exam] paths` (exam.ts
+    // EXAM_PATHS), which judge the work too, so a change to them waits on the owner's yes. The owner decided on
+    // 2026-12-14 ("build and review form fields, and the exam slot") that this slot may go past tea this way.
+    // tea: listed(carry.exam), the test writer's and mutants' files (program.ts:1378).
+    exam: listed([...new Set([...(lane.brief.tests?.files ?? []), ...EXAM_PATHS, ...config.exam])]),
+    // tea: listed(settings.build.checks).
+    checks: listed(config.checks.map((c) => `\`${c.run.join(" ")}\``)),
+    // tea: the mutation step's test command. çırak's is `tests.run`.
+    quick: config.tests.run === null ? "the repo's tests" : config.tests.run.join(" "),
+    // tea: carry.open, what the last review left open. çırak's Fix lane carries its problem.
+    open: lane._tag === "Fix" ? problemOf(lane) : "None.",
+    how_to_close: closeOf(lane),
+    // tea: decidedWords(carry).
+    decided: decidedWords(decisions),
+    finish,
+  });
+
+/** `decisions`: what the owner decided before the plan (review.ts decisionsOf). */
+export const briefOf = (lane: AgentLane, repo: Repo, issue: number, info: IssueInfo, config: Config, decisions: ReadonlyArray<Decision>): string => {
+  const head = `You are one step of çırak's lane for ${info.url}\nIssue: ${info.title}\n\nFirst run \`cirak workspace --repo ${repoText(repo)} --issue ${issue} --step ${lane._tag}\` and \`cd\` into the folder it prints. It is your own fresh copy of the repo.`;
   const r = (events: ReadonlyArray<string>) => record(repo, issue, lane._tag, [...events, STUCK]);
 
   switch (lane._tag) {
     case "Build":
-      return `${head}
-Step: BUILD. ${taskOf(lane)}Make the checks pass, and commit:
-${list(config.checks.map((c) => `\`${c.run.join(" ")}\``))}
-Do not push and do not open a PR: code saves your commits${buildsOf(lane.brief) > 1 ? ", starts the next task from them" : ""}, and opens the PR once checks and review pass. When it is committed, write a report file outside the repo (for example \`/tmp/cirak-${issue}-build.json\`):
+      return buildBrief(
+        lane,
+        issue,
+        info,
+        config,
+        `${head}\n\nStep: BUILD. ${taskOf(lane)}`,
+        `Make the checks pass, and commit. Do not push and do not open a PR: code saves your commits${buildsOf(lane.brief) > 1 ? ", starts the next task from them" : ""}, and opens the PR once checks and review pass. When it is committed, write a report file outside the repo (for example \`/tmp/cirak-${issue}-build.json\`):
   ${REPORT_SHAPE}
 ${DEVIATIONS}
 Then run
   \`cirak built --repo ${repoText(repo)} --issue ${issue} --report-file <that file>\`
 It saves your commits on the lane. If it refuses, do what it says and run it again.
-Done when:
-${listOf(lane.brief.criteria)}
-Plan:
-${lane.brief.plan}
 
-${COMMON}
-
-If you cannot finish, instead: ${r([])}`;
+If you cannot finish, instead: ${r([])}`,
+        decisions,
+      );
 
     case "Fix":
-      return `${head}
-Step: FIX, round ${lane.round} of ${config.rounds}. Your copy is at the lane's head${lane.pr === null ? "" : ` (PR #${lane.pr})`}. Do not push: code does. Fix the problem below at its root, make the checks pass, and commit. ${fixedLine(repo, issue)}
-${problemOf(lane)}
-Done when:
-${listOf(lane.brief.criteria)}
-
-${COMMON}
-
-If you cannot finish, instead: ${r([])}`;
-
+      return buildBrief(
+        lane,
+        issue,
+        info,
+        config,
+        `${head}\n\nStep: FIX, round ${lane.round} of ${config.rounds}. Your copy is at the lane's head${lane.pr === null ? "" : ` (PR #${lane.pr})`}. Fix the problem under "What the last review left open" at its root, make the checks pass, and commit.`,
+        `${fixedLine(repo, issue)}\n\nIf you cannot finish, instead: ${r([])}`,
+        decisions,
+      );
   }
+};
+
+/**
+ * How to close what is open. Only a review's findings are a reviewer's claims, to reproduce first and dispute if they
+ * do not hold: this is tea's line (tea build.md:66). The report's `disputed` lines become notes (report.ts), which
+ * reach the reviewer but never declare a test change. Failed checks, CI and a merge conflict are facts code saw, so they are fixed at their root.
+ */
+const closeOf = (lane: AgentLane): string => {
+  if (lane._tag === "Build") return "Nothing is open on the first build.";
+  return lane.problem.from === "review"
+    ? "Each of these is a claim. Reproduce it first, because a reviewer can be wrong. If it does not hold, say so under `disputed`, with what you ran to see that, and leave that code alone. Close the rest. Change only what closing them needs."
+    : "Fix it at its root. Change only what fixing it needs.";
 };
 
 type FixLane = Extract<Lane, { _tag: "Fix" }>;
@@ -127,15 +190,15 @@ export const followUpOf = (
   repo: Repo,
   issue: number,
   config: Config,
+  decisions: ReadonlyArray<Decision>,
 ): { readonly followUp?: { readonly chatOf: "Build"; readonly message: string } } => {
   if (lane._tag !== "Fix" || config.agents.fix.model !== config.agents.build.model) return {};
+  // tea tells build.md again each round (program.ts:1372), so the follow-up is the whole brief, in the build's chat.
+  const start = `Step: FIX, round ${lane.round} of ${config.rounds}${lane.pr === null ? "" : `, on PR #${lane.pr}`}, from your build. Go back to the folder you built in (\`cd\` into it). Fix the problem under "What the last review left open" at its root, make the checks pass, and commit.`;
   return {
     followUp: {
       chatOf: "Build",
-      message: `Step: FIX, round ${lane.round} of ${config.rounds}${lane.pr === null ? "" : `, on PR #${lane.pr}`}, from your build. Go back to the folder you built in (\`cd\` into it). Fix the problem below at its root, make the checks pass, and commit. ${fixedLine(repo, issue)}
-${problemOf(lane)}
-
-The same rules as before. If you cannot finish, instead: ${record(repo, issue, "Fix", [STUCK])}`,
+      message: buildBrief(lane, issue, null, config, start, `${fixedLine(repo, issue)}\n\nIf you cannot finish, instead: ${record(repo, issue, "Fix", [STUCK])}`, decisions),
     },
   };
 };

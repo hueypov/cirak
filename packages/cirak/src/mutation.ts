@@ -24,8 +24,11 @@ import { IGNORER } from "./arid.ts";
 import { run } from "./check.ts";
 import type { Config } from "./config.ts";
 import type { Added } from "./exam.ts";
+import { type Job, jobsWords } from "./guides.ts";
 import { idOf, type Lives, mutantText, type Survived } from "./mutant.ts";
-import { File, onceEach } from "./testwriter.ts";
+import { decidedWords, type Decision, fenced, type Ticket } from "./review.ts";
+import { File, onceEach, type Property, saidLines, testCommandWords, ticketSlot } from "./testwriter.ts";
+import { fillBrief, loadBrief } from "./prompts.ts";
 
 /** Lines `from` to `to` of one file, both in, counted from 1. */
 export type Span = { readonly file: string; readonly from: number; readonly to: number };
@@ -357,7 +360,8 @@ const MutantAnswer = Schema.Struct({
   why: Schema.NullOr(Schema.String),
 });
 
-const Answered = Schema.Struct({ files: Schema.Array(File), answers: Schema.Array(MutantAnswer) });
+/** `gaps` is tea's (test-writer-mutants.md): what the brief left unclear. Missing in a form from before #28. */
+const Answered = Schema.Struct({ files: Schema.Array(File), answers: Schema.Array(MutantAnswer), gaps: Schema.optionalKey(Schema.Array(Schema.String)) });
 const decodeAnswered = Schema.decodeUnknownSync(Answered);
 
 export const mutantsForm = {
@@ -382,8 +386,9 @@ export const mutantsForm = {
         additionalProperties: false,
       },
     },
+    gaps: { type: "array", items: { type: "string" } },
   },
-  required: ["files", "answers"],
+  required: ["files", "answers", "gaps"],
   additionalProperties: false,
 } as const;
 
@@ -393,6 +398,8 @@ export type MutantsDrafted = {
   readonly tests: ReadonlyArray<{ readonly mutant: string; readonly file: string; readonly test: string }>;
   readonly cannot: ReadonlyArray<Lives>;
   readonly noise: ReadonlyArray<Lives>;
+  /** What the brief left unclear, and what the writer did. */
+  readonly gaps: ReadonlyArray<string>;
 };
 
 /** Reads the writer's answers, or every problem with them: the box's wall, and one answer per mutant. Pure. */
@@ -423,31 +430,52 @@ export const readAnswered = (
       tests: answers.flatMap((a) => (a.answer === "test" ? [{ mutant: a.id, file: a.file!, test: a.test!.trim() }] : [])),
       cannot: lives("cannot"),
       noise: lives("noise"),
+      gaps: saidLines(read.gaps),
     },
   };
 };
 
-/** What the writer is sent for its mutants job (tea: brief.ts, `mutantsWriter`). Pure. */
+/** What the writer is sent for its mutants job: briefs/test-writer-mutants.md (tea: brief.ts, `mutantsWriter`). Pure. */
 export const mutantsPrompt = (ask: {
   readonly issue: string;
+  /** The issue's title and text, from the forge. */
+  readonly ticket?: Ticket;
   readonly head: string;
   readonly survived: ReadonlyArray<Survived>;
+  /** The plan's Properties, so an answer can name what a mutant touches. Missing: none (tea: `carry.plan?.properties ?? []`). */
+  readonly properties?: ReadonlyArray<Property>;
+  /** What the owner decided before the plan. Missing: none (tea: `carry.decided?.questions ?? []`). */
+  readonly decisions?: ReadonlyArray<Decision>;
+  /** The plan's jobs. Missing: none (tea: `jobsList(carry.plan)` of no plan). */
+  readonly jobs?: ReadonlyArray<Job>;
   readonly includes: ReadonlyArray<string>;
   readonly taken: ReadonlyArray<string>;
+  /** The repo's test command, config's `tests.run`. Missing: none (tea: `settings.test_writer?.run ?? []`). */
+  readonly testCommand?: ReadonlyArray<string> | null;
   readonly note: string | null;
-}): string =>
-  [
-    `# Mutants that survived on ${ask.issue}, at commit ${ask.head}`,
-    "You are the test writer. You read the code and write tests; you change nothing in the repository. Hand back each new file whole in the form: code commits them.",
-    "Mutation testing made small changes to the code. No test of the repository failed with these in, so a real bug of the same kind would pass too. Answer each one:",
-    "- `test`: write a test that passes on the code as it is and fails with the mutant in. Give its file and its exact name.\n- `cannot`: it changes nothing a test can see. Say why; the owner is asked.\n- `noise`: a test could tell it apart, but would only lock a detail. Say why; the owner rates it.",
-    "Never put a mutant into the code, even to try it.",
-    `## Mutants\n\n${ask.survived.map((m) => `- ${mutantText(m)}`).join("\n")}`,
-    ask.note ? `## Last time\n\n${ask.note}` : "",
-    "## What you may write\n\n" +
-      ["Only new files, and only where one of these patterns matches:", ...ask.includes.map((i) => `- \`${i}\``), "Never change a file that exists, product code or test."].join("\n") +
-      (ask.taken.length ? `\n\nThese exist already, so they are never written:\n${ask.taken.map((t) => `- \`${t}\``).join("\n")}` : ""),
-    "Answer with the form: files (each new file, path and whole text), then answers (one per mutant; the unused fields null).",
-  ]
-    .filter(Boolean)
-    .join("\n\n");
+}): string => {
+  const properties = ask.properties ?? [];
+  // tea program.ts:1490 (the `mutants` step) tells the mutants step these slots. (:660 is the test writer's redo.)
+  return fillBrief(loadBrief("test-writer-mutants"), {
+    // tea: ticketWords(at), the title and body fenced (program.ts:757).
+    ticket: ticketSlot(ask),
+    // tea: jobsList(plan).
+    jobs: jobsWords(ask.jobs ?? []),
+    // tea: decidedWords(carry).
+    decided: decidedWords(ask.decisions ?? []),
+    head: ask.head,
+    // tea: the survivors as fenced JSON. çırak's own line per mutant names the same id, mutator, original and replacement.
+    survived: ask.survived.map((m) => `- ${mutantText(m)}`).join("\n"),
+    // tea: propertiesOf(carry, 1), fenced as JSON. çırak says "None." for a plan with none, as its build brief does.
+    properties: properties.length ? fenced(JSON.stringify(properties, null, 1), "json") : "None.",
+    includes: listedPaths(ask.includes),
+    taken: listedPaths(ask.taken),
+    // tea: settings.test_writer.run, joined. çırak's repo may set none: see testCommandWords.
+    test_command: testCommandWords(ask.testCommand),
+    // tea sends its note in place of the brief; çırak sends it with the brief.
+    last: ask.note ?? "None.",
+  });
+};
+
+/** A list of paths, or "None.", as tea's `listed`. */
+const listedPaths = (items: ReadonlyArray<string>) => (items.length ? items.map((i) => `- \`${i}\``).join("\n") : "None.");

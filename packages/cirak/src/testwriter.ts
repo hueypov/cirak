@@ -11,6 +11,9 @@
  */
 import { Schema } from "effect";
 import { patternOf } from "./codeowners.ts";
+import { type Job, jobsWords, type Pointer, pointersWords } from "./guides.ts";
+import { fillBrief, loadBrief } from "./prompts.ts";
+import { decidedWords, type Decision, fenced, type Ticket, ticketWords } from "./review.ts";
 
 /** A property's id, `p<n>`, given by code in the plan's order. */
 export const PropertyId = Schema.String.pipe(Schema.check(Schema.isPattern(/^p[1-9][0-9]*$/)));
@@ -40,7 +43,16 @@ const Answer = Schema.Struct({
   why: Schema.NullOr(Schema.String),
 });
 
-export const Written = Schema.Struct({ files: Schema.Array(File), answers: Schema.Array(Answer) });
+/**
+ * `plants` and `gaps` are tea's (test-writer.md): a sentence per law's planted fault, and what was unclear. Missing in a
+ * form from before #28.
+ */
+export const Written = Schema.Struct({
+  files: Schema.Array(File),
+  answers: Schema.Array(Answer),
+  plants: Schema.optionalKey(Schema.Array(Schema.String)),
+  gaps: Schema.optionalKey(Schema.Array(Schema.String)),
+});
 export type Written = typeof Written.Type;
 
 const fileForm = {
@@ -73,8 +85,10 @@ export const writerForm = {
         additionalProperties: false,
       },
     },
+    plants: { type: "array", items: { type: "string" } },
+    gaps: { type: "array", items: { type: "string" } },
   },
-  required: ["files", "answers"],
+  required: ["files", "answers", "plants", "gaps"],
   additionalProperties: false,
 } as const;
 
@@ -136,7 +150,23 @@ export type Drafted = {
   readonly files: ReadonlyArray<File>;
   readonly tests: ReadonlyArray<Named>;
   readonly cannot: ReadonlyArray<{ readonly property: string; readonly why: string }>;
+  /** One sentence per law: its planted fault's test, and the law it must break. */
+  readonly plants: ReadonlyArray<string>;
+  /** What the brief or the repo's notes left unclear, and what the writer did. */
+  readonly gaps: ReadonlyArray<string>;
 };
+
+/** Each non-empty line, trimmed. Pure. */
+export const saidLines = (lines: ReadonlyArray<string> | undefined): ReadonlyArray<string> => (lines ?? []).map((l) => l.trim()).filter(Boolean);
+
+/** What the writer said beside its tests, for the commit that keeps them: its plants and its gaps. Pure. */
+export const saidOf = (said: { readonly plants?: ReadonlyArray<string>; readonly gaps: ReadonlyArray<string> }): string =>
+  [
+    ...(said.plants?.length ? [`Plants:\n${said.plants.map((p) => `- ${p}`).join("\n")}`] : []),
+    ...(said.gaps.length ? [`Gaps:\n${said.gaps.map((g) => `- ${g}`).join("\n")}`] : []),
+  ]
+    .map((part) => `\n\n${part}`)
+    .join("");
 
 const decodeWritten = Schema.decodeUnknownSync(Written);
 
@@ -175,6 +205,8 @@ export const readWritten = (
       files: w.files,
       tests: answers.flatMap((a) => (a.kind === "test" ? [{ property: a.id, file: a.file!, name: a.name!.trim() }] : [])),
       cannot: answers.flatMap((a) => (a.kind === "cannot" ? [{ property: a.id, why: a.why!.trim() }] : [])),
+      plants: saidLines(w.plants),
+      gaps: saidLines(w.gaps),
     },
   };
 };
@@ -194,44 +226,73 @@ export const findingProperties = (findings: ReadonlyArray<string>): ReadonlyArra
     code: [],
   }));
 
+/** The writer's list of paths, or "None.", as tea's `listed`. */
+const listed = (items: ReadonlyArray<string>) => (items.length ? items.map((i) => `- \`${i}\``).join("\n") : "None.");
+
+/**
+ * How code runs the writer's tests, for the brief's `test_command` slot (tea: settings.test_writer.run, joined). Pure.
+ * With none set, the words are "the repo's tests", never an empty command: the owner decided on 2026-12-14 that
+ * these prompts use the same words as buildBrief's `quick` slot (briefs.ts), not words of their own.
+ */
+export const testCommandWords = (command: ReadonlyArray<string> | null | undefined): string =>
+  `\`${command && command.length ? command.join(" ") : "the repo's tests"}\``;
+
+/** The ticket slot: the issue's title and text, fenced; an ask with none names the issue only. Pure. */
+export const ticketSlot = (ask: { readonly issue: string; readonly ticket?: Ticket }): string =>
+  ask.ticket === undefined ? ask.issue : ticketWords(ask.ticket);
+
+/** What the test writer is sent: briefs/test-writer.md. Pure. */
 export const writerPrompt = (ask: {
   readonly issue: string;
+  /** The issue's title and text, from the forge. */
+  readonly ticket?: Ticket;
   readonly plan: string;
   readonly base: string;
   /** Where `base` is: the default branch (tests first), or the lane's head (tests for a review's findings). */
   readonly on: "default" | "head";
   readonly properties: ReadonlyArray<Property>;
+  /** What the owner decided before the plan. */
+  readonly decisions: ReadonlyArray<Decision>;
   readonly api: string | null;
+  /** The plan's places worth reading. Missing: none (tea: `carry.plan?.pointers ?? []`). */
+  readonly pointers?: ReadonlyArray<Pointer>;
+  /** The plan's jobs. Missing: none. */
+  readonly jobs?: ReadonlyArray<Job>;
   readonly box: Box;
+  /** The repo's test command, config's `tests.run`: null when the repo sets none. */
+  readonly testCommand: ReadonlyArray<string> | null;
   readonly redo: { readonly note: string; readonly files: ReadonlyArray<File> } | null;
 }): string =>
-  [
-    `# Tests for ${ask.issue}`,
-    "You are the test writer. You read the code and write tests; you change nothing in the repository. Hand back each new file whole in the form: code commits them.",
-    ask.on === "default"
-      ? `Write one test for each property below, against commit ${ask.base} (the default branch, your working folder).`
-      : `A review of the build found problems. Before the builder fixes them, write one test for each below, against commit ${ask.base} (the lane's head, your working folder). The builder may not change your tests.`,
-    ask.on === "default"
-      ? "A `new` property's test must fail on that commit: the feature is not there yet. A test that imports a name the build will add cannot load before the build, and that counts as failing: that is the red the plan asks for."
-      : "A `new` property's test must fail on that commit: the problem is still there.",
-    "An `existing` property's test must pass on it: that part already works.",
-    "If no test can check a property, answer `cannot` for it, and say why. Name each test exactly as its `it`/`test` title reads, inside its file.",
-    "## The plan\n\n" + ask.plan,
-    ask.api ? `## The names the build will add\n\nA \`new\` test compiles against these:\n\n\`\`\`ts\n${ask.api}\n\`\`\`` : "",
-    "## Properties\n\n" +
-      ask.properties
-        .flatMap((p) => [`- ${p.id} (${p.behavior}): when ${p.when}, ${p.result}.`, `  Why it matters: ${p.why}`, ...p.code.map((c) => `  Checks \`${c.name}\` in \`${c.file}\``)])
-        .join("\n"),
-    "## What you may write\n\n" +
-      ["Only new files, and only where one of these patterns matches:", ...ask.box.includes.map((i) => `- \`${i}\``), "Never change a file that exists, product code or test."].join("\n") +
-      (ask.box.taken.length ? `\n\nThese exist already, so they are never written:\n${ask.box.taken.map((t) => `- \`${t}\``).join("\n")}` : ""),
-    ask.redo
-      ? `## The owner sent your last tests back\n\n${ask.redo.note}\n\nYour last files, to write again as needed:\n\n${ask.redo.files.map((f) => `\`${f.path}\`\n\`\`\`ts\n${f.text}\n\`\`\``).join("\n\n")}`
-      : "",
-    "Answer with the form: files (each new file, path and whole text), then answers (one per property: kind test with file and name, or kind cannot with why; the unused fields null).",
-  ]
-    .filter(Boolean)
-    .join("\n\n");
+  // tea program.ts:1285 (and :660 on a redo) tells the test writer these slots.
+  fillBrief(loadBrief("test-writer"), {
+    // tea: ticketWords(at), the title and body fenced (program.ts:757).
+    ticket: ticketSlot(ask),
+    // tea: `Version ${version}. ${summary}`. çırak's plan is one Markdown text.
+    plan: ask.plan,
+    // tea: jobsList(plan).
+    jobs: jobsWords(ask.jobs ?? []),
+    // tea: decidedWords(carry).
+    decided: decidedWords(ask.decisions),
+    base: ask.base,
+    where:
+      ask.on === "default"
+        ? `${ask.base} is the default branch. A test that imports a name the build will add cannot load before the build, and that counts as failing.`
+        : `${ask.base} is the lane's head. A review of the build found problems; before the builder fixes them, write one test for each Property below. A \`new\` one must fail there: the problem is still there. The builder may not change your tests.`,
+    // tea: the Properties as fenced JSON.
+    properties: fenced(JSON.stringify(ask.properties, null, 1), "json"),
+    // tea: the plan's interface fenced as ts, else "None.".
+    interface: ask.api === null ? "None." : fenced(ask.api, "ts"),
+    // tea: listed(pointers.map((p) => `${p.at}: ${p.why}`)) (program.ts:1292).
+    pointers: pointersWords(ask.pointers ?? []),
+    includes: listed(ask.box.includes),
+    taken: listed(ask.box.taken),
+    // tea: settings.test_writer.run, joined. çırak's repo may set none: see testCommandWords.
+    test_command: testCommandWords(ask.testCommand),
+    // tea: listed(redo.files). çırak adds the owner's note and each file's last text.
+    redo: ask.redo
+      ? `${ask.redo.note}\n\n${ask.redo.files.map((f) => `\`${f.path}\`\n${fenced(f.text, "ts")}`).join("\n\n")}`
+      : "None.",
+  });
 
 // --- The run on the base (tea: results.ts, checked.ts) ---
 
@@ -306,7 +367,7 @@ export type Checked = typeof Checked.Type;
 /** The run on the base, read: each test's result, and each surprise. Or the tests it said nothing for. Pure. */
 export const readRun = (
   properties: ReadonlyArray<Property>,
-  drafted: Drafted,
+  drafted: Pick<Drafted, "tests" | "cannot">,
   results: ReadonlyArray<{ readonly property: string; readonly result: Result }>,
 ): { readonly checked: ReadonlyArray<Checked>; readonly found: ReadonlyArray<Found> } | { readonly missing: ReadonlyArray<string> } => {
   const missing: Array<string> = [];

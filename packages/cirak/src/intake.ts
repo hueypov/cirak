@@ -7,11 +7,13 @@ import { Schema } from "effect";
 import type { IssueLine } from "./forge.ts";
 import { type Criteria, type Criterion, listOf, markOf, revise } from "./criteria.ts";
 import { barText, NO_IDS, type NoRule, opensOf } from "./bar.ts";
+import type { Job, Pointer } from "./guides.ts";
 import { type Event, MAX_TASKS, type Task } from "./lane.ts";
 import { fetchBase } from "./local.ts";
-import { fenced, RULE_FILES } from "./review.ts";
+import { fenced, RULE_FILES, ticketWords } from "./review.ts";
 import type { Property } from "./testwriter.ts";
 import type { ExamChange } from "./exam.ts";
+import { fillBrief, loadBrief } from "./prompts.ts";
 
 export type IntakePack = {
   readonly issue: { readonly number: number; readonly title: string; readonly body: string };
@@ -50,61 +52,58 @@ export const packIntake = (root: string, issue: IntakePack["issue"], others: Rea
   };
 };
 
-const context = (pack: IntakePack) =>
+/** The repo's rules and its file list: what code gathers beside the ticket. */
+const repoContext = (pack: IntakePack) =>
   [
-    `## Issue #${pack.issue.number}: ${pack.issue.title}\n\n${fenced(pack.issue.body || "(no body)")}`,
     pack.rules.length ? `## The repo's rules\n\n${pack.rules.map((r) => `### ${r.file}\n\n${fenced(r.text)}`).join("\n\n")}` : "",
     `## Files in the repo\n\n${fenced(pack.paths.join("\n"))}${pack.morePaths ? `\n(and ${pack.morePaths} more)` : ""}`,
   ]
     .filter(Boolean)
     .join("\n\n");
 
-const READ_ONLY = `Your working folder holds the repo at its default branch. You can read any file (Read, Grep, Glob); you cannot change anything.`;
+/** The issue, then the repo: triage's whole view, since its brief has no ticket slot. */
+const context = (pack: IntakePack) =>
+  `## Issue #${pack.issue.number}: ${pack.issue.title}\n\n${fenced(pack.issue.body || "(no body)")}\n\n${repoContext(pack)}`;
 
-/** What code does around the change, so no done-when line or plan step asks an agent to do it. */
-const CODE_DOES = `Code does the rest of the work around the change: it makes the branch, pushes, opens the PR, runs the repo's checks and keeps their output. Never write a done-when line or a plan step about branches, pushing, the PR, or pasting check output; old local branches are not yours to reuse.`;
+/** The other issues, for triage to spot a duplicate. */
+const othersOf = (pack: IntakePack) =>
+  pack.others.length ? fenced(pack.others.map((o) => `#${o.number} (${o.open ? "open" : "closed"}) ${o.title}`).join("\n")) : "(none)";
 
 /** A question triage asked the owner, and the answer. */
 export type Asked = { readonly question: string; readonly answer: string };
 
-/** What the triager is sent. Pure. */
+/**
+ * What the triager is sent: briefs/triage.md. Pure. tea program.ts:983 tells triage `{}`: its sort stage makes the
+ * whole prompt. çırak has no sort stage, so these slots carry what that prompt held: the owner's answers, the rules
+ * for "no", the issue and the repo, and the other issues.
+ */
 export const triagePrompt = (pack: IntakePack, answers: ReadonlyArray<Asked> = []): string =>
-  [
-    `You triage one issue. ${READ_ONLY} Read just enough code to judge it.`,
-    `Answer one of four:`,
-    `- "yes": something gets built or changed (code, docs, config, a workflow), one pull request's worth. Write 1–6 "done when" lines a reviewer can check against a diff. ${CODE_DOES}`,
-    `- "duplicate": the same change, or the same problem, as one of the other issues below, open or closed. Set duplicateOf to its number.`,
-    `- "no": it is not to be built, for exactly one of the rules below. Name the rule and say why in one line.`,
-    `- "ask": the owner must choose before anything is built: between options, on a direction, a name, a policy, a trade-off. A builder must not pick for them. Say what is asked in question (one or two sentences) and give at least two options. Do not ask what the code can answer: read it.`,
-    `An open question the plan can carry with a lean is "yes", not "ask": the owner sees the plan and its leans before anything is built.`,
-    `## The rules for "no"\n\n${barText()}`,
-    answers.length ? `## The owner already answered\n\n${answers.map((a) => `Q: ${a.question}\nA: ${a.answer}`).join("\n\n")}` : "",
-    context(pack),
-    `## The repo's other issues\n\n${pack.others.length ? fenced(pack.others.map((o) => `#${o.number} (${o.open ? "open" : "closed"}) ${o.title}`).join("\n")) : "(none)"}`,
-    `Answer with the form: answer, then doneWhen (for "yes", else empty), rule and reason (for "no", else null), duplicateOf (for "duplicate", else null), question (for "ask", else null) and options (for "ask", else empty).`,
-  ]
-    .filter(Boolean)
-    .join("\n\n");
+  fillBrief(loadBrief("triage"), {
+    owner: answers.length ? `## The owner already answered\n\n${answers.map((a) => `Q: ${a.question}\nA: ${a.answer}`).join("\n\n")}` : "",
+    bar: barText(),
+    context: context(pack),
+    others: othersOf(pack),
+  });
 
-/** What the planner is sent. Pure. */
+/** What the planner is sent: briefs/plan.md. Pure. */
 export const planPrompt = (pack: IntakePack, criteria: Criteria, note: string | null): string =>
-  [
-    `You plan one pull request. ${READ_ONLY} Read the code the change touches, and the decisions and glossary the rules point at, before you plan.`,
-    `Write a plan of at most 40 lines of Markdown: the files to change and how, the tests to add or change, and the risks. Keep to what "done when" needs; nothing more. ${CODE_DOES}`,
-    `If a choice is open that the owner should make, do not pick it silently: end the plan with "## Open questions", each with the options and the one you lean to and why. The plan is built on your leans unless the owner says otherwise when they approve it.`,
-    `With the plan, fill in: files (every file you will change or add, with new: true for a file that does not exist yet), covers (for each done-when line by its id, like c1, what in the plan does it), and properties. Code checks these against the repo.`,
-    `Properties are the claims tests check, and they last as tests: a test writer writes one test for each before anything is built. Each says when (the situation), result (what then holds), why (what goes wrong if it breaks), behavior ("new": not true on the default branch yet, so its test must fail there; "existing": true already, so its test must pass there and keep passing), and code (the file and top-level name it checks; empty for a new name that does not exist yet). Write a property for each thing the change must do that a test can see, and an existing one for behavior the change must not break. If the change needs no test, leave properties empty and say why in noTestsWhy.`,
-    `If the change needs a rule changed (${"`"}AGENTS.md${"`"}, ${"`"}CLAUDE.md${"`"}, ${"`"}.cirak.toml${"`"}, ${"`"}.cirak/${"`"}, ${"`"}.kalfa/${"`"}, CI workflows, CODEOWNERS, Stryker's settings, or a path the repo adds), list it in exam: its path, the change, and why. Rule changes land first, in a pull request of their own the owner says yes to, before any test or code; never put a rule file in files or a task. Else exam is empty.`,
-    `If a new property's test needs names the build will add, write them in api: one TypeScript block with each new exported name and its type, so the tests and the build agree. Else null.`,
-    `Then doneWhen: the done-when list, each line with its id and words, exactly as given. Change it only if the owner's note below asks: reword a line (keep its id), add one (id null), or leave one out.`,
-    `Then tasks. Most plans are one task: its title, every done-when id, every file. Split into 2–${MAX_TASKS} tasks only when the plan has parts a builder can build and test one at a time, each a real step on its own (for example, a model change, then the screen that uses it). Each task gets a fresh builder that starts from the last task's commits, so order them so each builds on the one before. Every done-when id and every file belongs to some task.`,
-    `## Done when\n\n${listOf(criteria)}`,
-    note ? `## The owner asked for changes to the last plan\n\n${fenced(note)}` : "",
-    context(pack),
-    `Answer with the form: the plan as Markdown, then files, covers, properties, noTestsWhy, api, exam, doneWhen and tasks.`,
-  ]
-    .filter(Boolean)
-    .join("\n\n");
+  // tea program.ts:1000 tells the plan step ticket, base, code_context, names and decisions.
+  fillBrief(loadBrief("plan"), {
+    // tea: ticketWords(at), the title and body fenced (program.ts:757).
+    ticket: ticketWords(pack.issue),
+    // tea: `main`, a commit. çırak's planner reads the default branch's tip (packIntake).
+    base: "the default branch's tip",
+    // tea: "None gathered. Read the code in your folder." çırak gathers the repo's rules and its file list. The
+    // issue itself is already in `ticket`, so it is not sent again here.
+    code_context: repoContext(pack),
+    // tea: "None gathered."
+    names: "None gathered.",
+    // tea: "None.", or what a person wrote beside their `no` to the last plan. çırak's owner note is `asked`.
+    decisions: "None.",
+    done_when: listOf(criteria),
+    asked: note ? fenced(note) : "None.",
+    max_tasks: String(MAX_TASKS),
+  });
 
 export const triageForm = {
   type: "object",
@@ -156,8 +155,10 @@ export const planForm = {
             type: "array",
             items: { type: "object", properties: { file: { type: "string" }, name: { type: "string" } }, required: ["file", "name"], additionalProperties: false },
           },
+          // tea's Property has `tool: "test"` (plan.ts). Only one value, so the lane does not keep it.
+          tool: { type: "string", enum: ["test"] },
         },
-        required: ["when", "result", "why", "behavior", "code"],
+        required: ["when", "result", "why", "behavior", "code", "tool"],
         additionalProperties: false,
       },
     },
@@ -194,8 +195,48 @@ export const planForm = {
         additionalProperties: false,
       },
     },
+    // tea's PlanDraft `questions` (plan.ts Question): each product call the plan leaves open, planned with its lean.
+    questions: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          ask: { type: "string" },
+          options: { type: "array", items: { type: "string" } },
+          lean: { type: "string" },
+          why: { type: "string" },
+          cost: { type: ["string", "null"] },
+          sure: { type: ["number", "null"] },
+          doubt: { type: ["string", "null"] },
+        },
+        required: ["ask", "options", "lean", "why", "cost", "sure", "doubt"],
+        additionalProperties: false,
+      },
+    },
+    // tea's PlanDraft `gaps`: what the repo's notes or the brief left unclear, what it blocked, and what the planner did.
+    gaps: { type: "array", items: { type: "string" } },
+    // tea's PlanDraft `pointers` (plan.ts Pointer): a file, function or test a builder may start from, and why.
+    pointers: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: { at: { type: "string" }, why: { type: "string" } },
+        required: ["at", "why"],
+        additionalProperties: false,
+      },
+    },
+    // tea's task `job` and goal `job` (plan.ts Job), as one list: `title` names the task, or "The whole plan".
+    jobs: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: { title: { type: "string" }, when: { type: "string" }, result: { type: "string" }, fixture: { type: "string" } },
+        required: ["title", "when", "result", "fixture"],
+        additionalProperties: false,
+      },
+    },
   },
-  required: ["plan", "files", "covers", "properties", "noTestsWhy", "api", "exam", "doneWhen", "tasks"],
+  required: ["plan", "files", "covers", "properties", "noTestsWhy", "api", "exam", "doneWhen", "tasks", "questions", "gaps", "pointers", "jobs"],
   additionalProperties: false,
 } as const;
 
@@ -208,6 +249,16 @@ const Triage = Schema.Struct({
   question: Schema.NullOr(Schema.String),
   options: Schema.Array(Schema.String),
 });
+/** A product call the plan leaves open, planned with its lean (tea: plan.ts `Question`). `sure`: a percent. */
+const Question = Schema.Struct({
+  ask: Schema.String,
+  options: Schema.Array(Schema.String),
+  lean: Schema.String,
+  why: Schema.String,
+  cost: Schema.NullOr(Schema.String),
+  sure: Schema.NullOr(Schema.Number),
+  doubt: Schema.NullOr(Schema.String),
+});
 const Plan = Schema.Struct({
   plan: Schema.String,
   files: Schema.Array(Schema.Struct({ path: Schema.String, new: Schema.Boolean })),
@@ -219,6 +270,8 @@ const Plan = Schema.Struct({
       why: Schema.String,
       behavior: Schema.Literals(["new", "existing"]),
       code: Schema.Array(Schema.Struct({ file: Schema.String, name: Schema.String })),
+      // Missing in a form from before #28.
+      tool: Schema.optionalKey(Schema.Literal("test")),
     }),
   ),
   noTestsWhy: Schema.NullOr(Schema.String),
@@ -226,6 +279,12 @@ const Plan = Schema.Struct({
   exam: Schema.Array(Schema.Struct({ path: Schema.String, change: Schema.String, why: Schema.String })),
   doneWhen: Schema.Array(Schema.Struct({ id: Schema.NullOr(Schema.String), text: Schema.String })),
   tasks: Schema.Array(Schema.Struct({ title: Schema.String, criteria: Schema.Array(Schema.String), files: Schema.Array(Schema.String) })),
+  // Missing in a form from before #28, which had no questions or gaps.
+  questions: Schema.optionalKey(Schema.Array(Question)),
+  gaps: Schema.optionalKey(Schema.Array(Schema.String)),
+  // Missing in a form from before #28, which had no pointers or jobs.
+  pointers: Schema.optionalKey(Schema.Array(Schema.Struct({ at: Schema.String, why: Schema.String }))),
+  jobs: Schema.optionalKey(Schema.Array(Schema.Struct({ title: Schema.String, when: Schema.String, result: Schema.String, fixture: Schema.String }))),
 });
 export type PlanForm = typeof Plan.Type;
 const decodeTriage = Schema.decodeUnknownSync(Triage);
@@ -335,6 +394,13 @@ export const checkPlan = (form: PlanForm, criteria: Criteria, repo: RepoView): R
     if (!e.change.trim() || !e.why.trim()) problems.push(`Exam change ${i + 1} needs its change and why, each said.`);
   });
 
+  (form.pointers ?? []).forEach((p, i) => {
+    if (!p.at.trim() || !p.why.trim()) problems.push(`Pointer ${i + 1} needs at and why, each said.`);
+  });
+  (form.jobs ?? []).forEach((j, i) => {
+    if (!j.title.trim() || !j.when.trim() || !j.result.trim() || !j.fixture.trim()) problems.push(`Job ${i + 1} needs title, when, result and fixture, each said.`);
+  });
+
   if (form.tasks.length === 0) problems.push("tasks is empty: give one task for the whole plan, or split it.");
   if (form.tasks.length > MAX_TASKS) problems.push(`Split into at most ${MAX_TASKS} tasks, not ${form.tasks.length}.`);
   const planned = new Set(paths.map((f) => f.path));
@@ -369,7 +435,22 @@ export const planTextOf = (form: PlanForm, criteria: Criteria): string => {
   const exam = form.exam.length
     ? `\n\n**Rule changes**, landed first in a PR of their own, after your yes\n\n${form.exam.map((e) => `- \`${pathOf(e.path)}\`: ${e.change.trim()} (why: ${e.why.trim()})`).join("\n")}`
     : "";
-  return `${form.plan.trim()}\n\n**Covers**\n\n${covers.join("\n")}${props}${exam}${tasks}`;
+  const questions = (form.questions ?? []).filter((q) => q.ask.trim());
+  const asked = questions.length
+    ? `\n\n**Open questions**, planned with the lean; your yes takes each lean\n\n${questions.map(questionLine).join("\n")}`
+    : "";
+  const gaps = (form.gaps ?? []).map((g) => g.trim()).filter(Boolean);
+  const gapped = gaps.length ? `\n\n**Gaps** the planner found\n\n${gaps.map((g) => `- ${g}`).join("\n")}` : "";
+  return `${form.plan.trim()}\n\n**Covers**\n\n${covers.join("\n")}${props}${exam}${tasks}${asked}${gapped}`;
+};
+
+/** One open question as the owner reads it: the ask, the options, the lean and why, and what is unsure. Pure. */
+const questionLine = (q: typeof Question.Type): string => {
+  const options = q.options.length ? ` Options: ${q.options.map((o) => o.trim()).join("; ")}.` : "";
+  const cost = q.cost?.trim() ? ` Cost: ${q.cost.trim()}` : "";
+  const sure = q.sure === null ? "" : ` Sure: ${q.sure}%.`;
+  const doubt = q.doubt?.trim() ? ` Doubt: ${q.doubt.trim()}` : "";
+  return `- ${q.ask.trim()}${options} Lean: ${q.lean.trim()}. Why: ${q.why.trim()}${cost}${sure}${doubt}`;
 };
 
 /** The plan's properties as the lane keeps them, numbered `p1`… in the plan's order (tea: the lane gives the ids). Pure. */
@@ -400,6 +481,15 @@ const examOf = (form: PlanForm): { readonly exam?: readonly [ExamChange, ...Exam
 const tasksOf = (form: PlanForm): ReadonlyArray<Task> =>
   form.tasks.map((t) => ({ title: t.title.trim(), criteria: t.criteria, files: t.files.map(pathOf) }));
 
+/** The pointers and jobs as the Planned event keeps them, trimmed (checkPlan refuses a blank one). Pure. */
+const guidesOf = (form: PlanForm): { readonly pointers?: readonly [Pointer, ...Pointer[]]; readonly jobs?: readonly [Job, ...Job[]] } => {
+  const [pointer, ...pointers] = (form.pointers ?? [])
+    .map((p) => ({ at: p.at.trim(), why: p.why.trim() }));
+  const [job, ...jobs] = (form.jobs ?? [])
+    .map((j) => ({ title: j.title.trim(), when: j.when.trim(), result: j.result.trim(), fixture: j.fixture.trim() }));
+  return { ...(pointer ? { pointers: [pointer, ...pointers] } : {}), ...(job ? { jobs: [job, ...jobs] } : {}) };
+};
+
 /**
  * The lane's event for a plan form, or every reason it is refused. `ownerAsked`: the owner's note asked for changes,
  * so the done-when list may change too. Pure.
@@ -423,6 +513,7 @@ export const eventOfPlan = (form: unknown, now: Criteria, ownerAsked: boolean, r
       plan: planTextOf(read, criteria),
       ...testsOf(read),
       ...examOf(read),
+      ...guidesOf(read),
       ...(read.tasks.length > 1 ? { tasks: tasksOf(read) } : {}),
       ...(criteria !== now ? { criteria: [first!, ...rest] } : {}),
     },

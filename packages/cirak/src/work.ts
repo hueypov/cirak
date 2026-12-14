@@ -10,7 +10,7 @@ import { checkAt, testsAt, testsIn, withCopy } from "./check.ts";
 import { silentTestChanges } from "./tests.ts";
 import { mutantsForm, mutantsPrompt, mutateIn, readAnswered, spansOf } from "./mutation.ts";
 import { mutantText, placeIn } from "./mutant.ts";
-import { fileProblems, findingProperties, includedBy, readRun, readWritten, resultsOf, SURPRISE_WORDS, writerForm, writerPrompt } from "./testwriter.ts";
+import { fileProblems, findingProperties, includedBy, readRun, readWritten, resultsOf, saidOf, SURPRISE_WORDS, writerForm, writerPrompt } from "./testwriter.ts";
 import { overviewOf } from "./overview.ts";
 import { addedLines } from "./exam.ts";
 import { type Ci, ciOf, redText } from "./ci.ts";
@@ -53,7 +53,7 @@ import {
 } from "./local.ts";
 import { deviationsText, prBodyOf, type Report } from "./report.ts";
 import { eventOfPlan, eventOfTriage, MAX_OTHERS, packIntake, planForm, planPrompt, triageForm, triagePrompt } from "./intake.ts";
-import { briefOf as reviewBriefOf, decisionsOf, gateReview, packReview, readSheet, reviewForm, reviewPrompt, ruleOf, verdictOf } from "./review.ts";
+import { briefOf as reviewBriefOf, decisionsOf, gateReview, packReview, readSheet, reviewForm, reviewPrompt, ruleOf, type Ticket, verdictOf } from "./review.ts";
 import { foundOf, type Found, mergedOf, modeOf, NONE, type RatingWord, talliesOf } from "./ratings.ts";
 import { KINDS, rubricFor } from "./rubric.ts";
 import { type AgentStep, type Config, rulesOf, type Target as T3Target, targetOf } from "./config.ts";
@@ -90,8 +90,20 @@ const short = (sha: string) => sha.slice(0, 7);
 const numbered = (lines: ReadonlyArray<string>, from = 0) => lines.map((line, i) => `${from + i + 1}. ${line}`).join("\n");
 
 /** What a review's comment ends with: what it questions of the owner's decisions, and what it did not look at. */
-const reviewTail = (event: { readonly disputes?: ReadonlyArray<string>; readonly skipped?: ReadonlyArray<string> }) =>
-  `${event.disputes?.length ? `\n\nThe review questions a decision you made. Say in your chat which stands:\n${event.disputes.map((d) => `- ${d}`).join("\n")}` : ""}${event.skipped?.length ? `\n\nNot looked at:\n${event.skipped.map((s) => `- ${s}`).join("\n")}` : ""}`;
+const reviewTail = (event: { readonly disputes?: ReadonlyArray<string>; readonly skipped?: ReadonlyArray<string>; readonly gaps?: ReadonlyArray<string> }) =>
+  `${event.disputes?.length ? `\n\nThe review questions a decision you made. Say in your chat which stands:\n${event.disputes.map((d) => `- ${d}`).join("\n")}` : ""}${event.skipped?.length ? `\n\nNot looked at:\n${event.skipped.map((s) => `- ${s}`).join("\n")}` : ""}${event.gaps?.length ? `\n\nLeft unclear to the reviewer:\n${event.gaps.map((g) => `- ${g}`).join("\n")}` : ""}`;
+
+/** "Where it left the plan", for a build's or fix's comment: its deviations, then its notes. Empty when there are none. */
+const leftPlan = (event: { readonly deviations?: ReadonlyArray<string>; readonly notes?: ReadonlyArray<string> }) => {
+  const lines = [...(event.deviations ?? []), ...(event.notes ?? [])];
+  return lines.length ? `\n\nWhere it left the plan:\n${deviationsText(lines)}` : "";
+};
+
+/** A report's deviations and notes as an event's fields, each left out when empty. */
+const said = (report: Report) => ({
+  ...(report.deviations.length ? { deviations: report.deviations } : {}),
+  ...(report.notes.length ? { notes: report.notes } : {}),
+});
 
 /** The one comment each event leaves on the issue, so its history stays there. */
 export const commentOf = (event: Event, lane: Lane): string => {
@@ -154,9 +166,9 @@ export const commentOf = (event: Event, lane: Lane): string => {
       case "PlanChangesAsked":
         return `Plan changes asked: ${event.note}`;
       case "TaskBuilt":
-        return `Task ${"task" in lane && lane.task !== null ? lane.task + 1 : "?"} built and saved on the lane. Checking and reviewing it before the next task.${event.deviations?.length ? `\n\nWhere it left the plan:\n${deviationsText(event.deviations)}` : ""}`;
+        return `Task ${"task" in lane && lane.task !== null ? lane.task + 1 : "?"} built and saved on the lane. Checking and reviewing it before the next task.${leftPlan(event)}`;
       case "Built":
-        return `${event.pr ? `Built: #${event.pr}.` : "Built. Checking and reviewing it on this machine; the PR opens once both pass."}${event.deviations?.length ? `\n\nWhere it left the plan:\n${deviationsText(event.deviations)}` : ""}`;
+        return `${event.pr ? `Built: #${event.pr}.` : "Built. Checking and reviewing it on this machine; the PR opens once both pass."}${leftPlan(event)}`;
       case "Published":
         return `Checks and review passed: opened #${event.pr}.`;
       case "CaughtUp":
@@ -181,7 +193,7 @@ export const commentOf = (event: Event, lane: Lane): string => {
       case "DecisionChanged":
         return `The owner changed a decision the review questioned: ${event.note}`;
       case "Fixed":
-        return `Fix saved. Checking again.${event.summary ? `\n\n${event.summary}` : ""}${event.deviations?.length ? `\n\nWhere it left the plan:\n${deviationsText(event.deviations)}` : ""}`;
+        return `Fix saved. Checking again.${event.summary ? `\n\n${event.summary}` : ""}${leftPlan(event)}`;
       case "HeadMoved":
         return `The work moved to ${short(event.sha)}. Checking again.`;
       case "MergeAsked":
@@ -319,7 +331,7 @@ const review = (t: Target, lane: Extract<Lane, { _tag: "Review" }>, issue: { tit
         head: lane.sha,
         criteria: lane.brief.criteria.filter((c) => judgedIds(lane.brief, lane.task).includes(c.id)),
         plan: lane.brief.plan,
-        deviations: lane.brief.deviations,
+        deviations: [...lane.brief.deviations, ...(lane.brief.notes ?? [])],
         decisions: decisionsOf(events),
         checks: t.config.checks.map((c) => c.name),
       }),
@@ -523,15 +535,15 @@ const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, S
     }
     if (lane._tag === "Tests") {
       const issue = yield* forge.issue(t.repo, t.issue);
-      return yield* move(t, kept, yield* writeTests(t, lane, issue));
+      return yield* move(t, kept, yield* writeTests(t, lane, issue, kept.events));
     }
-    if (lane._tag === "TestFindings") return yield* move(t, kept, yield* testFindings(t, lane, yield* forge.issue(t.repo, t.issue)));
+    if (lane._tag === "TestFindings") return yield* move(t, kept, yield* testFindings(t, lane, yield* forge.issue(t.repo, t.issue), kept.events));
     if (lane._tag === "Mutate" || lane._tag === "AnswerMutants") {
       const head = yield* tryOr(() => tipOf(t.root, homeOf(t, lane.pr))).pipe(Effect.orElseSucceed(() => null));
       if (head === null) return yield* move(t, kept, { _tag: "Stuck", reason: `the lane's commits are gone (${laneRef(t.issue)})` });
       if (head !== lane.sha) return yield* move(t, kept, { _tag: "HeadMoved", sha: head });
       if (lane._tag === "Mutate") return yield* move(t, kept, yield* mutateAt(t, lane, kept.events));
-      return yield* move(t, kept, yield* answerMutants(t, lane, yield* forge.issue(t.repo, t.issue)));
+      return yield* move(t, kept, yield* answerMutants(t, lane, yield* forge.issue(t.repo, t.issue), kept.events));
     }
     if (lane._tag === "Ship") {
       const pr = yield* forge.pr(t.repo, lane.pr);
@@ -610,7 +622,7 @@ const filesOf = (t: Target, sha: string, files: ReadonlyArray<string>) =>
  * nothing, committed on main's tip by code, and opened as a PR of their own. A redo is committed on the PR's head with
  * main's tip as a second parent, so the branch only moves forward and always holds main.
  */
-const writeExam = (t: Target, lane: Extract<Lane, { _tag: "Exam" }>, issue: { title: string }, guard: Effect.Effect<void, StoreError, Store>) =>
+const writeExam = (t: Target, lane: Extract<Lane, { _tag: "Exam" }>, issue: Ticket, guard: Effect.Effect<void, StoreError, Store>) =>
   Effect.gen(function* () {
     const forge = yield* Forge;
     const tip = yield* tryOr(() => {
@@ -621,6 +633,7 @@ const writeExam = (t: Target, lane: Extract<Lane, { _tag: "Exam" }>, issue: { ti
     const cwd = yield* tryOr(() => workspace(t.root, t.repo, t.issue, "Exam", { _tag: "Default" }));
     const prompt = examPrompt({
       issue: `#${t.issue} (${issue.title})`,
+      ticket: issue,
       changes: lane.changes,
       redo: redo === null ? null : { note: redo.note, files: filesOf(t, redo.sha, lane.changes.map((c) => c.path)) },
     });
@@ -776,7 +789,7 @@ const boxAt = (t: Target, sha: string) => {
  * branch, committed there by code, and run there. Each test's result is checked against its property; a surprise asks
  * the owner. The commit is saved on the lane, and the build starts from it.
  */
-const writeTests = (t: Target, lane: Extract<Lane, { _tag: "Tests" }>, issue: { title: string }) =>
+const writeTests = (t: Target, lane: Extract<Lane, { _tag: "Tests" }>, issue: Ticket, events: ReadonlyArray<Event>) =>
   Effect.gen(function* () {
     const base = yield* tryOr(() => {
       fetchBase(t.root);
@@ -797,18 +810,23 @@ const writeTests = (t: Target, lane: Extract<Lane, { _tag: "Tests" }>, issue: { 
     const cwd = yield* tryOr(() => workspace(t.root, t.repo, t.issue, "Tests", { _tag: "Default" }));
     const prompt = writerPrompt({
       issue: `#${t.issue} (${issue.title})`,
+      ticket: issue,
       plan: lane.brief.plan,
       base,
       on: "default",
       properties: lane.brief.properties,
+      decisions: decisionsOf(events),
       api: lane.brief.api,
+      pointers: lane.brief.pointers ?? [],
+      jobs: lane.brief.jobs ?? [],
       box,
+      testCommand: t.config.tests.run,
       redo: earlier,
     });
     const ran = yield* leanRead(t, "Tests", "tests", { cwd, tools: READ_TOOLS, prompt, form: writerForm }, (form) => readWritten(form, lane.brief.properties, box), WRITER_ASKS);
     if ("stuck" in ran) return ran.stuck;
     const drafted = ran.value;
-    const sha = yield* tryOr(() => commitFiles(t.root, base, drafted.files, `Tests for #${t.issue}, written first\n\nOne test per property of the plan, by çırak's test writer.`));
+    const sha = yield* tryOr(() => commitFiles(t.root, base, drafted.files, `Tests for #${t.issue}, written first\n\nOne test per property of the plan, by çırak's test writer.${saidOf(drafted)}`));
     const tested = testsAt(t.root, sha, t.config);
     if (tested._tag === "Broken") return { _tag: "Stuck", reason: `could not run the tests on the default branch: ${tested.why}` } satisfies Event;
     const read = readRun(lane.brief.properties, drafted, resultsOf(tested.report, drafted.tests));
@@ -831,7 +849,7 @@ const writeTests = (t: Target, lane: Extract<Lane, { _tag: "Tests" }>, issue: { 
  * A surprise asks the owner. The commit goes on the lane, and the fix starts from it. A redo writes on top of the last
  * tests, and may write their files again.
  */
-const testFindings = (t: Target, lane: Extract<Lane, { _tag: "TestFindings" }>, issue: { title: string }) =>
+const testFindings = (t: Target, lane: Extract<Lane, { _tag: "TestFindings" }>, issue: Ticket, events: ReadonlyArray<Event>) =>
   Effect.gen(function* () {
     const fixing = lane.fixing;
     const home = homeOf(t, fixing.pr);
@@ -851,11 +869,25 @@ const testFindings = (t: Target, lane: Extract<Lane, { _tag: "TestFindings" }>, 
           };
     const properties = findingProperties(fixing.problem.findings);
     const cwd = yield* tryOr(() => workspace(t.root, t.repo, t.issue, "TestFindings", { _tag: "Lane", home }));
-    const prompt = writerPrompt({ issue: `#${t.issue} (${issue.title})`, plan: fixing.brief.plan, base, on: "head", properties, api: null, box: open, redo: earlier });
+    const prompt = writerPrompt({
+      issue: `#${t.issue} (${issue.title})`,
+      ticket: issue,
+      plan: fixing.brief.plan,
+      base,
+      on: "head",
+      properties,
+      decisions: decisionsOf(events),
+      api: null,
+      pointers: fixing.brief.pointers ?? [],
+      jobs: fixing.brief.jobs ?? [],
+      box: open,
+      testCommand: t.config.tests.run,
+      redo: earlier,
+    });
     const ran = yield* leanRead(t, "TestFindings", "tests", { cwd, tools: READ_TOOLS, prompt, form: writerForm }, (form) => readWritten(form, properties, open), WRITER_ASKS);
     if ("stuck" in ran) return ran.stuck;
     const drafted = ran.value;
-    const sha = yield* tryOr(() => commitFiles(t.root, base, drafted.files, `Tests for the review's findings on #${t.issue}\n\nOne test per finding, by çırak's test writer, before the fix.`));
+    const sha = yield* tryOr(() => commitFiles(t.root, base, drafted.files, `Tests for the review's findings on #${t.issue}\n\nOne test per finding, by çırak's test writer, before the fix.${saidOf(drafted)}`));
     const tested = testsAt(t.root, sha, t.config);
     if (tested._tag === "Broken") return { _tag: "Stuck", reason: `could not run the tests on the lane: ${tested.why}` } satisfies Event;
     const read = readRun(properties, drafted, resultsOf(tested.report, drafted.tests));
@@ -923,11 +955,23 @@ const mutateAt = (t: Target, lane: Extract<Lane, { _tag: "Mutate" }>, events: Re
  * Code commits the tests on the lane's head and checks each kills its mutant: green on the code as it is, and its
  * mutant no longer lives when Stryker runs it again.
  */
-const answerMutants = (t: Target, lane: Extract<Lane, { _tag: "AnswerMutants" }>, issue: { title: string }) =>
+const answerMutants = (t: Target, lane: Extract<Lane, { _tag: "AnswerMutants" }>, issue: Ticket, events: ReadonlyArray<Event>) =>
   Effect.gen(function* () {
     const box = yield* tryOr(() => boxAt(t, lane.sha));
     const cwd = yield* tryOr(() => workspace(t.root, t.repo, t.issue, "AnswerMutants", { _tag: "Lane", home: homeOf(t, lane.pr) }));
-    const prompt = mutantsPrompt({ issue: `#${t.issue} (${issue.title})`, head: lane.sha, survived: lane.survived, includes: box.includes, taken: box.taken, note: lane.note });
+    const prompt = mutantsPrompt({
+      issue: `#${t.issue} (${issue.title})`,
+      ticket: issue,
+      head: lane.sha,
+      survived: lane.survived,
+      properties: lane.brief.properties,
+      decisions: decisionsOf(events),
+      jobs: lane.brief.jobs ?? [],
+      includes: box.includes,
+      taken: box.taken,
+      testCommand: t.config.tests.run,
+      note: lane.note,
+    });
     const ran = yield* leanRead(
       t,
       "AnswerMutants",
@@ -947,7 +991,7 @@ const answerMutants = (t: Target, lane: Extract<Lane, { _tag: "AnswerMutants" }>
       noise: d.noise,
     });
     if (d.tests.length === 0) return answered(lane.sha, []);
-    const sha = yield* tryOr(() => commitFiles(t.root, lane.sha, d.files, `Tests that kill mutants for #${t.issue}\n\nBy çırak's test writer, one per mutant that lived.`));
+    const sha = yield* tryOr(() => commitFiles(t.root, lane.sha, d.files, `Tests that kill mutants for #${t.issue}\n\nBy çırak's test writer, one per mutant that lived.${saidOf(d)}`));
     const checked = withCopy(t.root, sha, t.config, (copy) => {
       const tested = testsIn(copy, t.config);
       if (tested._tag === "Broken") return { broken: tested.why };
@@ -997,7 +1041,7 @@ const publish = (t: Target, kept: Kept, lane: Extract<Lane, { _tag: "Publish" }>
             found !== null
               ? Effect.succeed(found)
               : forge
-                  .openPr(t.repo, { title: issue.title, head: home.branch, base: into, body: prBodyOf({ summary, deviations: lane.brief.deviations }, t.issue) })
+                  .openPr(t.repo, { title: issue.title, head: home.branch, base: into, body: prBodyOf({ summary, deviations: lane.brief.deviations, notes: lane.brief.notes ?? [] }, t.issue) })
                   .pipe(Effect.mapError((e) => e.why)),
           ),
         ),
@@ -1062,8 +1106,8 @@ const answer = (t: Target, kept: Kept) =>
           at,
           target: targetOf(model.model),
           backup: targetOf(model.backup),
-          brief: briefOf(lane, t.repo, t.issue, info, t.config),
-          ...followUpOf(lane, t.repo, t.issue, t.config),
+          brief: briefOf(lane, t.repo, t.issue, info, t.config, decisionsOf(kept.events)),
+          ...followUpOf(lane, t.repo, t.issue, t.config, decisionsOf(kept.events)),
         } satisfies Next;
       }
       case "AwaitPlanOk":
@@ -1310,7 +1354,7 @@ export const built = (t: Target, at: string, report: Report) =>
         );
     }
     yield* saveFrom(t, at, null);
-    const deviations = report.deviations.length ? { deviations: report.deviations } : {};
+    const deviations = said(report);
     if (lane.task < buildsOf(lane.brief) - 1) return (yield* move(t, kept, { _tag: "TaskBuilt", ...deviations })).lane;
     return (yield* move(t, kept, { _tag: "Built", summary: report.summary, ...deviations })).lane;
   });
@@ -1344,7 +1388,7 @@ export const fixed = (t: Target, at: string, report: Report) =>
         );
     }
     yield* saveFrom(t, at, lane.pr);
-    return (yield* move(t, kept, { _tag: "Fixed", summary: report.summary, ...(report.deviations.length ? { deviations: report.deviations } : {}) })).lane;
+    return (yield* move(t, kept, { _tag: "Fixed", summary: report.summary, ...said(report) })).lane;
   });
 
 /**

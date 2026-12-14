@@ -39,6 +39,7 @@ import { Schema } from "effect";
 import { type Criteria, Criterion, CriterionId, criteriaOf, type Judged, withFound } from "./criteria.ts";
 import { ExamChange } from "./exam.ts";
 import { Lives, type Survived, Survived as SurvivedSchema } from "./mutant.ts";
+import { Job, Pointer } from "./guides.ts";
 import { Checked, Found, Property } from "./testwriter.ts";
 
 const Sha = Schema.String.pipe(Schema.check(Schema.isPattern(/^[0-9a-f]{40}$/)));
@@ -75,6 +76,10 @@ export const Event = Schema.Union([
     exam: Schema.optionalKey(Schema.NonEmptyArray(ExamChange)),
     tasks: Schema.optionalKey(Schema.Array(Task)),
     criteria: Schema.optionalKey(Schema.NonEmptyArray(Criterion)),
+    /** Places worth reading. Missing: none, or a plan from before #28. */
+    pointers: Schema.optionalKey(Schema.NonEmptyArray(Pointer)),
+    /** Each task's whole job, and the plan's own. Missing: none, or a plan from before #28. */
+    jobs: Schema.optionalKey(Schema.NonEmptyArray(Job)),
   }),
   Schema.TaggedStruct("PlanApproved", {}),
   /** The rule changes are written and their PR is open at `sha`. */
@@ -133,7 +138,7 @@ export const Event = Schema.Union([
   Schema.TaggedStruct("MutantsRedo", { note: Text }),
   Schema.TaggedStruct("PlanChangesAsked", { note: Text }),
   /** One task of a split plan is built and pushed to the lane's branch; the next task's builder starts from it. */
-  Schema.TaggedStruct("TaskBuilt", { deviations: Schema.optionalKey(Schema.Array(Text)) }),
+  Schema.TaggedStruct("TaskBuilt", { deviations: Schema.optionalKey(Schema.Array(Text)), notes: Schema.optionalKey(Schema.Array(Text)) }),
   /**
    * The last build is saved on the lane. `summary`: the builder's, for the PR's text. `pr`: only on lanes from before
    * Publish, which opened the PR here.
@@ -142,6 +147,7 @@ export const Event = Schema.Union([
     pr: Schema.optionalKey(Pr),
     summary: Schema.optionalKey(Text),
     deviations: Schema.optionalKey(Schema.Array(Text)),
+    notes: Schema.optionalKey(Schema.Array(Text)),
   }),
   /** Code pushed the reviewed lane and opened its PR (or found the one already open). */
   Schema.TaggedStruct("Published", { pr: Pr }),
@@ -169,6 +175,8 @@ export const Event = Schema.Union([
     disputes: Schema.optionalKey(Schema.NonEmptyArray(Text)),
     /** What the reviewer did not look at, and why. */
     skipped: Schema.optionalKey(Schema.Array(Text)),
+    /** What the brief or the repo's notes left unclear to the reviewer, and what it did (tea's `gaps`). */
+    gaps: Schema.optionalKey(Schema.Array(Text)),
   }),
   /**
    * `findings`: what must change. `rows`: the review's grade on each line it could see, every verdict kept. `found`:
@@ -182,12 +190,17 @@ export const Event = Schema.Union([
     advice: Schema.optionalKey(Schema.Array(Text)),
     disputes: Schema.optionalKey(Schema.NonEmptyArray(Text)),
     skipped: Schema.optionalKey(Schema.Array(Text)),
+    gaps: Schema.optionalKey(Schema.Array(Text)),
   }),
   /** The owner kept the decisions a review questioned: the review's own outcome goes on. */
   Schema.TaggedStruct("DecisionKept", {}),
   /** The owner sided with the review against a decision: `note` is the new decision, and the work is fixed to it. */
   Schema.TaggedStruct("DecisionChanged", { note: Text }),
-  Schema.TaggedStruct("Fixed", { summary: Schema.optionalKey(Text), deviations: Schema.optionalKey(Schema.Array(Text)) }),
+  Schema.TaggedStruct("Fixed", {
+    summary: Schema.optionalKey(Text),
+    deviations: Schema.optionalKey(Schema.Array(Text)),
+    notes: Schema.optionalKey(Schema.Array(Text)),
+  }),
   Schema.TaggedStruct("HeadMoved", { sha: Sha }),
   /**
    * The owner must say yes before this merges, for these reasons: it touches files CODEOWNERS gives to others, or files
@@ -221,9 +234,18 @@ export type Brief = {
   readonly plan: string;
   readonly tasks: ReadonlyArray<Task>;
   readonly deviations: ReadonlyArray<string>;
+  /**
+   * What the builders and fixers left undone, disputed, or found unclear (tea's `left`, `disputed`, `gaps`), labelled,
+   * oldest first. Kept apart from `deviations` so they never declare a test change. Missing: none.
+   */
+  readonly notes?: ReadonlyArray<string>;
   readonly properties: ReadonlyArray<Property>;
   /** The names a `new` property's test compiles against; null when the plan gives none. */
   readonly api: string | null;
+  /** Places worth reading. Missing: none (a lane planned before #28). */
+  readonly pointers?: ReadonlyArray<Pointer>;
+  /** Each task's whole job, and the plan's own. Missing: none (a lane planned before #28). */
+  readonly jobs?: ReadonlyArray<Job>;
   /** The test writer's commit, which the first build starts from; null when no tests were written first. */
   readonly tests: { readonly sha: string; readonly files: ReadonlyArray<string> } | null;
 };
@@ -233,6 +255,13 @@ export const EXAM_TRIES = 3;
 
 /** Times a writer's tests may miss their mutants before a person looks. */
 export const MUTANT_TRIES = 2;
+
+/** The brief with a build's or fix's deviations and notes added, each to its own list. Pure. */
+const noted = (brief: Brief, said: { readonly deviations?: ReadonlyArray<string>; readonly notes?: ReadonlyArray<string> }): Brief => ({
+  ...brief,
+  deviations: [...brief.deviations, ...(said.deviations ?? [])],
+  ...(said.notes?.length ? { notes: [...(brief.notes ?? []), ...said.notes] } : {}),
+});
 
 /** How many builds the plan takes: one per task, or one for the whole plan. */
 export const buildsOf = (brief: Brief): number => Math.max(1, brief.tasks.length);
@@ -284,6 +313,8 @@ export type Lane =
       readonly properties: ReadonlyArray<Property>;
       readonly api: string | null;
       readonly exam: ReadonlyArray<ExamChange>;
+      readonly pointers: ReadonlyArray<Pointer>;
+      readonly jobs: ReadonlyArray<Job>;
     }
   /** The rule changes, written by a lean writer and landed in their own PR. `redo`: their PR, sent back with why. */
   | ({ readonly _tag: "Exam"; readonly redo: { readonly note: string; readonly pr: number; readonly sha: string } | null } & Examining)
@@ -497,6 +528,8 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
             properties: event.properties ?? [],
             api: event.api ?? null,
             exam: event.exam ?? [],
+            pointers: event.pointers ?? [],
+            jobs: event.jobs ?? [],
           }
         : refuse();
     case "AwaitPlanOk":
@@ -508,6 +541,8 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
           deviations: [],
           properties: lane.properties,
           api: lane.api,
+          pointers: lane.pointers,
+          jobs: lane.jobs,
           tests: null,
         };
         return lane.exam.length > 0 ? { _tag: "Exam", brief, changes: lane.exam, tries: 0, redo: null } : toWork(brief, rules);
@@ -560,7 +595,6 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
     case "Build": {
       const last = lane.task === buildsOf(lane.brief) - 1;
       const split = lane.brief.tasks.length > 1;
-      const brief = { ...lane.brief, deviations: [...lane.brief.deviations, ...("deviations" in event ? (event.deviations ?? []) : [])] };
       if (event._tag === "BuiltNothing")
         return {
           _tag: "Parked",
@@ -568,6 +602,9 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
           from: lane,
           goOn: true,
         };
+      if (event._tag !== "Built" && event._tag !== "TaskBuilt") return refuse();
+      // A build event may carry notes with no deviations (`said` leaves an empty list out): both go on the brief.
+      const brief = noted(lane.brief, event);
       if (event._tag === "TaskBuilt" && !last) return { _tag: "Check", brief, pr: null, round: 0, opens: [], task: lane.task };
       if (event._tag === "Built" && last) return { _tag: "Check", brief, pr: event.pr ?? null, round: 0, opens: [], task: split ? lane.task : null };
       return refuse();
@@ -638,7 +675,7 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
       return refuse();
     case "Fix":
       return event._tag === "Fixed"
-        ? checkAgain(lane, { ...lane.brief, deviations: [...lane.brief.deviations, ...(event.deviations ?? [])] })
+        ? checkAgain(lane, noted(lane.brief, event))
         : refuse();
     case "Publish":
       return event._tag === "Published" ? toShip({ ...lane, pr: event.pr }, rules) : refuse();
