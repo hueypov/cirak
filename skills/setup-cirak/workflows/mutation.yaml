@@ -1,6 +1,6 @@
 # Mutation, as tea runs it: advice only. On a pull request, Stryker mutates only the source lines the PR changed,
 # incrementally, writes a summary and uploads its report. Its score never fails the check: every step continues on
-# error and no score threshold is set. setup-cirak writes this only when .cirak.toml has [mutation], and fills
+# error, no score threshold is set, and the summary says when Stryker could not run. setup-cirak writes this only when .cirak.toml has [mutation], and fills
 # {{install}} and {{src}} (the source folder, for example packages/x/src).
 name: mutation
 
@@ -40,51 +40,110 @@ jobs:
         continue-on-error: true
         run: {{install}}
 
+      # The changed source lines, as Stryker mutate ranges (path:from-to), all of them in one JSON list that the
+      # config file below hands to Stryker. Test files are left out.
       - name: changed lines
         id: lines
         continue-on-error: true
         env:
           SRC: "{{src}}"
         run: |
-          set -euo pipefail
-          git diff --unified=0 HEAD^1 HEAD -- "$SRC" ':!*.test.ts' \
-            | awk '/^\+\+\+ b\//{f=substr($0,7)} /^@@/{split($3,a,","); s=substr(a[1],2); n=(a[2]==""?1:a[2]); if(n>0) print f":"s"-"(s+n-1)}' \
-            > "$RUNNER_TEMP/mutate.txt"
-          echo "count=$(wc -l < "$RUNNER_TEMP/mutate.txt" | tr -d ' ')" >> "$GITHUB_OUTPUT"
+          node --input-type=module -e '
+          import { execFileSync } from "node:child_process";
+          import { appendFileSync, writeFileSync } from "node:fs";
+          const diff = execFileSync("git", ["diff", "--unified=0", "--no-color", "HEAD^1", "HEAD", "--", process.env.SRC], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+          const mutate = [];
+          let file = null;
+          for (const line of diff.split("\n")) {
+            if (line.startsWith("+++ ")) {
+              const path = line.slice(4).replace(/^b\//, "");
+              file = /\.[cm]?[jt]sx?$/.test(path) && !/\.(test|spec)\.[cm]?[jt]sx?$/.test(path) ? path : null;
+              continue;
+            }
+            const hunk = /^@@ -\S+ \+(\d+)(?:,(\d+))? @@/.exec(line);
+            if (file === null || hunk === null) continue;
+            const from = Number(hunk[1]);
+            const count = hunk[2] === undefined ? 1 : Number(hunk[2]);
+            if (count > 0) mutate.push(`${file}:${from}-${from + count - 1}`);
+          }
+          writeFileSync(process.env.RUNNER_TEMP + "/mutate.json", JSON.stringify(mutate));
+          appendFileSync(process.env.GITHUB_OUTPUT, `count=${mutate.length}\n`);
+          '
 
       - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        if: steps.lines.outcome == 'success' && steps.lines.outputs.count != '0'
         continue-on-error: true
         with:
           path: reports/stryker-incremental.json
-          key: stryker-${{ github.event.pull_request.number }}-${{ github.sha }}
+          key: stryker-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
           restore-keys: stryker-${{ github.event.pull_request.number }}-
 
+      # The repo's own install does not bring Stryker: add it, with its vitest runner, to this throwaway checkout.
+      - name: add Stryker
+        id: add
+        if: steps.lines.outcome == 'success' && steps.lines.outputs.count != '0'
+        continue-on-error: true
+        timeout-minutes: 10
+        run: >-
+          pnpm add -D -w --silent
+          @stryker-mutator/core@10.1.1
+          @stryker-mutator/vitest-runner@10.1.1
+
       - name: stryker
-        if: steps.lines.outputs.count != '0' && steps.lines.outcome == 'success'
+        id: stryker
+        if: steps.add.outcome == 'success'
         continue-on-error: true
         timeout-minutes: 40
         run: |
           set -euo pipefail
-          args=()
-          while read -r range; do args+=(--mutate "$range"); done < "$RUNNER_TEMP/mutate.txt"
-          npx --no-install stryker run --incremental --reporters clear-text,json,html "${args[@]}"
+          node --input-type=module -e '
+          import { readFileSync, writeFileSync } from "node:fs";
+          const temp = process.env.RUNNER_TEMP;
+          writeFileSync(temp + "/stryker.json", JSON.stringify({
+            testRunner: "vitest",
+            plugins: ["@stryker-mutator/vitest-runner"],
+            coverageAnalysis: "perTest",
+            mutate: JSON.parse(readFileSync(temp + "/mutate.json", "utf8")),
+            incremental: true,
+            incrementalFile: "reports/stryker-incremental.json",
+            reporters: ["clear-text", "json", "html"],
+            jsonReporter: { fileName: "reports/mutation/mutation.json" },
+            htmlReporter: { fileName: "reports/mutation/mutation.html" },
+            tempDirName: temp + "/stryker-tmp",
+          }));
+          '
+          pnpm exec stryker run "$RUNNER_TEMP/stryker.json"
 
+      # Every step above continues on error, so the summary says plainly when Stryker could not run.
       - name: summary
         if: always()
         continue-on-error: true
+        env:
+          LINES: ${{ steps.lines.outcome }}
+          COUNT: ${{ steps.lines.outputs.count }}
+          ADD: ${{ steps.add.outcome }}
+          RAN: ${{ steps.stryker.outcome }}
         run: |
           node --input-type=module -e '
           import { appendFileSync, existsSync, readFileSync } from "node:fs";
           const out = (s) => appendFileSync(process.env.GITHUB_STEP_SUMMARY, s + "\n");
-          const path = "reports/mutation/mutation.json";
+          const { LINES, COUNT, ADD, RAN } = process.env;
           out("## Mutation (advice only)");
-          if (!existsSync(path)) { out("No report: no changed source lines, or Stryker did not finish."); process.exit(0); }
+          if (LINES !== "success") { out("Stryker could not run: checkout, setup, install or the changed-lines step failed; see their logs."); process.exit(0); }
+          if (COUNT === "0") { out("No source lines changed: nothing to mutate."); process.exit(0); }
+          if (ADD !== "success") { out("Stryker could not run: it is not installed (the add Stryker step failed); see its log."); process.exit(0); }
+          const path = "reports/mutation/mutation.json";
+          if (!existsSync(path)) { out(`Stryker did not run to the end (its step: ${RAN}); see its log.`); process.exit(0); }
           const report = JSON.parse(readFileSync(path, "utf8"));
           const count = {};
           for (const entry of Object.values(report.files)) for (const m of entry.mutants) count[m.status] = (count[m.status] ?? 0) + 1;
           const killed = (count.Killed ?? 0) + (count.Timeout ?? 0);
           const graded = killed + (count.Survived ?? 0) + (count.NoCoverage ?? 0);
           out(`Killed ${killed} of ${graded}.`);
+          out("");
+          out("| status | mutants |");
+          out("| --- | --- |");
+          for (const [s, n] of Object.entries(count)) out(`| ${s} | ${n} |`);
           '
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

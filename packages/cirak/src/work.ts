@@ -17,7 +17,7 @@ import { type Ci, ciOf, redText } from "./ci.ts";
 import { approvalOf, CODEOWNERS_FILES, ownerRulesOf } from "./codeowners.ts";
 import { examCriteria, examForm, examPrompt, examReasons, isRuleOf, readExam } from "./exam.ts";
 import { criteriaOf, listOf } from "./criteria.ts";
-import { readyRules, readyToMerge } from "./ready.ts";
+import { NO_CHECKS, readyRules, readyToMerge } from "./ready.ts";
 import { Lean, type LeanAsk, type LeanError, READ_TOOLS } from "./lean.ts";
 import { childSpends } from "./logs.ts";
 import {
@@ -538,6 +538,8 @@ const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, S
       if (ci._tag === "Red") return yield* move(t, kept, { _tag: "CiFailed", sha: lane.sha, output: redText(t.root, t.repo, ci.failed) });
       if (ci._tag === "Pending")
         return { waiting: `GitHub's CI is still running on #${lane.pr}${ci.names.length ? `: ${ci.names.join(", ")}` : ""}` };
+      // Before any ask: a head with no checks can never merge, so a merge yes would lead nowhere.
+      if (ci._tag === "None") return yield* move(t, kept, { _tag: "Stuck", reason: `not merging PR #${lane.pr}: ${NO_CHECKS}. Resume once a check runs on it.` });
       const asked = yield* approvalAt(t, lane.pr, lane.sha, lane.approved).pipe(Effect.result);
       if (asked._tag === "Failure") return yield* move(t, kept, { _tag: "Stuck", reason: `could not tell whose yes the merge needs: ${asked.failure}` });
       const { exam, approval } = asked.success;
