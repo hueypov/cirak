@@ -268,6 +268,8 @@ export const mutateIn = (
           ignorers: [IGNORER],
           coverageAnalysis: "perTest",
           mutate,
+          // Only these tests, when the repo names them (tea: stryker.config.json `testFiles`).
+          ...(config.mutation.tests === null ? {} : { testFiles: config.mutation.tests }),
           concurrency: 2,
           reporters: ["json"],
           jsonReporter: { fileName: out },
