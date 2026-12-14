@@ -24,6 +24,26 @@ describe("lane", () => {
     expect(() => apply(asked, { _tag: "Triaged", doneWhen: ["x"] }, rules)).toThrow(Refused);
   });
 
+  it("parks when the builder changed nothing, and goes on with the work as it is on the owner's word (tea's no_change)", () => {
+    const tasks = [
+      { title: "a", criteria: ["c1"], files: ["a.ts"] },
+      { title: "b", criteria: ["c2"], files: ["b.ts"] },
+    ];
+    const first = fold([{ _tag: "Triaged", doneWhen: ["x", "y"] }, { _tag: "Planned", plan: "p", tasks }, { _tag: "PlanApproved" }], rules);
+    const parked = apply(first, { _tag: "BuiltNothing", says: "task a is already built" }, rules);
+    expect(parked).toMatchObject({ _tag: "Parked", goOn: true, from: { _tag: "Build", task: 0 } });
+    expect(moverOf(parked)).toBe("person");
+    expect(apply(parked, { _tag: "WentOn" }, rules)).toMatchObject({ _tag: "Check", task: 0, pr: null });
+    expect(apply(parked, { _tag: "Resumed" }, rules)).toMatchObject({ _tag: "Build", task: 0 });
+    // The last build goes on as Built: its checks, then the review over every line it judges.
+    const one = fold(toBuild, rules);
+    const lastParked = apply(one, { _tag: "BuiltNothing", says: "done already" }, rules);
+    expect(apply(lastParked, { _tag: "WentOn" }, rules)).toMatchObject({ _tag: "Check", pr: null, task: null });
+    // No going on from a park that is not about an empty build.
+    expect(() => apply(apply(one, { _tag: "Stuck", reason: "x" }, rules), { _tag: "WentOn" }, rules)).toThrow(Refused);
+    expect(() => apply(fold(toReview, rules), { _tag: "BuiltNothing", says: "x" }, rules)).toThrow(Refused);
+  });
+
   it("keeps the owner's revised done-when lines, and what the review judged", () => {
     const revised = [{ id: "c1", version: 2, text: "x, reworded" }] as const;
     const planned = fold([{ _tag: "Triaged", doneWhen: ["x"] }, { _tag: "Planned", plan: "p", criteria: revised }], rules);
