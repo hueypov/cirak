@@ -52,14 +52,18 @@ export const packIntake = (root: string, issue: IntakePack["issue"], others: Rea
   };
 };
 
-const context = (pack: IntakePack) =>
+/** The repo's rules and its file list: what code gathers beside the ticket. */
+const repoContext = (pack: IntakePack) =>
   [
-    `## Issue #${pack.issue.number}: ${pack.issue.title}\n\n${fenced(pack.issue.body || "(no body)")}`,
     pack.rules.length ? `## The repo's rules\n\n${pack.rules.map((r) => `### ${r.file}\n\n${fenced(r.text)}`).join("\n\n")}` : "",
     `## Files in the repo\n\n${fenced(pack.paths.join("\n"))}${pack.morePaths ? `\n(and ${pack.morePaths} more)` : ""}`,
   ]
     .filter(Boolean)
     .join("\n\n");
+
+/** The issue, then the repo: triage's whole view, since its brief has no ticket slot. */
+const context = (pack: IntakePack) =>
+  `## Issue #${pack.issue.number}: ${pack.issue.title}\n\n${fenced(pack.issue.body || "(no body)")}\n\n${repoContext(pack)}`;
 
 /** The other issues, for triage to spot a duplicate. */
 const othersOf = (pack: IntakePack) =>
@@ -89,8 +93,9 @@ export const planPrompt = (pack: IntakePack, criteria: Criteria, note: string | 
     ticket: ticketWords(pack.issue),
     // tea: `main`, a commit. çırak's planner reads the default branch's tip (packIntake).
     base: "the default branch's tip",
-    // tea: "None gathered. Read the code in your folder." çırak gathers the repo's rules and its file list.
-    code_context: context(pack),
+    // tea: "None gathered. Read the code in your folder." çırak gathers the repo's rules and its file list. The
+    // issue itself is already in `ticket`, so it is not sent again here.
+    code_context: repoContext(pack),
     // tea: "None gathered."
     names: "None gathered.",
     // tea: "None.", or what a person wrote beside their `no` to the last plan. çırak's owner note is `asked`.
