@@ -7,6 +7,8 @@ import { Schema } from "effect";
 import { patternOf } from "./codeowners.ts";
 import { type Criteria, criteriaOf } from "./criteria.ts";
 import { fillBrief, loadBrief } from "./prompts.ts";
+import type { Ticket } from "./review.ts";
+import { ticketSlot } from "./testwriter.ts";
 
 /** CODEOWNERS-style patterns; a repo adds its own with `[exam] paths`. */
 export const EXAM_PATHS = [
@@ -103,13 +105,15 @@ export const readExam = (
 /** What the exam writer is sent: briefs/exam.md, each change, and on a redo what it was sent back for. Pure. */
 export const examPrompt = (ask: {
   readonly issue: string;
+  /** The issue's title and text, from the forge. */
+  readonly ticket?: Ticket;
   readonly changes: ReadonlyArray<ExamChange>;
   readonly redo: { readonly note: string; readonly files: ReadonlyArray<{ readonly path: string; readonly text: string }> } | null;
 }): string =>
   // tea program.ts:1089 tells the exam step ticket, changes, sent_back and folder.
   fillBrief(loadBrief("exam"), {
-    // tea: the title and body. çırak's exam ask carries the issue's name only.
-    ticket: ask.issue,
+    // tea: ticketWords(at), the title and body fenced (program.ts:757).
+    ticket: ticketSlot(ask),
     // tea: listed(`${path}: ${change} (${why})`).
     changes: ask.changes.map((c) => `- \`${c.path}\`: ${c.change} (why: ${c.why})`).join("\n"),
     // tea: listed(redo.why), else "None." (tea's `listed` of nothing).

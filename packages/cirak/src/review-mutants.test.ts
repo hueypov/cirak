@@ -31,11 +31,11 @@ describe("reviewPrompt, as the mutants found it", () => {
   });
 
   it("fences the issue's title and body as markdown", () => {
-    expect(reviewPrompt(pack)).toContain("# The ticket\n\n```markdown\n# T\n\nSome body\n```");
+    expect(reviewPrompt(pack)).toContain("# The ticket\n\n```markdown\nT\n\nSome body\n```");
   });
 
   it("says (no body) for an issue without one", () => {
-    expect(reviewPrompt({ ...pack, issue: { ...pack.issue, body: "" } })).toContain("```markdown\n# T\n\n(no body)\n```");
+    expect(reviewPrompt({ ...pack, issue: { ...pack.issue, body: "" } })).toContain("```markdown\nT\n\n(no body)\n```");
   });
 
   it("lists each deviation on its own line", () => {

@@ -9,7 +9,7 @@ import { type Criteria, type Criterion, listOf, markOf, revise } from "./criteri
 import { barText, NO_IDS, type NoRule, opensOf } from "./bar.ts";
 import { type Event, MAX_TASKS, type Task } from "./lane.ts";
 import { fetchBase } from "./local.ts";
-import { fenced, RULE_FILES } from "./review.ts";
+import { fenced, RULE_FILES, ticketWords } from "./review.ts";
 import type { Property } from "./testwriter.ts";
 import type { ExamChange } from "./exam.ts";
 import { fillBrief, loadBrief } from "./prompts.ts";
@@ -85,7 +85,7 @@ export const planPrompt = (pack: IntakePack, criteria: Criteria, note: string | 
   // tea program.ts:1000 tells the plan step ticket, base, code_context, names and decisions.
   fillBrief(loadBrief("plan"), {
     // tea: ticketWords(at), the title and body fenced (program.ts:757).
-    ticket: fenced(`# ${pack.issue.title}\n\n${pack.issue.body}`, "markdown"),
+    ticket: ticketWords(pack.issue),
     // tea: `main`, a commit. çırak's planner reads the default branch's tip (packIntake).
     base: "the default branch's tip",
     // tea: "None gathered. Read the code in your folder." çırak gathers the repo's rules and its file list.

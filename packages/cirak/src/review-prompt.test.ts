@@ -30,7 +30,7 @@ describe("reviewPrompt slots", () => {
   const text = reviewPrompt(pack);
 
   it("says (no body) in the fenced ticket when the issue has none", () => {
-    expect(text).toContain("# The ticket\n\n```markdown\n# T\n\n(no body)\n```");
+    expect(text).toContain("# The ticket\n\n```markdown\nT\n\n(no body)\n```");
   });
 
   it("lists each changed file on its own line", () => {

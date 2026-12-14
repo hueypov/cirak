@@ -32,7 +32,7 @@ describe("planPrompt slots", () => {
   const text = planPrompt(pack, criteriaOf(["it works"]), null);
 
   it("fences the ticket's title and body as markdown", () => {
-    expect(text).toContain("# The ticket\n\n```markdown\n# Title\n\nBody text\n```");
+    expect(text).toContain("# The ticket\n\n```markdown\nTitle\n\nBody text\n```");
   });
 
   it("says what was not gathered or asked", () => {

@@ -12,7 +12,7 @@
 import { Schema } from "effect";
 import { patternOf } from "./codeowners.ts";
 import { fillBrief, loadBrief } from "./prompts.ts";
-import { decidedWords, type Decision, fenced } from "./review.ts";
+import { decidedWords, type Decision, fenced, type Ticket, ticketWords } from "./review.ts";
 
 /** A property's id, `p<n>`, given by code in the plan's order. */
 export const PropertyId = Schema.String.pipe(Schema.check(Schema.isPattern(/^p[1-9][0-9]*$/)));
@@ -228,9 +228,24 @@ export const findingProperties = (findings: ReadonlyArray<string>): ReadonlyArra
 /** The writer's list of paths, or "None.", as tea's `listed`. */
 const listed = (items: ReadonlyArray<string>) => (items.length ? items.map((i) => `- \`${i}\``).join("\n") : "None.");
 
+/**
+ * How code runs the writer's tests, for the brief's `test_command` slot (tea: settings.test_writer.run, joined). With
+ * none set, code runs none, and the words say so rather than show an empty command. Pure.
+ */
+export const testCommandWords = (command: ReadonlyArray<string> | null | undefined): string =>
+  command && command.length
+    ? `\`${command.join(" ")}\``
+    : "no command, since the repo sets none ([tests] run in .cirak.toml), so code cannot run them until one is set,";
+
+/** The ticket slot: the issue's title and text, fenced; an ask with none names the issue only. Pure. */
+export const ticketSlot = (ask: { readonly issue: string; readonly ticket?: Ticket }): string =>
+  ask.ticket === undefined ? ask.issue : ticketWords(ask.ticket);
+
 /** What the test writer is sent: briefs/test-writer.md. Pure. */
 export const writerPrompt = (ask: {
   readonly issue: string;
+  /** The issue's title and text, from the forge. */
+  readonly ticket?: Ticket;
   readonly plan: string;
   readonly base: string;
   /** Where `base` is: the default branch (tests first), or the lane's head (tests for a review's findings). */
@@ -240,14 +255,14 @@ export const writerPrompt = (ask: {
   readonly decisions: ReadonlyArray<Decision>;
   readonly api: string | null;
   readonly box: Box;
-  /** The repo's test command, config's `tests.run`. */
-  readonly testCommand: ReadonlyArray<string>;
+  /** The repo's test command, config's `tests.run`: null when the repo sets none. */
+  readonly testCommand: ReadonlyArray<string> | null;
   readonly redo: { readonly note: string; readonly files: ReadonlyArray<File> } | null;
 }): string =>
   // tea program.ts:1285 (and :660 on a redo) tells the test writer these slots.
   fillBrief(loadBrief("test-writer"), {
-    // tea: ticketWords(at). çırak's ask carries the issue's name only.
-    ticket: ask.issue,
+    // tea: ticketWords(at), the title and body fenced (program.ts:757).
+    ticket: ticketSlot(ask),
     // tea: `Version ${version}. ${summary}`. çırak's plan is one Markdown text.
     plan: ask.plan,
     // tea: jobsList(plan). çırak's plan has no jobs or fixtures.
@@ -267,8 +282,8 @@ export const writerPrompt = (ask: {
     pointers: "None.",
     includes: listed(ask.box.includes),
     taken: listed(ask.box.taken),
-    // tea: settings.test_writer.run, joined.
-    test_command: ask.testCommand.join(" "),
+    // tea: settings.test_writer.run, joined. çırak's repo may set none: see testCommandWords.
+    test_command: testCommandWords(ask.testCommand),
     // tea: listed(redo.files). çırak adds the owner's note and each file's last text.
     redo: ask.redo
       ? `${ask.redo.note}\n\n${ask.redo.files.map((f) => `\`${f.path}\`\n${fenced(f.text, "ts")}`).join("\n\n")}`

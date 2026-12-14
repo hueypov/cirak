@@ -53,7 +53,7 @@ import {
 } from "./local.ts";
 import { deviationsText, prBodyOf, type Report } from "./report.ts";
 import { eventOfPlan, eventOfTriage, MAX_OTHERS, packIntake, planForm, planPrompt, triageForm, triagePrompt } from "./intake.ts";
-import { briefOf as reviewBriefOf, decisionsOf, gateReview, packReview, readSheet, reviewForm, reviewPrompt, ruleOf, verdictOf } from "./review.ts";
+import { briefOf as reviewBriefOf, decisionsOf, gateReview, packReview, readSheet, reviewForm, reviewPrompt, ruleOf, type Ticket, verdictOf } from "./review.ts";
 import { foundOf, type Found, mergedOf, modeOf, NONE, type RatingWord, talliesOf } from "./ratings.ts";
 import { KINDS, rubricFor } from "./rubric.ts";
 import { type AgentStep, type Config, rulesOf, type Target as T3Target, targetOf } from "./config.ts";
@@ -610,7 +610,7 @@ const filesOf = (t: Target, sha: string, files: ReadonlyArray<string>) =>
  * nothing, committed on main's tip by code, and opened as a PR of their own. A redo is committed on the PR's head with
  * main's tip as a second parent, so the branch only moves forward and always holds main.
  */
-const writeExam = (t: Target, lane: Extract<Lane, { _tag: "Exam" }>, issue: { title: string }, guard: Effect.Effect<void, StoreError, Store>) =>
+const writeExam = (t: Target, lane: Extract<Lane, { _tag: "Exam" }>, issue: Ticket, guard: Effect.Effect<void, StoreError, Store>) =>
   Effect.gen(function* () {
     const forge = yield* Forge;
     const tip = yield* tryOr(() => {
@@ -621,6 +621,7 @@ const writeExam = (t: Target, lane: Extract<Lane, { _tag: "Exam" }>, issue: { ti
     const cwd = yield* tryOr(() => workspace(t.root, t.repo, t.issue, "Exam", { _tag: "Default" }));
     const prompt = examPrompt({
       issue: `#${t.issue} (${issue.title})`,
+      ticket: issue,
       changes: lane.changes,
       redo: redo === null ? null : { note: redo.note, files: filesOf(t, redo.sha, lane.changes.map((c) => c.path)) },
     });
@@ -776,7 +777,7 @@ const boxAt = (t: Target, sha: string) => {
  * branch, committed there by code, and run there. Each test's result is checked against its property; a surprise asks
  * the owner. The commit is saved on the lane, and the build starts from it.
  */
-const writeTests = (t: Target, lane: Extract<Lane, { _tag: "Tests" }>, issue: { title: string }, events: ReadonlyArray<Event>) =>
+const writeTests = (t: Target, lane: Extract<Lane, { _tag: "Tests" }>, issue: Ticket, events: ReadonlyArray<Event>) =>
   Effect.gen(function* () {
     const base = yield* tryOr(() => {
       fetchBase(t.root);
@@ -797,6 +798,7 @@ const writeTests = (t: Target, lane: Extract<Lane, { _tag: "Tests" }>, issue: { 
     const cwd = yield* tryOr(() => workspace(t.root, t.repo, t.issue, "Tests", { _tag: "Default" }));
     const prompt = writerPrompt({
       issue: `#${t.issue} (${issue.title})`,
+      ticket: issue,
       plan: lane.brief.plan,
       base,
       on: "default",
@@ -804,7 +806,7 @@ const writeTests = (t: Target, lane: Extract<Lane, { _tag: "Tests" }>, issue: { 
       decisions: decisionsOf(events),
       api: lane.brief.api,
       box,
-      testCommand: t.config.tests.run ?? [],
+      testCommand: t.config.tests.run,
       redo: earlier,
     });
     const ran = yield* leanRead(t, "Tests", "tests", { cwd, tools: READ_TOOLS, prompt, form: writerForm }, (form) => readWritten(form, lane.brief.properties, box), WRITER_ASKS);
@@ -833,7 +835,7 @@ const writeTests = (t: Target, lane: Extract<Lane, { _tag: "Tests" }>, issue: { 
  * A surprise asks the owner. The commit goes on the lane, and the fix starts from it. A redo writes on top of the last
  * tests, and may write their files again.
  */
-const testFindings = (t: Target, lane: Extract<Lane, { _tag: "TestFindings" }>, issue: { title: string }, events: ReadonlyArray<Event>) =>
+const testFindings = (t: Target, lane: Extract<Lane, { _tag: "TestFindings" }>, issue: Ticket, events: ReadonlyArray<Event>) =>
   Effect.gen(function* () {
     const fixing = lane.fixing;
     const home = homeOf(t, fixing.pr);
@@ -855,6 +857,7 @@ const testFindings = (t: Target, lane: Extract<Lane, { _tag: "TestFindings" }>, 
     const cwd = yield* tryOr(() => workspace(t.root, t.repo, t.issue, "TestFindings", { _tag: "Lane", home }));
     const prompt = writerPrompt({
       issue: `#${t.issue} (${issue.title})`,
+      ticket: issue,
       plan: fixing.brief.plan,
       base,
       on: "head",
@@ -862,7 +865,7 @@ const testFindings = (t: Target, lane: Extract<Lane, { _tag: "TestFindings" }>, 
       decisions: decisionsOf(events),
       api: null,
       box: open,
-      testCommand: t.config.tests.run ?? [],
+      testCommand: t.config.tests.run,
       redo: earlier,
     });
     const ran = yield* leanRead(t, "TestFindings", "tests", { cwd, tools: READ_TOOLS, prompt, form: writerForm }, (form) => readWritten(form, properties, open), WRITER_ASKS);
@@ -936,19 +939,20 @@ const mutateAt = (t: Target, lane: Extract<Lane, { _tag: "Mutate" }>, events: Re
  * Code commits the tests on the lane's head and checks each kills its mutant: green on the code as it is, and its
  * mutant no longer lives when Stryker runs it again.
  */
-const answerMutants = (t: Target, lane: Extract<Lane, { _tag: "AnswerMutants" }>, issue: { title: string }, events: ReadonlyArray<Event>) =>
+const answerMutants = (t: Target, lane: Extract<Lane, { _tag: "AnswerMutants" }>, issue: Ticket, events: ReadonlyArray<Event>) =>
   Effect.gen(function* () {
     const box = yield* tryOr(() => boxAt(t, lane.sha));
     const cwd = yield* tryOr(() => workspace(t.root, t.repo, t.issue, "AnswerMutants", { _tag: "Lane", home: homeOf(t, lane.pr) }));
     const prompt = mutantsPrompt({
       issue: `#${t.issue} (${issue.title})`,
+      ticket: issue,
       head: lane.sha,
       survived: lane.survived,
       properties: lane.brief.properties,
       decisions: decisionsOf(events),
       includes: box.includes,
       taken: box.taken,
-      testCommand: t.config.tests.run ?? [],
+      testCommand: t.config.tests.run,
       note: lane.note,
     });
     const ran = yield* leanRead(

@@ -95,6 +95,16 @@ export const gateReview = (pack: ReviewPack): string | null => {
   return null;
 };
 
+/** An issue as an agent reads it: its title and its text. */
+export type Ticket = { readonly title: string; readonly body: string };
+
+/**
+ * The ticket's title and text, fenced (tea: `ticketWords(at)`, program.ts:757). Tea puts `# ` before the title. çırak
+ * does not: each brief's own sections are top-level `# ` headings, and one more at the start of a line inside the ticket
+ * slot reads as a new section of the brief. Pure.
+ */
+export const ticketWords = (ticket: Ticket): string => fenced(`${ticket.title}\n\n${ticket.body || "(no body)"}`, "markdown");
+
 /** A fence longer than any run of backticks in the text, so nothing inside can close it. */
 export const fenced = (text: string, lang = "") => {
   const longest = Math.max(2, ...[...text.matchAll(/`+/g)].map((run) => run[0].length));
@@ -120,7 +130,7 @@ export const reviewPrompt = (pack: ReviewPack): string =>
     tools: "Your working folder holds the code at that commit. You can read any file (Read, Grep, Glob); you cannot change anything. Code already ran the checks.",
     ticket: `#${pack.issue.number}`,
     // tea: ticketWords(at), the title and body fenced (program.ts:757).
-    body: fenced(`# ${pack.issue.title}\n\n${pack.issue.body || "(no body)"}`, "markdown"),
+    body: ticketWords(pack.issue),
     criteria: listOf(pack.criteria),
     // tea: "The checks below ran at this head."
     checked: "The checks below ran at this head.",

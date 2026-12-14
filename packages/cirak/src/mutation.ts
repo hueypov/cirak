@@ -25,8 +25,8 @@ import { run } from "./check.ts";
 import type { Config } from "./config.ts";
 import type { Added } from "./exam.ts";
 import { idOf, type Lives, mutantText, type Survived } from "./mutant.ts";
-import { decidedWords, type Decision, fenced } from "./review.ts";
-import { File, onceEach, type Property, saidLines } from "./testwriter.ts";
+import { decidedWords, type Decision, fenced, type Ticket } from "./review.ts";
+import { File, onceEach, type Property, saidLines, testCommandWords, ticketSlot } from "./testwriter.ts";
 import { fillBrief, loadBrief } from "./prompts.ts";
 
 /** Lines `from` to `to` of one file, both in, counted from 1. */
@@ -437,6 +437,8 @@ export const readAnswered = (
 /** What the writer is sent for its mutants job: briefs/test-writer-mutants.md (tea: brief.ts, `mutantsWriter`). Pure. */
 export const mutantsPrompt = (ask: {
   readonly issue: string;
+  /** The issue's title and text, from the forge. */
+  readonly ticket?: Ticket;
   readonly head: string;
   readonly survived: ReadonlyArray<Survived>;
   /** The plan's Properties, so an answer can name what a mutant touches. Missing: none (tea: `carry.plan?.properties ?? []`). */
@@ -446,14 +448,14 @@ export const mutantsPrompt = (ask: {
   readonly includes: ReadonlyArray<string>;
   readonly taken: ReadonlyArray<string>;
   /** The repo's test command, config's `tests.run`. Missing: none (tea: `settings.test_writer?.run ?? []`). */
-  readonly testCommand?: ReadonlyArray<string>;
+  readonly testCommand?: ReadonlyArray<string> | null;
   readonly note: string | null;
 }): string => {
   const properties = ask.properties ?? [];
   // tea program.ts:1490 (the `mutants` step) tells the mutants step these slots. (:660 is the test writer's redo.)
   return fillBrief(loadBrief("test-writer-mutants"), {
-    // tea: ticketWords(at). çırak's ask carries the issue's name only.
-    ticket: ask.issue,
+    // tea: ticketWords(at), the title and body fenced (program.ts:757).
+    ticket: ticketSlot(ask),
     // tea: jobsList(plan). çırak's plan has no jobs or fixtures.
     jobs: "None.",
     // tea: decidedWords(carry).
@@ -465,8 +467,8 @@ export const mutantsPrompt = (ask: {
     properties: properties.length ? fenced(JSON.stringify(properties, null, 1), "json") : "None.",
     includes: listedPaths(ask.includes),
     taken: listedPaths(ask.taken),
-    // tea: settings.test_writer.run, joined.
-    test_command: (ask.testCommand ?? []).join(" "),
+    // tea: settings.test_writer.run, joined. çırak's repo may set none: see testCommandWords.
+    test_command: testCommandWords(ask.testCommand),
     // tea sends its note in place of the brief; çırak sends it with the brief.
     last: ask.note ?? "None.",
   });

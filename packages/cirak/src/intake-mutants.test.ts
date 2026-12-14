@@ -7,7 +7,7 @@ const pack: IntakePack = { issue: { number: 9, title: "Title", body: "Body text"
 describe("planPrompt, as the mutants found it", () => {
   it("fences the ticket's title and body as markdown", () => {
     const text = planPrompt(pack, criteriaOf(["it works"]), null);
-    expect(text).toContain("# The ticket\n\n```markdown\n# Title\n\nBody text\n```");
+    expect(text).toContain("# The ticket\n\n```markdown\nTitle\n\nBody text\n```");
   });
 
   it("says no names were gathered", () => {
