@@ -83,7 +83,7 @@ When files are named here, this is a redo: write each of them again, whole, with
 Write down what each Property promises from its own words before you read the tests near that code. That keeps your test from taking the code's view.
 
 <!-- why: tea's box refuses the write. çırak's child is told not to write; code writes and runs the files after it, as in tea. -->
-<!-- why: tea wraps {test_command} in backticks. çırak's slot brings its own, since a repo may set no test command and the slot then says so in words, not as an empty command (testCommandWords). -->
+<!-- why: tea wraps {test_command} in backticks. çırak's slot brings its own, since a repo may set no test command: the slot then reads `the repo's tests`, as the owner decided on 2026-12-14 (the words buildBrief uses), never an empty command (testCommandWords). -->
 Your folder is read-only: change nothing there, so a new test is not put in it or run there. Read the code, and work out how each test will end. Your answer holds the files whole. Code writes them, runs each with {test_command} after you, and keeps only red or green.
 
 **For each Property, one test.**

@@ -229,13 +229,12 @@ export const findingProperties = (findings: ReadonlyArray<string>): ReadonlyArra
 const listed = (items: ReadonlyArray<string>) => (items.length ? items.map((i) => `- \`${i}\``).join("\n") : "None.");
 
 /**
- * How code runs the writer's tests, for the brief's `test_command` slot (tea: settings.test_writer.run, joined). With
- * none set, code runs none, and the words say so rather than show an empty command. Pure.
+ * How code runs the writer's tests, for the brief's `test_command` slot (tea: settings.test_writer.run, joined). Pure.
+ * With none set, the words are "the repo's tests", never an empty command: the owner decided on 2026-12-14 that
+ * these prompts use the same words as buildBrief's `quick` slot (briefs.ts), not words of their own.
  */
 export const testCommandWords = (command: ReadonlyArray<string> | null | undefined): string =>
-  command && command.length
-    ? `\`${command.join(" ")}\``
-    : "no command, since the repo sets none ([tests] run in .cirak.toml), so code cannot run them until one is set,";
+  `\`${command && command.length ? command.join(" ") : "the repo's tests"}\``;
 
 /** The ticket slot: the issue's title and text, fenced; an ask with none names the issue only. Pure. */
 export const ticketSlot = (ask: { readonly issue: string; readonly ticket?: Ticket }): string =>

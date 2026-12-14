@@ -71,7 +71,7 @@ Read the code at the mutant's line, and the tests that reach it. Then pick one.
 A real gap is not noise. A test that pins exact error text, a choice nobody made, or a tool's own string is not a fix, so that mutant is `noise`.
 
 <!-- why: tea's box refuses the write. çırak's child is told not to write, and never to put a mutant in the code (mutation.ts mutantsPrompt). -->
-<!-- why: tea wraps {test_command} in backticks. çırak's slot brings its own, since a repo may set no test command and the slot then says so in words, not as an empty command (testCommandWords). -->
+<!-- why: tea wraps {test_command} in backticks. çırak's slot brings its own, since a repo may set no test command: the slot then reads `the repo's tests`, as the owner decided on 2026-12-14 (the words buildBrief uses), never an empty command (testCommandWords). -->
 Your folder is read-only: change nothing there, so neither a mutant nor a new test is put in it or run there. Read the code, and work out how your test will end. Code writes your test and runs it with {test_command} after you, on the code as it is and with the mutant in.
 
 If several mutants point at one missing check, one test may kill them all. Give each mutant its own answer.
