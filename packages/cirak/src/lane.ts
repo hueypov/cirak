@@ -575,7 +575,7 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
           tries: lane.tries + 1,
           note: `Your tests did not kill these, or failed on the code as it is: ${event.mutants.join(", ")}. Write them again.`,
         };
-        return again.tries >= MUTANT_TRIES ? { _tag: "Parked", reason: `the writer's tests missed their mutants ${again.tries} times: ${event.mutants.join(", ")}`, from: again } : again;
+        return again.tries >= MUTANT_TRIES ? { _tag: "Parked", reason: `the writer's tests missed their mutants ${again.tries} times: ${event.mutants.join(", ")}. Approve to let them live, or resume for one more try.`, from: again } : again;
       }
       if (event._tag !== "MutantsAnswered") return refuse();
       const moved = event.sha !== lane.sha;
@@ -639,8 +639,13 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
       }
       return refuse();
     case "Parked": {
-      if (event._tag !== "Resumed") return refuse();
       const from = lane.from;
+      // Parked on mutants its writer could not kill: the owner may let them live instead of trying again.
+      if (event._tag === "MutantsLive" && from._tag === "AnswerMutants") {
+        const { survived: _, tries: __, note: ___, ...loop } = from;
+        return { ...loop, _tag: "Review" };
+      }
+      if (event._tag !== "Resumed") return refuse();
       if (event.recheck !== true) return from;
       return "round" in from ? checkAgain({ pr: null, task: null, ...from }) : refuse();
     }
@@ -709,5 +714,5 @@ export const personEvents = {
   AwaitExamOk: ["ExamApproved", "ExamRedo"],
   AwaitTestsOk: ["TestsOk", "TestsRedo"],
   AwaitMutantsOk: ["MutantsLive", "MutantsRedo"],
-  Parked: ["Resumed"],
+  Parked: ["Resumed", "MutantsLive"],
 } as const satisfies Partial<Record<Step, ReadonlyArray<EventTag>>>;

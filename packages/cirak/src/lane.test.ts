@@ -378,6 +378,22 @@ describe("lane", () => {
       expect(again).toMatchObject({ _tag: "AnswerMutants", tries: 1, survived: [m2] });
       expect(apply(again, { _tag: "MutantsMissed", mutants: [m2.mutant] }, on)).toMatchObject({ _tag: "Parked", from: { _tag: "AnswerMutants", tries: 2 } });
     });
+
+    it("lets the owner have missed mutants live from the park, with no more tries", () => {
+      const answering = apply(mutating, mutated([m1, m2]), on);
+      const parked = apply(apply(answering, { _tag: "MutantsMissed", mutants: [m2.mutant] }, on), { _tag: "MutantsMissed", mutants: [m2.mutant] }, on);
+      expect(moverOf(parked)).toBe("person");
+      const live = apply(parked, { _tag: "MutantsLive" }, on);
+      expect(live).toMatchObject({ _tag: "Review", sha: A });
+      expect(live).not.toHaveProperty("survived");
+      expect(apply(parked, { _tag: "Resumed" }, on)).toMatchObject({ _tag: "AnswerMutants", tries: 2 });
+    });
+
+    it("lets no mutants live from a park that is not about mutants", () => {
+      const parked = apply(mutating, { _tag: "Stuck", reason: "x" }, on);
+      expect(parked).toMatchObject({ _tag: "Parked" });
+      expect(() => apply(parked, { _tag: "MutantsLive" }, on)).toThrow();
+    });
   });
 
   it("asks before shipping when the repo says so", () => {
