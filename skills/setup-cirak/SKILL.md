@@ -122,15 +122,34 @@ Write `.github/workflows/<name>.yaml` from this skill's `workflows/<name>.yaml` 
 Skip a name whose file already exists (`.yaml` or `.yml`): leave it alone and name it in the PR body. If the repo
 already has workflows, say in the PR body that they were kept as they are.
 
-Fill the slots and change nothing else:
+Fill the slots:
 
 - `{{install}}` — the `[checks] install` command, as one shell line.
 - `{{steps}}` (check) — one step per `[[checks.run]]`, at the steps' indent:
   `      - name: <name>` then `        run: <run as one shell line>`.
 - `{{src}}` (mutation) — the source folder Stryker mutates, for example `packages/x/src`.
 
-The templates set up pnpm. For another package manager, swap the `pnpm/action-setup` step and the `cache:` value for
-its own; keep every action pinned by full sha. Run `actionlint` on each file you wrote before the PR; fix what it reports.
+Then make these two changes for the repo, and no others:
+
+- **Default branch.** check and text-rules run on pushes to `main`. If the repo's default branch has another name
+  (`git symbolic-ref --short refs/remotes/origin/HEAD`, without `origin/`), put that name in place of `main` in their
+  `branches:`.
+- **Package manager.** The templates use pnpm. For a repo on npm, yarn or bun, change every pnpm command in them to
+  the repo's own, run steps included, and swap the `pnpm/action-setup` step and the `cache:` value for its own. Keep
+  every action pinned by full sha. What to change:
+
+  | pnpm (where) | npm | yarn | bun |
+  | --- | --- | --- | --- |
+  | `pnpm/action-setup` step | drop it | a `corepack enable` step | `oven-sh/setup-bun`, pinned |
+  | `cache: pnpm` | `cache: npm` | `cache: yarn` | drop it |
+  | `pnpm add -D …` (mutation) | `npm install -D …` | `yarn add -D …` | `bun add -d …` |
+  | `pnpm exec stryker` (mutation) | `npx stryker` | `yarn stryker` | `bunx stryker` |
+  | `pnpm -r publish …` (publish) | `npm publish --access public --provenance`, plus `--workspaces` in a workspace | `yarn npm publish --access public` | `npm publish --access public --provenance` |
+
+  In a yarn workspace, `yarn add` also needs `-W`. A single-package pnpm repo needs no change: the mutation template
+  passes `--workspace-root` to `pnpm add` only when `pnpm-workspace.yaml` exists.
+
+Run `actionlint` on each file you wrote before the PR; fix what it reports.
 
 ## 5. Open the PR
 

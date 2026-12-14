@@ -79,15 +79,17 @@ jobs:
           restore-keys: stryker-${{ github.event.pull_request.number }}-
 
       # The repo's own install does not bring Stryker: add it, with its vitest runner, to this throwaway checkout.
+      # pnpm needs --workspace-root to add to a workspace's root, and refuses it outside a workspace.
       - name: add Stryker
         id: add
         if: steps.lines.outcome == 'success' && steps.lines.outputs.count != '0'
         continue-on-error: true
         timeout-minutes: 10
-        run: >-
-          pnpm add -D -w --silent
-          @stryker-mutator/core@10.1.1
-          @stryker-mutator/vitest-runner@10.1.1
+        run: |
+          set -euo pipefail
+          root=()
+          if [ -f pnpm-workspace.yaml ]; then root=(--workspace-root); fi
+          pnpm add -D "${root[@]}" --silent @stryker-mutator/core@10.1.1 @stryker-mutator/vitest-runner@10.1.1
 
       - name: stryker
         id: stryker
