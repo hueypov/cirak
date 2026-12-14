@@ -74,6 +74,14 @@ describe("resultsOf and readRun", () => {
       { property: "p2", for: "fails_on_base" },
     ]);
   });
+  it("finds a test named by its describe path, joined with ' > '", () => {
+    const nested = { title: "adds", fullName: "outer inner adds", status: "passed", ancestorTitles: ["outer", "inner"] };
+    const r = report([{ name: "/tmp/copy/src/b.test.ts", assertionResults: [nested] }]);
+    const named = (name: string) => resultsOf(r, [{ property: "p1", file: "src/b.test.ts", name }]);
+    expect(named("outer > inner > adds")).toEqual([{ property: "p1", result: "green" }]);
+    expect(named("inner > adds")).toEqual([{ property: "p1", result: "green" }]);
+    expect(named("other > adds")).toEqual([]);
+  });
   it("says which tests the run said nothing for", () => {
     const r = report([{ name: "/tmp/copy/src/c.test.ts", status: "failed", message: "SyntaxError: nope", assertionResults: [] }]);
     expect(readRun(properties, drafted, resultsOf(r, drafted.tests))).toEqual({ missing: ["p1", "p2", "p3"] });

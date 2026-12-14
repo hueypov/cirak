@@ -270,7 +270,12 @@ export const resultsOf = (report: Report, tests: ReadonlyArray<Named>): Readonly
   tests.flatMap((test): ReadonlyArray<{ readonly property: string; readonly result: Result }> => {
     const file = report.testResults.find((r) => r.name === test.file || r.name.endsWith(`/${test.file}`));
     if (file === undefined) return [];
-    const found = file.assertionResults.find((a) => a.title === test.name || a.fullName === test.name || a.fullName?.endsWith(` ${test.name}`));
+    // tea's match (results.ts:58), plus the `describe > it` path that çırak's own failure lines print (failuresOf):
+    // a writer that copies that form names its test so. Tea has the same gap.
+    const found = file.assertionResults.find((a) => {
+      const path = [...(a.ancestorTitles ?? []), a.title].join(" > ");
+      return a.title === test.name || a.fullName === test.name || a.fullName?.endsWith(` ${test.name}`) || path === test.name || path.endsWith(` > ${test.name}`);
+    });
     if (found !== undefined) {
       if (found.status === "passed") return [{ property: test.property, result: "green" }];
       if (found.status === "failed") return [{ property: test.property, result: "red" }];
