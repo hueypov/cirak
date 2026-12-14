@@ -1,23 +1,15 @@
-# Mutation, as tea runs it: advice only. Stryker mutates the source lines a PR changed, incrementally,
-# writes a summary and uploads its report. It never fails on the score.
+# Mutation, as tea runs it: advice only. On a pull request, Stryker mutates the source lines the PR changed,
+# incrementally, writes a summary and uploads its report. It never fails on the score.
 #
-# It never blocks a merge. çırak reads every check run on a PR's head (ci.ts), so a pull_request job here
-# would hold the merge as Pending while it runs and as Red if it failed. So this runs on workflow_run, once
-# the PR's check workflow has finished: GitHub files those runs on the default branch's commit, not the PR
-# head, so çırak never sees them. The run's summary and report are in the Actions tab, under this workflow.
-#
-# workflow_run runs the copy of this file on the default branch, so it starts working once merged.
-# It runs a PR's code, so it gets a read-only token, no secrets, no credentials kept, and no pnpm cache
-# (a cache saved here is visible to main). Only the Stryker incremental file is cached, per PR.
+# Every step that could fail (install, adding Stryker, the run itself) continues on error, so the job ends
+# green whatever happens; the summary says what went wrong.
 name: mutation
 
 on:
-  workflow_run:
-    workflows: [check]
-    types: [completed]
+  pull_request:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.id }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 permissions:
@@ -25,18 +17,15 @@ permissions:
 
 jobs:
   mutation:
-    # Only for a PR of this repo; a fork's PR carries no number here.
-    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.pull_requests[0].number
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
-      PR: ${{ github.event.workflow_run.pull_requests[0].number }}
+      PR: ${{ github.event.pull_request.number }}
     steps:
       # The PR's merge commit, the tree Stryker mutates. Its first parent is the base it was merged onto,
       # so the diff from HEAD^1 to HEAD is the PR's change, in the merge's own line numbers (as tea does).
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: refs/pull/${{ github.event.workflow_run.pull_requests[0].number }}/merge
           fetch-depth: 2
           persist-credentials: false
 
@@ -47,14 +36,18 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 26
+          cache: pnpm
 
       - name: install
+        id: install
+        continue-on-error: true
         run: pnpm install --frozen-lockfile
 
       # The changed source lines: added or changed .ts lines under packages/cirak/src, tests left out,
       # as Stryker's mutate ranges (path:from-to), numbered in the merge commit's files.
       - name: changed lines
         id: lines
+        continue-on-error: true
         run: |
           node --input-type=module -e '
           import { execFileSync } from "node:child_process";
@@ -83,18 +76,25 @@ jobs:
         if: steps.lines.outputs.count == '0'
         run: echo "PR #${PR}: no source lines changed under packages/cirak/src, nothing to mutate." >> "$GITHUB_STEP_SUMMARY"
 
+      - name: could not start
+        if: steps.install.outcome != 'success' || steps.lines.outcome != 'success'
+        run: echo "PR #${PR}: install or the changed-lines step failed, so Stryker did not run; see their logs." >> "$GITHUB_STEP_SUMMARY"
+
       - name: restore the incremental file
-        if: steps.lines.outputs.count != '0'
+        if: steps.install.outcome == 'success' && steps.lines.outcome == 'success' && steps.lines.outputs.count != '0'
+        continue-on-error: true
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
           path: reports/stryker-incremental.json
-          key: stryker-incremental-${{ github.event.workflow_run.pull_requests[0].number }}-${{ github.event.workflow_run.head_sha }}
+          key: stryker-incremental-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
           restore-keys: |
-            stryker-incremental-${{ github.event.workflow_run.pull_requests[0].number }}-
+            stryker-incremental-${{ github.event.pull_request.number }}-
 
       # Stryker, its vitest runner and its instrumenter at tea's version, added to this throwaway checkout only.
       - name: add Stryker
-        if: steps.lines.outputs.count != '0'
+        id: add
+        if: steps.install.outcome == 'success' && steps.lines.outcome == 'success' && steps.lines.outputs.count != '0'
+        continue-on-error: true
         run: >-
           pnpm --filter @hueypov/cirak add -D --silent
           @stryker-mutator/core@10.1.1
@@ -103,7 +103,8 @@ jobs:
 
       # From the repo's root, as tea runs it: the sandbox is the whole repo. Vitest runs in the package.
       - name: Stryker
-        if: steps.lines.outputs.count != '0'
+        id: stryker
+        if: steps.add.outcome == 'success'
         continue-on-error: true
         run: |
           set -euo pipefail
@@ -134,14 +135,15 @@ jobs:
           packages/cirak/node_modules/.bin/stryker run "$RUNNER_TEMP/stryker.json"
 
       - name: summary
-        if: always() && steps.lines.outputs.count != '0'
+        if: always() && steps.add.outcome != 'skipped'
+        continue-on-error: true
         run: |
           node --input-type=module -e '
           import { appendFileSync, existsSync, readFileSync } from "node:fs";
           const out = (s) => appendFileSync(process.env.GITHUB_STEP_SUMMARY, s + "\n");
           const path = "reports/mutation/mutation.json";
           out(`## Mutation of PR #${process.env.PR} (advice only)`);
-          if (!existsSync(path)) { out("Stryker wrote no report; see the Stryker step log."); process.exit(0); }
+          if (!existsSync(path)) { out("Stryker wrote no report; see the add Stryker and Stryker step logs."); process.exit(0); }
           const report = JSON.parse(readFileSync(path, "utf8"));
           const count = {};
           const lived = [];
@@ -166,10 +168,11 @@ jobs:
           '
 
       - name: upload the report
-        if: always() && steps.lines.outputs.count != '0'
+        if: always() && steps.add.outcome != 'skipped'
+        continue-on-error: true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: mutation-report-pr-${{ github.event.workflow_run.pull_requests[0].number }}
+          name: mutation-report-pr-${{ github.event.pull_request.number }}
           path: reports/mutation/
           if-no-files-found: ignore
           retention-days: 14
