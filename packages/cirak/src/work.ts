@@ -1103,11 +1103,17 @@ const answer = (t: Target, kept: Kept) =>
           mover: "person",
           step: lane._tag,
           at,
-          ask: `The test writer says no test can tell these mutants apart from the code:\n${lane.cannot.map((m) => `- ${m.mutant}: ${m.why}`).join("\n")}\n\nLet them live?`,
-          say: ["approve (let them live)", "changes --note <why a test can>"],
+          ask: `The test writer says no test can tell these mutants apart from the code:\n${lane.cannot.map((m) => `- ${m.mutant}: ${m.why}`).join("\n")}\n\nA redo goes back to the test writer, who can only add new test files. If a test needs the code itself to change, let them live and file that change as its own issue.\n\nLet them live?`,
+          say: ["approve (let them live)", "changes --note <how a new test file can tell them apart>"],
         } satisfies Next;
       case "Parked":
-        return { mover: "person", step: lane._tag, at, ask: `Stopped: ${lane.reason}`, say: ["resume"] } satisfies Next;
+        return {
+          mover: "person",
+          step: lane._tag,
+          at,
+          ask: `Stopped: ${lane.reason}`,
+          say: lane.from._tag === "AnswerMutants" ? ["approve (let them live)", "resume"] : ["resume"],
+        } satisfies Next;
       case "AwaitAnswer":
         return {
           mover: "person",
