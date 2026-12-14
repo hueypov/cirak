@@ -3,7 +3,7 @@
  * `next` runs every code step (checks, merge) itself and stops only where an agent or a person must act.
  */
 import { Effect, Fiber } from "effect";
-import { CODE_TTL, claimOf, holds, WAIT_TTL } from "./lock.ts";
+import { CODE_TTL, claimOf, holds, lostWhy, WAIT_TTL } from "./lock.ts";
 import { once } from "./writes.ts";
 import { type AgentLane, briefOf, followUpOf } from "./briefs.ts";
 import { checkAt, testsAt, testsIn, withCopy } from "./check.ts";
@@ -1246,8 +1246,8 @@ const release = (t: Target, id: string) =>
 const stillHolds = (t: Target, id: string, fence: number) =>
   Effect.gen(function* () {
     const { lease } = yield* (yield* Store).lease(t.repo, t.issue);
-    if (!holds(lease, id, fence, Date.now()))
-      return yield* refuse(`this operator no longer holds issue #${t.issue}'s lane: ${lease?.holder ? `operator ${lease.holder.slice(0, 8)} took it over` : "its lease ran out"}. Stop here.`);
+    const at = Date.now();
+    if (!holds(lease, id, fence, at)) return yield* refuse(`this operator no longer holds issue #${t.issue}'s lane: ${lostWhy(lease, id, at)}. Stop here.`);
   });
 
 /**

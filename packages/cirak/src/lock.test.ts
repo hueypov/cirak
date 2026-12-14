@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { claimOf, holds } from "./lock.ts";
+import { claimOf, holds, lostWhy } from "./lock.ts";
 
 describe("lease", () => {
   it("takes a free lane, renews its own, and refuses one another holds until it runs out", () => {
@@ -19,5 +19,13 @@ describe("lease", () => {
     expect(holds(lease, "a", 1, 99)).toBe(false);
     expect(holds(lease, "a", 2, 100)).toBe(false);
     expect(holds(lease, "b", 2, 99)).toBe(false);
+  });
+
+  it("says a take-over only when another operator holds the lane", () => {
+    expect(lostWhy({ holder: "bbbbbbbbbb", until: 200, fence: 3 }, "a", 100)).toBe("operator bbbbbbbb took it over");
+    expect(lostWhy({ holder: "a", until: 100, fence: 2 }, "a", 150)).toMatch(/^its lease ran out while it was not renewed/);
+    expect(lostWhy({ holder: "a", until: 100, fence: 2 }, "a", 150)).not.toMatch(/took it over/);
+    expect(lostWhy({ holder: null, until: 0, fence: 2 }, "a", 150)).toBe("its lease ran out");
+    expect(lostWhy(null, "a", 150)).toBe("its lease ran out");
   });
 });

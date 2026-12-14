@@ -41,3 +41,15 @@ export const claimOf = (
 /** Whether `id` still holds `lease` under `fence` at `at`. Pure. */
 export const holds = (lease: Lease | null, id: string, fence: number, at: number): boolean =>
   lease !== null && lease.holder === id && lease.fence === fence && lease.until > at;
+
+/**
+ * Why `id` no longer holds `lease` at `at`, in a person's words. Another holder took it over; otherwise its own lease
+ * ran out or was let go. The same `id` with a lease that ran out is not a take-over: that operator stopped renewing,
+ * for example while its machine slept or a usage limit held it. Pure.
+ */
+export const lostWhy = (lease: Lease | null, id: string, at: number): string =>
+  lease !== null && lease.holder !== null && lease.holder !== id
+    ? `operator ${lease.holder.slice(0, 8)} took it over`
+    : lease !== null && lease.holder === id && lease.until <= at
+      ? "its lease ran out while it was not renewed. If nothing else runs this lane, take it back: cirak operator --take-over"
+      : "its lease ran out";
