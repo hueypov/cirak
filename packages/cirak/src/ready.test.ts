@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { criteriaOf } from "./criteria.ts";
-import { type ReadyToMerge, readyRules, readyToMerge } from "./ready.ts";
+import { NO_CHECKS, type ReadyToMerge, readyRules, readyToMerge } from "./ready.ts";
 
 const sha = "a".repeat(40);
 const criteria = criteriaOf(["one", "two"]);
@@ -29,8 +29,8 @@ describe("readyToMerge", () => {
     });
   });
 
-  it("is ready on a repo with no CI, and never on red CI", () => {
-    expect(readyToMerge({ ...proof, ci: "None" })).toHaveProperty("ready");
+  it("is never ready on a head with no CI, and says to add checks", () => {
+    expect(readyToMerge({ ...proof, ci: "None" })).toEqual({ not: [NO_CHECKS] });
     expect(readyToMerge({ ...proof, ci: "Red" })).toEqual({ not: ["GitHub's CI is red"] });
   });
 
@@ -45,6 +45,11 @@ describe("readyToMerge", () => {
   it("still readies the rules PR, which has no done-when lines", () => {
     const { criteria: _c, judged: _j, ...rest } = proof;
     expect(readyRules(rest)).toEqual({ ready: { pr: 7, sha } });
+  });
+
+  it("never readies the rules PR on a head with no CI", () => {
+    const { criteria: _c, judged: _j, ...rest } = proof;
+    expect(readyRules({ ...rest, ci: "None" })).toEqual({ not: [NO_CHECKS] });
   });
 
   it("makes no ReadyToMerge from a plain object: forge.merge takes only the proof", () => {

@@ -1,8 +1,8 @@
 /**
  * "Ready to merge" as a value that can only exist with its proof. Ship merges only a `ReadyToMerge`, and the only way
  * to make one is `readyToMerge`, which checks the proof: the PR is still at the commit checks and review passed, and
- * the review passed every done-when line at its current version, GitHub's CI there is green (or the repo has none),
- * and the head was tested on main as main is now (tea's second brand, `OnMain`: a straight merge never lands a head
+ * the review passed every done-when line at its current version, GitHub's CI there is green (a head with no checks
+ * never merges, as in tea), and the head was tested on main as main is now (tea's second brand, `OnMain`: a straight merge never lands a head
  * that was not tested with what landed on main since). A summary word ("passed") is never trusted.
  */
 import type { Ci } from "./ci.ts";
@@ -21,12 +21,15 @@ export type Proof = {
   readonly judged: ReadonlyArray<Judged>;
   /** The PR's head on GitHub now. */
   readonly head: string;
-  /** GitHub's CI at `head`: it must be green, or the repo must have none. */
+  /** GitHub's CI at `head`: it must be green. No checks at all (`None`) is not green. */
   readonly ci: Ci["_tag"];
   /** The main `head` was tested on (its merge base with main), and main's tip now: tea's `Main`. They must be one commit. */
   readonly tested: string;
   readonly tip: string;
 };
+
+/** Why a head with no GitHub checks (`Ci` "None") is not ready: asks the owner to run setup-cirak or add a workflow. */
+export const NO_CHECKS = "GitHub runs no checks on this head: run setup-cirak to add workflows, or add one that runs on pull requests";
 
 type Readiness = { readonly ready: ReadyToMerge } | { readonly not: ReadonlyArray<string> };
 
@@ -37,6 +40,7 @@ const ruleBreaks = (proof: Omit<Proof, "criteria" | "judged">): Array<string> =>
   if (proof.tested !== proof.tip)
     not.push(`main moved to ${proof.tip.slice(0, 7)} after the head was tested on ${proof.tested.slice(0, 7)}`);
   if (proof.ci === "Red" || proof.ci === "Pending") not.push(`GitHub's CI is ${proof.ci === "Red" ? "red" : "still running"}`);
+  if (proof.ci === "None") not.push(NO_CHECKS);
   return not;
 };
 
@@ -60,6 +64,7 @@ export const readyToMerge = (proof: Proof): Readiness => {
 
 /**
  * The rule changes' PR, ready to merge (tea: `exam_merge`): its head is the one the owner said yes to, was tested on
- * main as main is now, and GitHub's CI there is green or absent. The owner's yes is the lane's own step. Pure.
+ * main as main is now, and GitHub's CI there is green: a head with no checks is refused here too, as in tea. The
+ * owner's yes is the lane's own step. Pure.
  */
 export const readyRules = (proof: Omit<Proof, "criteria" | "judged">): Readiness => answerOf(proof.pr, proof.sha, ruleBreaks(proof));

@@ -1,7 +1,7 @@
 /**
  * GitHub's CI on the PR, read from the check runs on its head. çırak's own checks ran on this machine before the PR
- * was opened; CI runs what only GitHub has (other OSes, secrets, deploy previews). Ship merges only when it is green,
- * or when the repo has none.
+ * was opened; CI runs what only GitHub has (other OSes, secrets, deploy previews). Ship merges only when it is green:
+ * a head with no checks (`None`) never merges, as in tea (D9).
  */
 import { spawnSync } from "node:child_process";
 import { type Repo, repoText } from "./forge.ts";
