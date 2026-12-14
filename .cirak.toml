@@ -16,3 +16,6 @@ run = ["pnpm", "--filter", "@hueypov/cirak", "exec", "vitest", "run", "--reporte
 
 [mutation]
 typecheck = ["pnpm", "--filter", "@hueypov/cirak", "typecheck"]
+# The tea-parity tests read source files as text, and Stryker rewrites the files it mutates, so they would fail its
+# first run. They check docs, not behaviour, so they could not kill a mutant anyway.
+tests = ["packages/cirak/src/**/!(tea-parity-*).test.ts"]

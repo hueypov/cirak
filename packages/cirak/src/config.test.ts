@@ -38,6 +38,14 @@ describe("load", () => {
     expect(config.checks).toEqual([{ name: "test", run: ["npm", "test"] }]);
   });
 
+  it("reads the test files mutation runs, as tea's testFiles, and runs every test when none are named", () => {
+    expect(load(repo).mutation.tests).toBeNull();
+    writeFileSync(join(repo, ".cirak.toml"), '[mutation]\ntests = ["src/**/!(doc-*).test.ts"]\n');
+    expect(load(repo).mutation.tests).toEqual(["src/**/!(doc-*).test.ts"]);
+    writeFileSync(join(repo, ".cirak.toml"), "[mutation]\ntests = []\n");
+    expect(() => load(repo)).toThrow(ConfigError);
+  });
+
   it("refuses an unknown key and names the file", () => {
     writeFileSync(join(repo, ".cirak.toml"), "[fix]\nround = 2\n");
     expect(() => load(repo)).toThrow(ConfigError);
