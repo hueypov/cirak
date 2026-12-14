@@ -152,8 +152,8 @@ If you cannot finish, instead: ${r([])}`,
 
 /**
  * How to close what is open. Only a review's findings are a reviewer's claims, to reproduce first and dispute if they
- * do not hold: this is tea's line (tea build.md:66), with `disputed` sent to deviations, as çırak's report has no
- * `disputed`. Failed checks, CI and a merge conflict are facts code saw, so they are fixed at their root.
+ * do not hold: this is tea's line (tea build.md:66). The report's `disputed` lines become notes (report.ts), which
+ * reach the reviewer but never declare a test change. Failed checks, CI and a merge conflict are facts code saw, so they are fixed at their root.
  */
 const closeOf = (lane: AgentLane): string => {
   if (lane._tag === "Build") return "Nothing is open on the first build.";

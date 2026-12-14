@@ -85,7 +85,12 @@ Read the tests and the code around them first.
 - Keep comments and worked examples true after your change.
 - Add no feature the plan does not ask for.
 
-Run the tests near your change with `{quick}` as you go. At the end run {checks}. Fix what they find. Never switch a rule off to pass. A test that cannot run in here, for example one that needs a local port, goes under `left` with the command and what it printed.
+<!-- why: tea's line is "At the end run {checks}. Fix what they find.", but the slot is a bulleted list or "None." (tea's `listed`), which breaks that sentence for no checks or several. So the list stands on its own here, and the sentence points at it. -->
+The checks the change is held to:
+
+{checks}
+
+Run the tests near your change with `{quick}` as you go. At the end run every check listed above, if there are any, and fix what they find. Never switch a rule off to pass. A test that cannot run in here, for example one that needs a local port, goes under `left` with the command and what it printed.
 
 <!-- why: tea loads the rule files into the agent; a çırak child reads them itself (briefs.ts COMMON). -->
 Read AGENTS.md (and CLAUDE.md) at the repo root first. Find decisions, glossary and patterns with `cat .kalfa/kalfa.toml` (or `cirak init --facts`, field `records`); read the ones your change touches. Follow each rule about the change itself: how code is shaped, what a change must include, which commands must pass. Skip the parts about tools and steps you do not have here.

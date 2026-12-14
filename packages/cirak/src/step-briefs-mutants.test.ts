@@ -77,7 +77,7 @@ describe("reportOf's ran lines", () => {
   it("puts each check the builder ran on its own line", () => {
     const answer = reportOf(JSON.stringify({ summary: "did it", deviations: [], ran: ["npm test: passed", "npm run lint: passed"] }));
     expect(answer).toEqual({
-      report: { summary: "did it\n\nChecks the builder ran:\n- npm test: passed\n- npm run lint: passed", deviations: [] },
+      report: { summary: "did it\n\nChecks the builder ran:\n- npm test: passed\n- npm run lint: passed", deviations: [], notes: [] },
     });
   });
 });

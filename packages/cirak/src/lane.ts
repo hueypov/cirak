@@ -138,7 +138,7 @@ export const Event = Schema.Union([
   Schema.TaggedStruct("MutantsRedo", { note: Text }),
   Schema.TaggedStruct("PlanChangesAsked", { note: Text }),
   /** One task of a split plan is built and pushed to the lane's branch; the next task's builder starts from it. */
-  Schema.TaggedStruct("TaskBuilt", { deviations: Schema.optionalKey(Schema.Array(Text)) }),
+  Schema.TaggedStruct("TaskBuilt", { deviations: Schema.optionalKey(Schema.Array(Text)), notes: Schema.optionalKey(Schema.Array(Text)) }),
   /**
    * The last build is saved on the lane. `summary`: the builder's, for the PR's text. `pr`: only on lanes from before
    * Publish, which opened the PR here.
@@ -147,6 +147,7 @@ export const Event = Schema.Union([
     pr: Schema.optionalKey(Pr),
     summary: Schema.optionalKey(Text),
     deviations: Schema.optionalKey(Schema.Array(Text)),
+    notes: Schema.optionalKey(Schema.Array(Text)),
   }),
   /** Code pushed the reviewed lane and opened its PR (or found the one already open). */
   Schema.TaggedStruct("Published", { pr: Pr }),
@@ -195,7 +196,11 @@ export const Event = Schema.Union([
   Schema.TaggedStruct("DecisionKept", {}),
   /** The owner sided with the review against a decision: `note` is the new decision, and the work is fixed to it. */
   Schema.TaggedStruct("DecisionChanged", { note: Text }),
-  Schema.TaggedStruct("Fixed", { summary: Schema.optionalKey(Text), deviations: Schema.optionalKey(Schema.Array(Text)) }),
+  Schema.TaggedStruct("Fixed", {
+    summary: Schema.optionalKey(Text),
+    deviations: Schema.optionalKey(Schema.Array(Text)),
+    notes: Schema.optionalKey(Schema.Array(Text)),
+  }),
   Schema.TaggedStruct("HeadMoved", { sha: Sha }),
   /**
    * The owner must say yes before this merges, for these reasons: it touches files CODEOWNERS gives to others, or files
@@ -229,6 +234,11 @@ export type Brief = {
   readonly plan: string;
   readonly tasks: ReadonlyArray<Task>;
   readonly deviations: ReadonlyArray<string>;
+  /**
+   * What the builders and fixers left undone, disputed, or found unclear (tea's `left`, `disputed`, `gaps`), labelled,
+   * oldest first. Kept apart from `deviations` so they never declare a test change. Missing: none.
+   */
+  readonly notes?: ReadonlyArray<string>;
   readonly properties: ReadonlyArray<Property>;
   /** The names a `new` property's test compiles against; null when the plan gives none. */
   readonly api: string | null;
@@ -245,6 +255,13 @@ export const EXAM_TRIES = 3;
 
 /** Times a writer's tests may miss their mutants before a person looks. */
 export const MUTANT_TRIES = 2;
+
+/** The brief with a build's or fix's deviations and notes added, each to its own list. Pure. */
+const noted = (brief: Brief, said: { readonly deviations?: ReadonlyArray<string>; readonly notes?: ReadonlyArray<string> }): Brief => ({
+  ...brief,
+  deviations: [...brief.deviations, ...(said.deviations ?? [])],
+  ...(said.notes?.length ? { notes: [...(brief.notes ?? []), ...said.notes] } : {}),
+});
 
 /** How many builds the plan takes: one per task, or one for the whole plan. */
 export const buildsOf = (brief: Brief): number => Math.max(1, brief.tasks.length);
@@ -578,7 +595,7 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
     case "Build": {
       const last = lane.task === buildsOf(lane.brief) - 1;
       const split = lane.brief.tasks.length > 1;
-      const brief = { ...lane.brief, deviations: [...lane.brief.deviations, ...("deviations" in event ? (event.deviations ?? []) : [])] };
+      const brief = "deviations" in event ? noted(lane.brief, event) : lane.brief;
       if (event._tag === "BuiltNothing")
         return {
           _tag: "Parked",
@@ -656,7 +673,7 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
       return refuse();
     case "Fix":
       return event._tag === "Fixed"
-        ? checkAgain(lane, { ...lane.brief, deviations: [...lane.brief.deviations, ...(event.deviations ?? [])] })
+        ? checkAgain(lane, noted(lane.brief, event))
         : refuse();
     case "Publish":
       return event._tag === "Published" ? toShip({ ...lane, pr: event.pr }, rules) : refuse();

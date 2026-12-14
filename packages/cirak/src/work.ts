@@ -93,6 +93,18 @@ const numbered = (lines: ReadonlyArray<string>, from = 0) => lines.map((line, i)
 const reviewTail = (event: { readonly disputes?: ReadonlyArray<string>; readonly skipped?: ReadonlyArray<string>; readonly gaps?: ReadonlyArray<string> }) =>
   `${event.disputes?.length ? `\n\nThe review questions a decision you made. Say in your chat which stands:\n${event.disputes.map((d) => `- ${d}`).join("\n")}` : ""}${event.skipped?.length ? `\n\nNot looked at:\n${event.skipped.map((s) => `- ${s}`).join("\n")}` : ""}${event.gaps?.length ? `\n\nLeft unclear to the reviewer:\n${event.gaps.map((g) => `- ${g}`).join("\n")}` : ""}`;
 
+/** "Where it left the plan", for a build's or fix's comment: its deviations, then its notes. Empty when there are none. */
+const leftPlan = (event: { readonly deviations?: ReadonlyArray<string>; readonly notes?: ReadonlyArray<string> }) => {
+  const lines = [...(event.deviations ?? []), ...(event.notes ?? [])];
+  return lines.length ? `\n\nWhere it left the plan:\n${deviationsText(lines)}` : "";
+};
+
+/** A report's deviations and notes as an event's fields, each left out when empty. */
+const said = (report: Report) => ({
+  ...(report.deviations.length ? { deviations: report.deviations } : {}),
+  ...(report.notes.length ? { notes: report.notes } : {}),
+});
+
 /** The one comment each event leaves on the issue, so its history stays there. */
 export const commentOf = (event: Event, lane: Lane): string => {
   const line = (() => {
@@ -154,9 +166,9 @@ export const commentOf = (event: Event, lane: Lane): string => {
       case "PlanChangesAsked":
         return `Plan changes asked: ${event.note}`;
       case "TaskBuilt":
-        return `Task ${"task" in lane && lane.task !== null ? lane.task + 1 : "?"} built and saved on the lane. Checking and reviewing it before the next task.${event.deviations?.length ? `\n\nWhere it left the plan:\n${deviationsText(event.deviations)}` : ""}`;
+        return `Task ${"task" in lane && lane.task !== null ? lane.task + 1 : "?"} built and saved on the lane. Checking and reviewing it before the next task.${leftPlan(event)}`;
       case "Built":
-        return `${event.pr ? `Built: #${event.pr}.` : "Built. Checking and reviewing it on this machine; the PR opens once both pass."}${event.deviations?.length ? `\n\nWhere it left the plan:\n${deviationsText(event.deviations)}` : ""}`;
+        return `${event.pr ? `Built: #${event.pr}.` : "Built. Checking and reviewing it on this machine; the PR opens once both pass."}${leftPlan(event)}`;
       case "Published":
         return `Checks and review passed: opened #${event.pr}.`;
       case "CaughtUp":
@@ -181,7 +193,7 @@ export const commentOf = (event: Event, lane: Lane): string => {
       case "DecisionChanged":
         return `The owner changed a decision the review questioned: ${event.note}`;
       case "Fixed":
-        return `Fix saved. Checking again.${event.summary ? `\n\n${event.summary}` : ""}${event.deviations?.length ? `\n\nWhere it left the plan:\n${deviationsText(event.deviations)}` : ""}`;
+        return `Fix saved. Checking again.${event.summary ? `\n\n${event.summary}` : ""}${leftPlan(event)}`;
       case "HeadMoved":
         return `The work moved to ${short(event.sha)}. Checking again.`;
       case "MergeAsked":
@@ -319,7 +331,7 @@ const review = (t: Target, lane: Extract<Lane, { _tag: "Review" }>, issue: { tit
         head: lane.sha,
         criteria: lane.brief.criteria.filter((c) => judgedIds(lane.brief, lane.task).includes(c.id)),
         plan: lane.brief.plan,
-        deviations: lane.brief.deviations,
+        deviations: [...lane.brief.deviations, ...(lane.brief.notes ?? [])],
         decisions: decisionsOf(events),
         checks: t.config.checks.map((c) => c.name),
       }),
@@ -1029,7 +1041,7 @@ const publish = (t: Target, kept: Kept, lane: Extract<Lane, { _tag: "Publish" }>
             found !== null
               ? Effect.succeed(found)
               : forge
-                  .openPr(t.repo, { title: issue.title, head: home.branch, base: into, body: prBodyOf({ summary, deviations: lane.brief.deviations }, t.issue) })
+                  .openPr(t.repo, { title: issue.title, head: home.branch, base: into, body: prBodyOf({ summary, deviations: lane.brief.deviations, notes: lane.brief.notes ?? [] }, t.issue) })
                   .pipe(Effect.mapError((e) => e.why)),
           ),
         ),
@@ -1342,7 +1354,7 @@ export const built = (t: Target, at: string, report: Report) =>
         );
     }
     yield* saveFrom(t, at, null);
-    const deviations = report.deviations.length ? { deviations: report.deviations } : {};
+    const deviations = said(report);
     if (lane.task < buildsOf(lane.brief) - 1) return (yield* move(t, kept, { _tag: "TaskBuilt", ...deviations })).lane;
     return (yield* move(t, kept, { _tag: "Built", summary: report.summary, ...deviations })).lane;
   });
@@ -1376,7 +1388,7 @@ export const fixed = (t: Target, at: string, report: Report) =>
         );
     }
     yield* saveFrom(t, at, lane.pr);
-    return (yield* move(t, kept, { _tag: "Fixed", summary: report.summary, ...(report.deviations.length ? { deviations: report.deviations } : {}) })).lane;
+    return (yield* move(t, kept, { _tag: "Fixed", summary: report.summary, ...said(report) })).lane;
   });
 
 /**

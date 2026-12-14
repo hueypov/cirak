@@ -16,7 +16,7 @@ describe("build brief's checks and follow-up ticket", () => {
   it("names each check's command in backticks", () => {
     const config: Config = { ...same, checks: [{ name: "lint", run: ["pnpm", "lint"] }] };
     const text = briefOf({ _tag: "Build", brief, task: 0 }, repo, 3, info, config, []);
-    expect(text).toContain("At the end run - `pnpm lint`. Fix what they find.");
+    expect(text).toContain("The checks the change is held to:\n\n- `pnpm lint`\n\n");
   });
 
   it("points a follow-up fix back at the ticket in its build's brief", () => {
