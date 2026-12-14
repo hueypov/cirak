@@ -33,10 +33,11 @@ describe("review findings for #28", () => {
     expect(fn).not.toMatch(/\bdecided:\s*"None\."/);
   });
 
-  it("mutantsPrompt cites tea program.ts:660, the mutants step, not 1490", () => {
+  // tea program.ts:1490 is `mutants: (at) =>`, whose tell has the `survived` slot. :660 is
+  // `writtenAgain`, the test writer's redo, which has no `survived` slot. The review had these swapped.
+  it("mutantsPrompt cites tea program.ts:1490, the mutants step, as where its slots come from", () => {
     const fn = mutantsPromptSource();
-    expect(fn).toMatch(/program\.ts:660\b/);
-    expect(fn).not.toMatch(/program\.ts:1490\b/);
+    expect(fn).toMatch(/program\.ts:1490\b[^\n]*`mutants` step/);
   });
 
   it("adds the fields tea's briefs ask for to çırak's forms", () => {
