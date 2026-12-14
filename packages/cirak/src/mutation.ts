@@ -24,6 +24,7 @@ import { IGNORER } from "./arid.ts";
 import { run } from "./check.ts";
 import type { Config } from "./config.ts";
 import type { Added } from "./exam.ts";
+import { type Job, jobsWords } from "./guides.ts";
 import { idOf, type Lives, mutantText, type Survived } from "./mutant.ts";
 import { decidedWords, type Decision, fenced, type Ticket } from "./review.ts";
 import { File, onceEach, type Property, saidLines, testCommandWords, ticketSlot } from "./testwriter.ts";
@@ -445,6 +446,8 @@ export const mutantsPrompt = (ask: {
   readonly properties?: ReadonlyArray<Property>;
   /** What the owner decided before the plan. Missing: none (tea: `carry.decided?.questions ?? []`). */
   readonly decisions?: ReadonlyArray<Decision>;
+  /** The plan's jobs. Missing: none (tea: `jobsList(carry.plan)` of no plan). */
+  readonly jobs?: ReadonlyArray<Job>;
   readonly includes: ReadonlyArray<string>;
   readonly taken: ReadonlyArray<string>;
   /** The repo's test command, config's `tests.run`. Missing: none (tea: `settings.test_writer?.run ?? []`). */
@@ -456,8 +459,8 @@ export const mutantsPrompt = (ask: {
   return fillBrief(loadBrief("test-writer-mutants"), {
     // tea: ticketWords(at), the title and body fenced (program.ts:757).
     ticket: ticketSlot(ask),
-    // tea: jobsList(plan). çırak's plan has no jobs or fixtures.
-    jobs: "None.",
+    // tea: jobsList(plan).
+    jobs: jobsWords(ask.jobs ?? []),
     // tea: decidedWords(carry).
     decided: decidedWords(ask.decisions ?? []),
     head: ask.head,

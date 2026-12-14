@@ -11,6 +11,7 @@
  */
 import { Schema } from "effect";
 import { patternOf } from "./codeowners.ts";
+import { type Job, jobsWords, type Pointer, pointersWords } from "./guides.ts";
 import { fillBrief, loadBrief } from "./prompts.ts";
 import { decidedWords, type Decision, fenced, type Ticket, ticketWords } from "./review.ts";
 
@@ -253,6 +254,10 @@ export const writerPrompt = (ask: {
   /** What the owner decided before the plan. */
   readonly decisions: ReadonlyArray<Decision>;
   readonly api: string | null;
+  /** The plan's places worth reading. Missing: none (tea: `carry.plan?.pointers ?? []`). */
+  readonly pointers?: ReadonlyArray<Pointer>;
+  /** The plan's jobs. Missing: none. */
+  readonly jobs?: ReadonlyArray<Job>;
   readonly box: Box;
   /** The repo's test command, config's `tests.run`: null when the repo sets none. */
   readonly testCommand: ReadonlyArray<string> | null;
@@ -264,8 +269,8 @@ export const writerPrompt = (ask: {
     ticket: ticketSlot(ask),
     // tea: `Version ${version}. ${summary}`. çırak's plan is one Markdown text.
     plan: ask.plan,
-    // tea: jobsList(plan). çırak's plan has no jobs or fixtures.
-    jobs: "None.",
+    // tea: jobsList(plan).
+    jobs: jobsWords(ask.jobs ?? []),
     // tea: decidedWords(carry).
     decided: decidedWords(ask.decisions),
     base: ask.base,
@@ -277,8 +282,8 @@ export const writerPrompt = (ask: {
     properties: fenced(JSON.stringify(ask.properties, null, 1), "json"),
     // tea: the plan's interface fenced as ts, else "None.".
     interface: ask.api === null ? "None." : fenced(ask.api, "ts"),
-    // tea: listed(plan.pointers). çırak's plan has no pointers.
-    pointers: "None.",
+    // tea: listed(pointers.map((p) => `${p.at}: ${p.why}`)) (program.ts:1292).
+    pointers: pointersWords(ask.pointers ?? []),
     includes: listed(ask.box.includes),
     taken: listed(ask.box.taken),
     // tea: settings.test_writer.run, joined. çırak's repo may set none: see testCommandWords.

@@ -49,11 +49,14 @@ const frontmatterOf = (name: BriefName, text: string): { readonly fields: Readon
   return { fields, slots };
 };
 
-/** Drops every HTML comment; a line that held only a comment goes with it. */
+/**
+ * Drops every HTML comment, and nothing else; a line that held only a comment goes with it. Each match ends at its
+ * own comment's first `-->` (`(?:(?!-->)[\s\S])*`), so it never runs on into text after it or into a later comment.
+ */
 const stripComments = (text: string): string =>
   text
-    .replace(/^[ \t]*<!--[\s\S]*?-->[ \t]*\n/gm, "")
-    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/^[ \t]*<!--(?:(?!-->)[\s\S])*-->[ \t]*\n/gm, "")
+    .replace(/<!--(?:(?!-->)[\s\S])*-->/g, "")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 

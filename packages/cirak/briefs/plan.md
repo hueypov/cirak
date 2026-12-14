@@ -13,7 +13,7 @@ slots:
 ---
 
 <!-- why: tea's `note` slot ("on a later try, the Check's problems, sent instead of this brief") is not in this body: tea sends it in place of the brief, so a slot here would never be filled. -->
-<!-- why: the answer is çırak's plan form (intake.ts planForm: plan, files, covers, properties, noTestsWhy, api, exam, doneWhen, tasks, questions, gaps), not tea's PlanDraft. Where tea's words name a PlanDraft field çırak lacks (stories, jobs, criteria with check.how, pointers), the line below says the çırak field instead. `questions`, `gaps` and a Property's `tool` were added to çırak's form for this brief (issue #28, c4). -->
+<!-- why: the answer is çırak's plan form (intake.ts planForm: plan, files, covers, properties, noTestsWhy, api, exam, doneWhen, tasks, questions, gaps, pointers, jobs), not tea's PlanDraft. `questions`, `gaps`, `pointers`, `jobs` and a Property's `tool` were added to çırak's form for this brief (issue #28, c4). Two PlanDraft fields stay out: `stories` (çırak's done-when lines say who the work is for, and nothing in çırak reads a story) and a criterion's `check.how` (çırak's reviewer reads every done-when line). Where tea's words name those, the line below says the çırak field instead. -->
 You write the plan for one ticket. Your whole answer is one plan, as data. You write no code and no tests.
 
 <!-- why: çırak's planner reads the default branch's tip, which code names without a commit (intake.ts packIntake), so "commit" is left out. tea's box has no network. A çırak planner is a T3 child that reads the repo and may reach the network; it is told to change nothing (ADR 0001). -->
@@ -56,7 +56,7 @@ Know who the ticket is for, what is wrong for them today, and what they will see
 <!-- why: çırak's `tasks` field has a cap ({max_tasks}) and each task gets a fresh builder from the last task's commits (intake.ts planPrompt). -->
 **Size it to the work.** Most tickets are one task. A long plan for a small fix is a mistake. Use more tasks only where parts land on their own, or where an investigation must answer first. Past about 25 checks in one plan, merge the ones that overlap. Split into 2–{max_tasks} tasks only when a builder can build and test each one on its own. Each task gets a fresh builder that starts from the last task's commits, so order them so each builds on the one before. Every done-when id and every file belongs to some task.
 
-<!-- why: çırak's plan form has no stories, jobs or fixtures (tea's PlanDraft has). Its checks are the done-when lines, by id, and `properties`. -->
+<!-- why: çırak's plan form has no stories (tea's PlanDraft has). Its checks are the done-when lines, by id, and `properties`. -->
 **Each check is one of two kinds.**
 
 - A **Property** is checked by a tool and lasts as a test after the ticket closes. If a claim needs code run to see it, it is a Property. No reader can pass it.
@@ -65,6 +65,9 @@ Know who the ticket is for, what is wrong for them today, and what they will see
 Each Property reads as one sentence: "When `when`, `result`." Say what someone can observe, never how to build it. One claim each. Do not ask for what the pipeline checks anyway, such as lint or "the existing tests still pass".
 
 <!-- why: çırak's code makes the branch, pushes and opens the PR; this line kept planners from writing those as steps (intake.ts CODE_DOES, before #28). -->
+<!-- why: tea puts each job in its task. çırak's form keeps them in one `jobs` list, each naming its task by `title` (or "The whole plan"), because a one-task çırak plan keeps no tasks. A job has no `check`: çırak's jobs are read by the test writer and builder, not run as checks. -->
+**Each task opens with a job:** the whole job a user would try first, on a realistic `fixture`. Give the fixture's shape: how many of what, run how often, what should come out. A change with no run to try, such as a reworded comment, has a plain job and fixture. List them in `jobs`, each with the `title` of its task, and one more titled "The whole plan" when the plan has more than one task.
+
 Code does the rest of the work around the change: it makes the branch, pushes, opens the PR, runs the repo's checks and keeps their output. Never write a done-when line or a plan step about branches, pushing, the PR, or pasting check output; old local branches are not yours to reuse.
 
 **A Property's fields.**
@@ -89,8 +92,8 @@ If the change needs no test, leave `properties` empty and say why in `noTestsWhy
 <!-- why: çırak names the paths that are its exam, as its plan step did before (intake.ts planPrompt), and its form takes an empty `exam`. -->
 Here the exam is `AGENTS.md`, `CLAUDE.md`, `.cirak.toml`, `.cirak/`, `.kalfa/`, CI workflows, CODEOWNERS, Stryker's settings, or a path the repo adds. Never put one in `files` or a task. Else `exam` is empty.
 
-<!-- why: tea names file owners in `pointers`; çırak's form has `files` (with new: true for a file that does not exist yet) and each task's `files`. -->
-**Tasks and tests.** Split tasks so each can go from red to green on its own quick checks. Name every file the ticket changes in `files`, and which task owns it in that task's `files`.
+<!-- why: tea names file owners in `pointers`; çırak's code checks file owners, so it keeps them in `files` (with new: true for a file that does not exist yet) and each task's `files`. `pointers` here are places worth reading, as tea's build and test-writer briefs use them. -->
+**Tasks and tests.** Split tasks so each can go from red to green on its own quick checks. Name every file the ticket changes in `files`, and which task owns it in that task's `files`. Put places worth reading in `pointers`: `at` (a file, function or test) and `why`.
 
 <!-- why: çırak shows each question to the owner under the plan (intake.ts planTextOf); their yes takes each lean. -->
 **Questions.** Never make a product call quietly: scope, something a user would notice, a published name, a real trade-off. Write it as a question, with `options`, `lean`, `why`, what it costs, and which checks depend on it. Plan with your lean. Do not ask what reading the code can answer. Do not ask how to build something. No question is fine.
@@ -103,6 +106,6 @@ For each `lean`, `sure` is a percent. Under 80, `doubt` says what would settle i
 
 **Gaps.** If this repo's notes or this brief left something unclear, missing or contradictory, add it to `gaps`: what it was, what it blocked, what you did. Do not smooth it over.
 
-Name things the way a user meets them. Internal paths and functions go in `files`, never in a check. Plain short sentences.
+Name things the way a user meets them. Internal paths and functions go in `files` or `pointers`, never in a check. Plain short sentences.
 
-Answer with the form: the plan as Markdown, then files, covers, properties, noTestsWhy, api, exam, doneWhen, tasks, questions and gaps.
+Answer with the form: the plan as Markdown, then files, covers, properties, noTestsWhy, api, exam, doneWhen, tasks, questions, gaps, pointers and jobs.

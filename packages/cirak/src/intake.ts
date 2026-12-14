@@ -7,6 +7,7 @@ import { Schema } from "effect";
 import type { IssueLine } from "./forge.ts";
 import { type Criteria, type Criterion, listOf, markOf, revise } from "./criteria.ts";
 import { barText, NO_IDS, type NoRule, opensOf } from "./bar.ts";
+import type { Job, Pointer } from "./guides.ts";
 import { type Event, MAX_TASKS, type Task } from "./lane.ts";
 import { fetchBase } from "./local.ts";
 import { fenced, RULE_FILES, ticketWords } from "./review.ts";
@@ -209,8 +210,28 @@ export const planForm = {
     },
     // tea's PlanDraft `gaps`: what the repo's notes or the brief left unclear, what it blocked, and what the planner did.
     gaps: { type: "array", items: { type: "string" } },
+    // tea's PlanDraft `pointers` (plan.ts Pointer): a file, function or test a builder may start from, and why.
+    pointers: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: { at: { type: "string" }, why: { type: "string" } },
+        required: ["at", "why"],
+        additionalProperties: false,
+      },
+    },
+    // tea's task `job` and goal `job` (plan.ts Job), as one list: `title` names the task, or "The whole plan".
+    jobs: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: { title: { type: "string" }, when: { type: "string" }, result: { type: "string" }, fixture: { type: "string" } },
+        required: ["title", "when", "result", "fixture"],
+        additionalProperties: false,
+      },
+    },
   },
-  required: ["plan", "files", "covers", "properties", "noTestsWhy", "api", "exam", "doneWhen", "tasks", "questions", "gaps"],
+  required: ["plan", "files", "covers", "properties", "noTestsWhy", "api", "exam", "doneWhen", "tasks", "questions", "gaps", "pointers", "jobs"],
   additionalProperties: false,
 } as const;
 
@@ -256,6 +277,9 @@ const Plan = Schema.Struct({
   // Missing in a form from before #28, which had no questions or gaps.
   questions: Schema.optionalKey(Schema.Array(Question)),
   gaps: Schema.optionalKey(Schema.Array(Schema.String)),
+  // Missing in a form from before #28, which had no pointers or jobs.
+  pointers: Schema.optionalKey(Schema.Array(Schema.Struct({ at: Schema.String, why: Schema.String }))),
+  jobs: Schema.optionalKey(Schema.Array(Schema.Struct({ title: Schema.String, when: Schema.String, result: Schema.String, fixture: Schema.String }))),
 });
 export type PlanForm = typeof Plan.Type;
 const decodeTriage = Schema.decodeUnknownSync(Triage);
@@ -365,6 +389,13 @@ export const checkPlan = (form: PlanForm, criteria: Criteria, repo: RepoView): R
     if (!e.change.trim() || !e.why.trim()) problems.push(`Exam change ${i + 1} needs its change and why, each said.`);
   });
 
+  (form.pointers ?? []).forEach((p, i) => {
+    if (!p.at.trim() || !p.why.trim()) problems.push(`Pointer ${i + 1} needs at and why, each said.`);
+  });
+  (form.jobs ?? []).forEach((j, i) => {
+    if (!j.title.trim() || !j.when.trim() || !j.result.trim() || !j.fixture.trim()) problems.push(`Job ${i + 1} needs title, when, result and fixture, each said.`);
+  });
+
   if (form.tasks.length === 0) problems.push("tasks is empty: give one task for the whole plan, or split it.");
   if (form.tasks.length > MAX_TASKS) problems.push(`Split into at most ${MAX_TASKS} tasks, not ${form.tasks.length}.`);
   const planned = new Set(paths.map((f) => f.path));
@@ -445,6 +476,15 @@ const examOf = (form: PlanForm): { readonly exam?: readonly [ExamChange, ...Exam
 const tasksOf = (form: PlanForm): ReadonlyArray<Task> =>
   form.tasks.map((t) => ({ title: t.title.trim(), criteria: t.criteria, files: t.files.map(pathOf) }));
 
+/** The pointers and jobs as the Planned event keeps them, trimmed (checkPlan refuses a blank one). Pure. */
+const guidesOf = (form: PlanForm): { readonly pointers?: readonly [Pointer, ...Pointer[]]; readonly jobs?: readonly [Job, ...Job[]] } => {
+  const [pointer, ...pointers] = (form.pointers ?? [])
+    .map((p) => ({ at: p.at.trim(), why: p.why.trim() }));
+  const [job, ...jobs] = (form.jobs ?? [])
+    .map((j) => ({ title: j.title.trim(), when: j.when.trim(), result: j.result.trim(), fixture: j.fixture.trim() }));
+  return { ...(pointer ? { pointers: [pointer, ...pointers] } : {}), ...(job ? { jobs: [job, ...jobs] } : {}) };
+};
+
 /**
  * The lane's event for a plan form, or every reason it is refused. `ownerAsked`: the owner's note asked for changes,
  * so the done-when list may change too. Pure.
@@ -468,6 +508,7 @@ export const eventOfPlan = (form: unknown, now: Criteria, ownerAsked: boolean, r
       plan: planTextOf(read, criteria),
       ...testsOf(read),
       ...examOf(read),
+      ...guidesOf(read),
       ...(read.tasks.length > 1 ? { tasks: tasksOf(read) } : {}),
       ...(criteria !== now ? { criteria: [first!, ...rest] } : {}),
     },

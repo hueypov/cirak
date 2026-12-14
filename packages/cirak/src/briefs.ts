@@ -6,6 +6,7 @@ import type { Config } from "./config.ts";
 import type { IssueInfo, Repo } from "./forge.ts";
 import { repoText } from "./forge.ts";
 import { listOf } from "./criteria.ts";
+import { pointersWords } from "./guides.ts";
 import { buildsOf, type Lane } from "./lane.ts";
 import { REPORT_SHAPE } from "./report.ts";
 import { fillBrief, loadBrief } from "./prompts.ts";
@@ -93,8 +94,8 @@ const buildBrief = (
     tests: listed(lane.brief.tests?.files ?? []),
     // tea: the plan's interface fenced as ts, else "None.".
     interface: lane.brief.api === null ? "None." : fenced(lane.brief.api, "ts"),
-    // tea: listed(plan.pointers). çırak's plan has no pointers.
-    pointers: "None.",
+    // tea: listed(pointers.map((p) => `${p.at}: ${p.why}`)) (program.ts:1377).
+    pointers: pointersWords(lane.brief.pointers ?? []),
     exam: listed(lane.brief.tests?.files ?? []),
     // tea: listed(settings.build.checks).
     checks: listed(config.checks.map((c) => `\`${c.run.join(" ")}\``)),

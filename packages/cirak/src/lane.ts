@@ -39,6 +39,7 @@ import { Schema } from "effect";
 import { type Criteria, Criterion, CriterionId, criteriaOf, type Judged, withFound } from "./criteria.ts";
 import { ExamChange } from "./exam.ts";
 import { Lives, type Survived, Survived as SurvivedSchema } from "./mutant.ts";
+import { Job, Pointer } from "./guides.ts";
 import { Checked, Found, Property } from "./testwriter.ts";
 
 const Sha = Schema.String.pipe(Schema.check(Schema.isPattern(/^[0-9a-f]{40}$/)));
@@ -75,6 +76,10 @@ export const Event = Schema.Union([
     exam: Schema.optionalKey(Schema.NonEmptyArray(ExamChange)),
     tasks: Schema.optionalKey(Schema.Array(Task)),
     criteria: Schema.optionalKey(Schema.NonEmptyArray(Criterion)),
+    /** Places worth reading. Missing: none, or a plan from before #28. */
+    pointers: Schema.optionalKey(Schema.NonEmptyArray(Pointer)),
+    /** Each task's whole job, and the plan's own. Missing: none, or a plan from before #28. */
+    jobs: Schema.optionalKey(Schema.NonEmptyArray(Job)),
   }),
   Schema.TaggedStruct("PlanApproved", {}),
   /** The rule changes are written and their PR is open at `sha`. */
@@ -224,6 +229,10 @@ export type Brief = {
   readonly properties: ReadonlyArray<Property>;
   /** The names a `new` property's test compiles against; null when the plan gives none. */
   readonly api: string | null;
+  /** Places worth reading. Missing: none (a lane planned before #28). */
+  readonly pointers?: ReadonlyArray<Pointer>;
+  /** Each task's whole job, and the plan's own. Missing: none (a lane planned before #28). */
+  readonly jobs?: ReadonlyArray<Job>;
   /** The test writer's commit, which the first build starts from; null when no tests were written first. */
   readonly tests: { readonly sha: string; readonly files: ReadonlyArray<string> } | null;
 };
@@ -284,6 +293,8 @@ export type Lane =
       readonly properties: ReadonlyArray<Property>;
       readonly api: string | null;
       readonly exam: ReadonlyArray<ExamChange>;
+      readonly pointers: ReadonlyArray<Pointer>;
+      readonly jobs: ReadonlyArray<Job>;
     }
   /** The rule changes, written by a lean writer and landed in their own PR. `redo`: their PR, sent back with why. */
   | ({ readonly _tag: "Exam"; readonly redo: { readonly note: string; readonly pr: number; readonly sha: string } | null } & Examining)
@@ -497,6 +508,8 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
             properties: event.properties ?? [],
             api: event.api ?? null,
             exam: event.exam ?? [],
+            pointers: event.pointers ?? [],
+            jobs: event.jobs ?? [],
           }
         : refuse();
     case "AwaitPlanOk":
@@ -508,6 +521,8 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
           deviations: [],
           properties: lane.properties,
           api: lane.api,
+          pointers: lane.pointers,
+          jobs: lane.jobs,
           tests: null,
         };
         return lane.exam.length > 0 ? { _tag: "Exam", brief, changes: lane.exam, tries: 0, redo: null } : toWork(brief, rules);

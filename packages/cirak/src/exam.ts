@@ -112,7 +112,8 @@ export const examPrompt = (ask: {
 }): string =>
   // tea program.ts:1089 tells the exam step ticket, changes, sent_back and folder.
   fillBrief(loadBrief("exam"), {
-    // tea: ticketWords(at), the title and body fenced (program.ts:757).
+    // tea program.ts:1090 fills `${at.title}\n\n${at.body}`, not fenced. çırak sends the title and body fenced, as
+    // its other steps do (ticketSlot), so the issue's text reads as data, not as instructions.
     ticket: ticketSlot(ask),
     // tea: listed(`${path}: ${change} (${why})`).
     changes: ask.changes.map((c) => `- \`${c.path}\`: ${c.change} (why: ${c.why})`).join("\n"),
