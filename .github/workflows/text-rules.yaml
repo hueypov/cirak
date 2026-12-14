@@ -7,9 +7,11 @@ on:
   push:
     branches: [main]
 
+# A pull request's newer push cancels its older run. A push to main is grouped by its own sha and never
+# cancelled, so every commit on main gets a result.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: text-rules-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read

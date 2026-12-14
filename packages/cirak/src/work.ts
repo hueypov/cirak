@@ -865,7 +865,7 @@ const testFindings = (t: Target, lane: Extract<Lane, { _tag: "TestFindings" }>, 
   }).pipe(Effect.catch((why: string) => Effect.succeed({ _tag: "Stuck", reason: `could not write the tests for the findings: ${why}` } satisfies Event)));
 
 /**
- * The mutants that live by an answer already given on this lane: each `noise`, and each `cannot` the owner let live.
+ * The mutants that live by an answer already given on this lane: each `noise`, and each `cannot` or missed one the owner let live.
  * The mutation step does not ask about them again. Pure.
  */
 const livingOf = (events: ReadonlyArray<Event>): ReadonlySet<string> => {
@@ -876,6 +876,8 @@ const livingOf = (events: ReadonlyArray<Event>): ReadonlySet<string> => {
       for (const m of e.noise) lives.add(m.mutant);
       asked = e.cannot.map((m) => m.mutant);
     }
+    // Parked on missed mutants, an approve lets the missed ones live.
+    if (e._tag === "MutantsMissed") asked = e.mutants;
     if (e._tag === "MutantsLive") for (const m of asked) lives.add(m);
   }
   return lives;
@@ -1392,6 +1394,8 @@ const approveAt = (lane: Lane): Event => {
       return { _tag: "TestsOk" };
     case "AwaitMutantsOk":
       return { _tag: "MutantsLive" };
+    case "Parked":
+      return lane.from._tag === "AnswerMutants" ? { _tag: "MutantsLive" } : { _tag: "Resumed" };
     default:
       return { _tag: "PlanApproved" };
   }
