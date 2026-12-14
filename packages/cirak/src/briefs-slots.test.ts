@@ -15,12 +15,12 @@ const info = { title: "Names", body: "Some words", url: "https://github.com/o/r/
 describe("build brief slots", () => {
   it("names the ticket by number and title in a build", () => {
     const text = briefOf({ _tag: "Build", brief, task: 0 }, repo, 3, info, same);
-    expect(text).toContain("You build one ticket: #3 Names, round 1.");
+    expect(text).toContain("You build one ticket: #3 Names, build round 1.");
   });
 
   it("names the ticket by number, and counts the fix as the next round, in a follow-up", () => {
     const message = followUpOf(fix, repo, 3, same).followUp!.message;
-    expect(message).toContain("You build one ticket: #3, round 2.");
+    expect(message).toContain("You build one ticket: #3, build round 2.");
   });
 
   it("starts a follow-up fix with its round and PR", () => {

@@ -24,7 +24,8 @@ slots:
 <!-- why: çırak's `start` and `finish` slots are new. tea's harness opens the working copy and reads the form; a çırak builder is a T3 child that runs `cirak workspace` first and ends with `cirak built` or `cirak fixed` and a `cirak record` line (ADR 0001). -->
 {start}
 
-You build one ticket: {ticket}, round {round}. Make its tests pass and meet its criteria.
+<!-- why: tea says "round {round}" and counts build rounds: the build is 1, each fix one more. çırak's fix step counts its own rounds ("FIX, round 1 of 2"), so this count is named "build round" to keep the two apart. -->
+You build one ticket: {ticket}, build round {round}. Make its tests pass and meet its criteria.
 
 <!-- why: tea's code commits after the builder, and its box has no network. A çırak builder commits its own work; code pushes and opens the pull request (briefs.ts briefOf). -->
 Your working folder is a copy of the repository on branch {branch}. You commit; code pushes and opens the pull request after you, from your report.
