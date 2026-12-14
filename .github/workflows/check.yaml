@@ -40,5 +40,11 @@ jobs:
       - name: typecheck
         run: pnpm --filter @hueypov/cirak typecheck
 
+      # Some tests make git commits (git commit-tree), and the runner has no git identity of its own.
+      - name: git identity
+        run: |
+          git config --global user.name "cirak check"
+          git config --global user.email "cirak-check@users.noreply.github.com"
+
       - name: test
         run: pnpm --filter @hueypov/cirak test

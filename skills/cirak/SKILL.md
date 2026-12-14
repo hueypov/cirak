@@ -61,8 +61,10 @@ Its answer is one line of JSON from `cirak next` (or `cirak failed: …`). Act o
   `cirak approve --issue <N>`; on what the writer should do instead, `cirak changes --issue <N> --note "<their words>"`.
   Then continue the operator.
 - **person, step AwaitMutantsOk** — the test writer says no test can tell some mutants apart from the code. Show
-  `ask`. On "let them live", `cirak approve --issue <N>`; on why a test can, `cirak changes --issue <N> --note "<their
-  words>"`. Then continue the operator.
+  `ask`. On "let them live", `cirak approve --issue <N>`; on how a test can, `cirak changes --issue <N> --note "<their
+  words>"`. Then continue the operator. A redo goes only to the test writer, who can only add new test files. Never
+  offer a redo that needs the code itself to change (a split, a new export): offer to let them live and file that
+  change as its own issue.
 - **person, step AwaitShipOk** — ask "Merge #<pr>?" If `ask` says why it needs their yes (files CODEOWNERS gives to
   others, or changes to what judges the work: AGENTS.md, CLAUDE.md, `.cirak.toml`, the rubric, CI, Stryker), say that
   in one line. On yes, `cirak approve --issue <N>`, then continue the operator.

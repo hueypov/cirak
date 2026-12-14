@@ -23,7 +23,7 @@ permissions:
 jobs:
   mutation:
     runs-on: ubuntu-latest
-    # The step timeouts below add up to 86 minutes; the rest is room for the post-steps.
+    # The step timeouts below add up to 87 minutes; the rest is room for the post-steps.
     timeout-minutes: 100
     env:
       PR: ${{ github.event.pull_request.number }}
@@ -127,6 +127,16 @@ jobs:
           @stryker-mutator/core@10.1.1
           @stryker-mutator/vitest-runner@10.1.1
           @stryker-mutator/instrumenter@10.1.1
+
+      # Stryker runs the tests, and some of them make git commits (git commit-tree); the runner has no git
+      # identity of its own, as the check workflow also sets.
+      - name: git identity
+        if: steps.add.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 1
+        run: |
+          git config --global user.name "cirak check"
+          git config --global user.email "cirak-check@users.noreply.github.com"
 
       # From the repo's root, as tea runs it: the sandbox is the whole repo. Vitest runs in the package.
       # Its own timeout cuts a run too big for the job; the summary then says Stryker wrote no report.
