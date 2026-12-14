@@ -71,6 +71,8 @@ Its answer is one line of JSON from `cirak next` (or `cirak failed: …`). Act o
   resume (after fixing what they needed to), run `cirak resume --issue <N>` and continue the operator. If what
   they fixed was outside the work — main was red, or a check in `.cirak.toml` was wrong — use
   `cirak resume --recheck --issue <N>`, so the checks run again before any fix round.
+  Parked on mutants the writer missed: the owner may instead say ok/approve, which lets them live and goes on to
+  review (`cirak approve --issue <N>`). Resume only sends the same mutants back to the writer.
 - **nobody** — report the result in one line (merged, or closed and why) with the issue link.
 - **cirak failed** — show the error line and stop.
 
