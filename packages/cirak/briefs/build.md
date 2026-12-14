@@ -84,7 +84,7 @@ Read the tests and the code around them first.
 - Keep comments and worked examples true after your change.
 - Add no feature the plan does not ask for.
 
-<!-- why: tea's form has `left`; çırak's builder records Stuck instead. -->
+<!-- why: tea's form has `left`; çırak's report (report.ts REPORT_SHAPE) has no `left` field, so a test that cannot run goes in its deviations, with the command and what it printed. -->
 Run the tests near your change with `{quick}` as you go. At the end run {checks}. Fix what they find. Never switch a rule off to pass. A test that cannot run in here, for example one that needs a local port, goes in deviations with the command and what it printed.
 
 <!-- why: tea loads the rule files into the agent; a çırak child reads them itself (briefs.ts COMMON). -->
