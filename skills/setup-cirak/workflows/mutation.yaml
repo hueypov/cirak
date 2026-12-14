@@ -1,0 +1,97 @@
+# Mutation, as tea runs it: advice only. On a pull request, Stryker mutates only the source lines the PR changed,
+# incrementally, writes a summary and uploads its report. Its score never fails the check: every step continues on
+# error and no score threshold is set. setup-cirak writes this only when .cirak.toml has [mutation], and fills
+# {{install}} and {{src}} (the source folder, for example packages/x/src).
+name: mutation
+
+on:
+  pull_request:
+
+concurrency:
+  group: mutation-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  mutation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      # The PR's merge commit: HEAD^1 is the base, so HEAD^1..HEAD is the PR's change.
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        continue-on-error: true
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
+        continue-on-error: true
+        with:
+          version: 10
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        continue-on-error: true
+        with:
+          node-version: 26
+
+      - name: install
+        continue-on-error: true
+        run: {{install}}
+
+      - name: changed lines
+        id: lines
+        continue-on-error: true
+        env:
+          SRC: "{{src}}"
+        run: |
+          set -euo pipefail
+          git diff --unified=0 HEAD^1 HEAD -- "$SRC" ':!*.test.ts' \
+            | awk '/^\+\+\+ b\//{f=substr($0,7)} /^@@/{split($3,a,","); s=substr(a[1],2); n=(a[2]==""?1:a[2]); if(n>0) print f":"s"-"(s+n-1)}' \
+            > "$RUNNER_TEMP/mutate.txt"
+          echo "count=$(wc -l < "$RUNNER_TEMP/mutate.txt" | tr -d ' ')" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        continue-on-error: true
+        with:
+          path: reports/stryker-incremental.json
+          key: stryker-${{ github.event.pull_request.number }}-${{ github.sha }}
+          restore-keys: stryker-${{ github.event.pull_request.number }}-
+
+      - name: stryker
+        if: steps.lines.outputs.count != '0' && steps.lines.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 40
+        run: |
+          set -euo pipefail
+          args=()
+          while read -r range; do args+=(--mutate "$range"); done < "$RUNNER_TEMP/mutate.txt"
+          npx --no-install stryker run --incremental --reporters clear-text,json,html "${args[@]}"
+
+      - name: summary
+        if: always()
+        continue-on-error: true
+        run: |
+          node --input-type=module -e '
+          import { appendFileSync, existsSync, readFileSync } from "node:fs";
+          const out = (s) => appendFileSync(process.env.GITHUB_STEP_SUMMARY, s + "\n");
+          const path = "reports/mutation/mutation.json";
+          out("## Mutation (advice only)");
+          if (!existsSync(path)) { out("No report: no changed source lines, or Stryker did not finish."); process.exit(0); }
+          const report = JSON.parse(readFileSync(path, "utf8"));
+          const count = {};
+          for (const entry of Object.values(report.files)) for (const m of entry.mutants) count[m.status] = (count[m.status] ?? 0) + 1;
+          const killed = (count.Killed ?? 0) + (count.Timeout ?? 0);
+          const graded = killed + (count.Survived ?? 0) + (count.NoCoverage ?? 0);
+          out(`Killed ${killed} of ${graded}.`);
+          '
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        continue-on-error: true
+        with:
+          name: mutation-report-pr-${{ github.event.pull_request.number }}
+          path: reports/mutation/
+          if-no-files-found: ignore
+          retention-days: 14
