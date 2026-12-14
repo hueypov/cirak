@@ -199,8 +199,8 @@ export const Event = Schema.Union([
   Schema.TaggedStruct("Stuck", { reason: Text }),
   /** `recheck`: the person fixed what was outside the PR (main, a check); run the checks again before anything else. */
   Schema.TaggedStruct("Resumed", { recheck: Schema.optionalKey(Schema.Boolean) }),
-  /** The owner ends the lane at any step before it is done, and says why. */
-  Schema.TaggedStruct("ClosedByOwner", { why: Text }),
+  /** The owner ends the lane at any step before it is done, and says why. `keepIssue`: the issue stays open for a new lane. */
+  Schema.TaggedStruct("ClosedByOwner", { why: Text, keepIssue: Schema.optionalKey(Schema.Boolean) }),
 ]);
 export type Event = typeof Event.Type;
 export type EventTag = Event["_tag"];

@@ -340,10 +340,14 @@ const close = Command.make(
     repo: repoFlag,
     issue: issueFlag,
     why: Flag.String("why").pipe(Flag.withDescription("why the lane ends: posted on the issue")),
+    keepIssue: Flag.Boolean("keep-issue").pipe(
+      Flag.withDescription("leave the issue open, so a new lane can start on it (default: close it as not planned)"),
+      Flag.withDefault(false),
+    ),
   },
-  ({ repo, issue, why }) =>
+  ({ repo, issue, why, keepIssue }) =>
     target(repo, issue).pipe(
-      Effect.flatMap((t) => Work.say(t, { close: why })),
+      Effect.flatMap((t) => Work.say(t, { close: why, keepIssue })),
       Effect.flatMap((lane) => Console.log(`the lane is at ${lane._tag}`)),
       Effect.provide(live),
     ),

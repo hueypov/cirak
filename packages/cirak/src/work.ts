@@ -94,7 +94,7 @@ const reviewTail = (event: { readonly disputes?: ReadonlyArray<string>; readonly
   `${event.disputes?.length ? `\n\nThe review questions a decision you made. Say in your chat which stands:\n${event.disputes.map((d) => `- ${d}`).join("\n")}` : ""}${event.skipped?.length ? `\n\nNot looked at:\n${event.skipped.map((s) => `- ${s}`).join("\n")}` : ""}`;
 
 /** The one comment each event leaves on the issue, so its history stays there. */
-const commentOf = (event: Event, lane: Lane): string => {
+export const commentOf = (event: Event, lane: Lane): string => {
   const line = (() => {
     switch (event._tag) {
       case "Triaged":
@@ -195,7 +195,9 @@ const commentOf = (event: Event, lane: Lane): string => {
       case "Resumed":
         return "Resumed.";
       case "ClosedByOwner":
-        return `Closed by the owner: ${event.why}\n\nThis lane does no more work. Its branch and any PR it opened are left as they are.`;
+        return `Closed by the owner: ${event.why}\n\nThis lane does no more work. Its branch and any PR it opened are left as they are.${
+          event.keepIssue ? " The issue stays open, so a new lane can start on it." : " The issue is closed as not planned; reopen it to start again."
+        }`;
     }
   })();
   const round = "round" in lane && lane.round > 0 ? ` (fix round ${lane.round})` : "";
@@ -573,7 +575,7 @@ const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, S
         Effect.flatMap((sha) => move(t, kept, { _tag: "Merged", sha })),
         // The PR's closing line is the builder's to write, and a builder can get it wrong: close the issue here too.
         Effect.tap(() =>
-          forge.closeIssue(t.repo, t.issue).pipe(Effect.catch((e) => Effect.logWarning(`merged, but could not close the issue: ${e.why}`))),
+          forge.closeIssue(t.repo, t.issue, "completed").pipe(Effect.catch((e) => Effect.logWarning(`merged, but could not close the issue: ${e.why}`))),
         ),
         Effect.catchTag("ForgeError", (e) =>
           Effect.gen(function* () {
@@ -1428,7 +1430,13 @@ const changesAt = (lane: Lane, note: string): Event => {
 /** What a person says. `approve` and `changes` answer whatever the lane waits on. */
 export const say = (
   t: Target,
-  words: "approve" | "resume" | "recheck" | { readonly changes: string } | { readonly answer: string } | { readonly close: string },
+  words:
+    | "approve"
+    | "resume"
+    | "recheck"
+    | { readonly changes: string }
+    | { readonly answer: string }
+    | { readonly close: string; readonly keepIssue: boolean },
 ) =>
   Effect.gen(function* () {
     const store = yield* Store;
@@ -1436,7 +1444,14 @@ export const say = (
     // Closing is not an answer to what the lane waits on: the owner may close it at any step before the end.
     if (typeof words === "object" && "close" in words) {
       if (kept.lane._tag === "Done" || kept.lane._tag === "Closed") return yield* refuse(`the lane has already ended (${kept.lane._tag})`);
-      return (yield* move(t, kept, { _tag: "ClosedByOwner", why: words.close })).lane;
+      const closed = (yield* move(t, kept, { _tag: "ClosedByOwner", why: words.close, keepIssue: words.keepIssue })).lane;
+      if (!words.keepIssue) {
+        const forge = yield* Forge;
+        yield* forge
+          .closeIssue(t.repo, t.issue, "not_planned")
+          .pipe(Effect.catch((e) => Effect.logWarning(`closed the lane, but could not close the issue: ${e.why}`)));
+      }
+      return closed;
     }
     const event: Event | null =
       words === "resume"

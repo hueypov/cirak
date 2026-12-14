@@ -56,7 +56,8 @@ export class Forge extends Context.Service<
     readonly issues: (repo: Repo, max: number) => Effect.Effect<ReadonlyArray<IssueLine>, ForgeError>;
     readonly comment: (repo: Repo, n: number, body: string) => Effect.Effect<void, ForgeError>;
     /** Closes the issue as done. Closing one that is already closed changes nothing. */
-    readonly closeIssue: (repo: Repo, n: number) => Effect.Effect<void, ForgeError>;
+    /** `why`: GitHub's close reason; "completed" when merged, "not_planned" when the owner closes the lane. */
+    readonly closeIssue: (repo: Repo, n: number, why: "completed" | "not_planned") => Effect.Effect<void, ForgeError>;
     /** Puts `label` on the issue and takes every other label with the same prefix off. */
     readonly setLabel: (repo: Repo, n: number, label: string, prefix: string) => Effect.Effect<void, ForgeError>;
     readonly pr: (repo: Repo, pr: number) => Effect.Effect<PrInfo, ForgeError>;
@@ -129,7 +130,7 @@ const AddComment = GitHub.route("POST /repos/{owner}/{repo}/issues/{issue_number
   success: Schema.Struct({ id: Schema.Int }),
 });
 const CloseIssue = GitHub.route("PATCH /repos/{owner}/{repo}/issues/{issue_number}", {
-  payload: Schema.Struct({ state: Schema.Literal("closed"), state_reason: Schema.Literal("completed") }),
+  payload: Schema.Struct({ state: Schema.Literal("closed"), state_reason: Schema.Literals(["completed", "not_planned"]) }),
   success: Schema.Struct({ state: Schema.Literals(["open", "closed"]) }),
 });
 const ListLabels = GitHub.route("GET /repos/{owner}/{repo}/issues/{issue_number}/labels", {
@@ -215,11 +216,11 @@ const make = Effect.gen(function* () {
       }),
     comment: (repo, n, body) =>
       run(GitHub.call(AddComment, { params: { ...params(repo), issue_number: n }, payload: { body } })).pipe(Effect.asVoid),
-    closeIssue: (repo, n) =>
+    closeIssue: (repo, n, why) =>
       run(
         GitHub.call(CloseIssue, {
           params: { ...params(repo), issue_number: n },
-          payload: { state: "closed", state_reason: "completed" },
+          payload: { state: "closed", state_reason: why },
         }),
       ).pipe(Effect.asVoid),
     setLabel: (repo, n, label, prefix) =>
