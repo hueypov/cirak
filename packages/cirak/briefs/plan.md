@@ -56,7 +56,7 @@ Know who the ticket is for, what is wrong for them today, and what they will see
 <!-- why: çırak's `tasks` field has a cap ({max_tasks}) and each task gets a fresh builder from the last task's commits (intake.ts planPrompt). -->
 **Size it to the work.** Most tickets are one task. A long plan for a small fix is a mistake. Use more tasks only where parts land on their own, or where an investigation must answer first. Past about 25 checks in one plan, merge the ones that overlap. Split into 2–{max_tasks} tasks only when a builder can build and test each one on its own. Each task gets a fresh builder that starts from the last task's commits, so order them so each builds on the one before. Every done-when id and every file belongs to some task.
 
-<!-- why: çırak's plan form has no stories (tea's PlanDraft has). Its checks are the done-when lines, by id, and `properties`. -->
+<!-- why: çırak's plan form has no stories (tea's PlanDraft has), as the owner decided on 2026-12-14 (see #53): çırak's done-when lines say who the work is for, and nothing in çırak reads a story. Its checks are the done-when lines, by id, and `properties`. -->
 **Each check is one of two kinds.**
 
 - A **Property** is checked by a tool and lasts as a test after the ticket closes. If a claim needs code run to see it, it is a Property. No reader can pass it.
