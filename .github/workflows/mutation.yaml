@@ -2,13 +2,17 @@
 # incrementally, writes a summary and uploads its report. Its score never fails the check and never makes a
 # merge red.
 #
-# Decision (#39): while this check is queued or running, it holds the merge back. çırak's merge gate
-# (ciOf in packages/cirak/src/ci.ts) reads every check run on the PR head and waits while any of them has not
-# completed; tea's gate reads only required checks, so tea's mutation check holds nothing. A workflow file
-# cannot keep a pull_request job off the head, and moving the run to workflow_run would run the PR's tests
-# with the default branch's cache and token, so the delay is accepted rather than worked around. It is
-# bounded: the job is cut at 90 minutes, and Stryker at 25. Ending the hold needs a change to the gate
-# (an advice-only list, or not waiting once the blocking checks are green), not to this file.
+# DEVIATION FROM #39's PLAN, FOR THE OWNER TO ACCEPT OR REFUSE WITH THIS PR
+# The plan's table says mutation "Blocks merge: no, as tea". This workflow cannot fully meet that: while it
+# is queued or running, it holds the merge back. çırak's merge gate (ciOf in packages/cirak/src/ci.ts) reads
+# every check run on the PR head and answers Pending while any of them has not completed; tea's gate reads
+# only required checks, so tea's mutation check holds nothing. A pull_request job always puts a check run on
+# the head, and the only trigger that would not (workflow_run) runs the PR's code with the default branch's
+# cache and token, which this repo will not do. What holds: the hold is bounded (Stryker is cut at 25
+# minutes, the whole job at 90, and in practice the job ends when Stryker does), and the check never turns
+# a merge red. Ending the hold needs a change to the gate (an advice-only list, or not waiting once the
+# blocking checks are green), which is code and out of this rules PR. If the owner refuses the hold, this
+# file is dropped from the PR and that gate change is planned first.
 #
 # So that it holds the merge only while it runs, and never turns it red, this job must end green whatever
 # happens:
@@ -74,6 +78,9 @@ jobs:
 
       # The changed source lines: added or changed .ts lines under packages/cirak/src, tests left out,
       # as Stryker's mutate ranges (path:from-to), numbered in the merge commit's files.
+      # No --diff-filter, as tea's draft: added, modified, renamed (R) and copied (C) files all count, each
+      # by its new path on the +++ line. A deleted file's +++ line is /dev/null, which is not a .ts path, so
+      # it is skipped; a rename with no edit has no hunks, so it adds nothing.
       - name: changed lines
         id: lines
         if: steps.install.outcome == 'success'
@@ -84,7 +91,7 @@ jobs:
           import { execFileSync } from "node:child_process";
           import { appendFileSync, writeFileSync } from "node:fs";
           const git = (...a) => execFileSync("git", a, { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
-          const diff = git("diff", "--unified=0", "--no-color", "--diff-filter=AM", "HEAD^1", "HEAD", "--", "packages/cirak/src");
+          const diff = git("diff", "--unified=0", "--no-color", "HEAD^1", "HEAD", "--", "packages/cirak/src");
           const mutate = [];
           let file = null;
           for (const line of diff.split("\n")) {
