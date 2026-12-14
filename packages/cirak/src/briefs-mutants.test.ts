@@ -25,10 +25,11 @@ describe("build brief, as the mutants found it", () => {
     expect(text).toContain("Run the tests near your change with `pnpm test` as you go.");
   });
 
-  it("names the lane's branch with the configured prefix", () => {
+  it("names no lane branch: the copy is detached", () => {
     const config: Config = { ...same, prefix: "hp/" };
     const text = briefOf({ _tag: "Build", brief, task: 0 }, repo, 3, info, config, []);
-    expect(text).toContain("a copy of the repository on branch hp/cirak-3.");
+    expect(text).toContain("Your working folder is a detached copy of the repository: no branch is checked out.");
+    expect(text).not.toContain("hp/cirak-3");
   });
 
   it("names no PR in a follow-up fix before the PR is open", () => {

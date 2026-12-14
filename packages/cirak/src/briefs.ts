@@ -65,7 +65,7 @@ const listed = (lines: ReadonlyArray<string>) => (lines.length ? list(lines) : "
 /**
  * build.md filled for one Build or Fix lane. tea program.ts:1372 tells the build step summary, properties, tests,
  * interface, pointers, exam, checks, quick and decided; ticket, round and open come from `buildToTheEnd`'s ask
- * (program.ts:1385), and branch from the working tree. `start` and `finish` are çırak's own lines. `info` is null in
+ * (program.ts:1385). tea's branch slot is left out: çırak's copy is detached (build.md says why). `start` and `finish` are çırak's own lines. `info` is null in
  * a follow-up: the build's chat already holds the ticket.
  */
 const buildBrief = (
@@ -84,8 +84,6 @@ const buildBrief = (
     body: info === null ? "As in your build's brief, above in this chat." : fenced(info.body || "(no body)", "markdown"),
     // tea counts build rounds: the build is round 1, and each fix one more.
     round: String(lane._tag === "Build" ? 1 : lane.round + 1),
-    // tea: the working tree's branch. çırak's lane branch (work.ts branchOf).
-    branch: `${config.prefix}cirak-${issue}`,
     // tea: the plan's summary. çırak's plan is one Markdown text.
     summary: lane.brief.plan,
     // tea: the Properties as fenced JSON.
