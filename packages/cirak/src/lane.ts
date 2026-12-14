@@ -197,6 +197,13 @@ export const Event = Schema.Union([
   Schema.TaggedStruct("ShipApproved", {}),
   Schema.TaggedStruct("Merged", { sha: Sha }),
   Schema.TaggedStruct("Stuck", { reason: Text }),
+  /**
+   * The builder committed nothing on top of the lane: what it found is already built. `says`: its words. The lane
+   * parks and asks the owner whether to go on with the work as it is (tea's `no_change` ask, stages/pipeline/machine.ts:878).
+   */
+  Schema.TaggedStruct("BuiltNothing", { says: Text }),
+  /** The owner says go on with the work as it is, after BuiltNothing: the build counts as done, and code's checks still run (tea machine.ts:887). */
+  Schema.TaggedStruct("WentOn", {}),
   /** `recheck`: the person fixed what was outside the PR (main, a check); run the checks again before anything else. */
   Schema.TaggedStruct("Resumed", { recheck: Schema.optionalKey(Schema.Boolean) }),
   /** The owner ends the lane at any step before it is done, and says why. `keepIssue`: the issue stays open for a new lane. */
@@ -340,7 +347,8 @@ export type Lane =
     }
   | { readonly _tag: "Done"; readonly pr: number; readonly sha: string }
   | { readonly _tag: "Closed"; readonly reason: string }
-  | { readonly _tag: "Parked"; readonly reason: string; readonly from: Resumable };
+  /** `goOn`: parked because the builder changed nothing; the owner may go on with the work as it is (WentOn). */
+  | { readonly _tag: "Parked"; readonly reason: string; readonly from: Resumable; readonly goOn?: true };
 
 /** A fix round for a review's findings. */
 export type Fixing = Extract<Lane, { _tag: "Fix" }> & { readonly problem: { readonly from: "review" } };
@@ -553,6 +561,13 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
       const last = lane.task === buildsOf(lane.brief) - 1;
       const split = lane.brief.tasks.length > 1;
       const brief = { ...lane.brief, deviations: [...lane.brief.deviations, ...("deviations" in event ? (event.deviations ?? []) : [])] };
+      if (event._tag === "BuiltNothing")
+        return {
+          _tag: "Parked",
+          reason: `the builder changed nothing this round: ${event.says}. Approve to go on with the work as it is (the checks still run), or resume for one more try.`,
+          from: lane,
+          goOn: true,
+        };
       if (event._tag === "TaskBuilt" && !last) return { _tag: "Check", brief, pr: null, round: 0, opens: [], task: lane.task };
       if (event._tag === "Built" && last) return { _tag: "Check", brief, pr: event.pr ?? null, round: 0, opens: [], task: split ? lane.task : null };
       return refuse();
@@ -650,6 +665,9 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
         const { survived: _, tries: __, note: ___, ...loop } = from;
         return { ...loop, _tag: "Review" };
       }
+      // Parked because the builder changed nothing: the owner may go on with the work as it is (tea).
+      if (event._tag === "WentOn" && lane.goOn === true && from._tag === "Build")
+        return apply(from, from.task === buildsOf(from.brief) - 1 ? { _tag: "Built" } : { _tag: "TaskBuilt" }, rules);
       if (event._tag !== "Resumed") return refuse();
       if (event.recheck !== true) return from;
       return "round" in from ? checkAgain({ pr: null, task: null, ...from }) : refuse();
@@ -719,5 +737,5 @@ export const personEvents = {
   AwaitExamOk: ["ExamApproved", "ExamRedo"],
   AwaitTestsOk: ["TestsOk", "TestsRedo"],
   AwaitMutantsOk: ["MutantsLive", "MutantsRedo"],
-  Parked: ["Resumed", "MutantsLive"],
+  Parked: ["Resumed", "MutantsLive", "WentOn"],
 } as const satisfies Partial<Record<Step, ReadonlyArray<EventTag>>>;
