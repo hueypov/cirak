@@ -192,6 +192,10 @@ export const commentOf = (event: Event, lane: Lane): string => {
         return `Merged as ${short(event.sha)}.`;
       case "Stuck":
         return `Stopped: ${event.reason}`;
+      case "BuiltNothing":
+        return `The builder changed nothing this round: ${event.says}\n\nShould the lane go on with the work as it is? The checks still run before anything lands.`;
+      case "WentOn":
+        return "The owner says go on with the work as it is. Checking it next.";
       case "Resumed":
         return "Resumed.";
       case "ClosedByOwner":
@@ -1116,7 +1120,12 @@ const answer = (t: Target, kept: Kept) =>
           step: lane._tag,
           at,
           ask: `Stopped: ${lane.reason}`,
-          say: lane.from._tag === "AnswerMutants" ? ["approve (let them live)", "resume"] : ["resume"],
+          say:
+            lane.from._tag === "AnswerMutants"
+              ? ["approve (let them live)", "resume"]
+              : lane.goOn === true
+                ? ["approve (go on with the work as it is)", "resume"]
+                : ["resume"],
         } satisfies Next;
       case "AwaitAnswer":
         return {
@@ -1288,7 +1297,9 @@ export const built = (t: Target, at: string, report: Report) =>
       const tip = yield* gitOr(() => tipOf(t.root, homeOf(t, null)));
       const what = lane.task === 0 ? "the tests' commit" : "the last task's commits";
       if (!(yield* gitOr(() => contains(at, tip)))) return yield* refuse(`your copy does not have ${what} (${short(tip)}): start from \`cirak workspace\``);
-      if ((yield* gitOr(() => headOf(at))) === tip) return yield* refuse(`nothing is committed on top of ${what}`);
+      // Nothing new on top: what the task asks is already built. The lane asks the owner whether to go on (tea's no_change).
+      if ((yield* gitOr(() => headOf(at))) === tip)
+        return (yield* move(t, kept, { _tag: "BuiltNothing", says: report.summary || `nothing is committed on top of ${what}` })).lane;
     }
     if (tests !== null) {
       const changed = yield* gitOr(() => changedSince(at, tests.sha, tests.files));
@@ -1405,7 +1416,7 @@ const approveAt = (lane: Lane): Event => {
     case "AwaitMutantsOk":
       return { _tag: "MutantsLive" };
     case "Parked":
-      return lane.from._tag === "AnswerMutants" ? { _tag: "MutantsLive" } : { _tag: "Resumed" };
+      return lane.from._tag === "AnswerMutants" ? { _tag: "MutantsLive" } : lane.goOn === true ? { _tag: "WentOn" } : { _tag: "Resumed" };
     default:
       return { _tag: "PlanApproved" };
   }
