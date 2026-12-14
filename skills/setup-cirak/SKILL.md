@@ -64,6 +64,7 @@ With none, use tea's layout (`.kalfa/…`). Create a folder only when a file goe
   [mutation]
   most = 150           # mutants sampled per run
   typecheck = ["npx", "tsc", "--noEmit"]       # rejects mutants no build could ship
+  # tests = ["src/**/!(*.doc).test.ts"]     # only if some tests read source files as text: Stryker rewrites them
 
   [ship]
   ask = false          # true: ask the owner before merging

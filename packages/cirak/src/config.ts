@@ -65,6 +65,7 @@ const File = Schema.Struct({
       on: Schema.optionalKey(Schema.Boolean),
       most: Schema.optionalKey(Schema.Int.pipe(Schema.check(Schema.isBetween({ minimum: 1, maximum: 1000 })))),
       typecheck: Schema.optionalKey(Command),
+      tests: Schema.optionalKey(Schema.NonEmptyArray(Schema.NonEmptyString)),
     }),
   ),
 });
@@ -112,9 +113,16 @@ export type Config = {
   /**
    * `[mutation]`: after the checks pass, StrykerJS on the lines the change added (mutation.ts); every mutant that lives
    * goes to the test writer. `most`: the sample's size. `typecheck`: the repo's typecheck, which rejects a mutant no
-   * build could ship; null: none is rejected.
+   * build could ship; null: none is rejected. `tests`: globs from the repo's root of the test files Stryker runs, as
+   * tea's stryker.config.json `testFiles` (it leaves out tests that read files as text, which Stryker rewrites); null:
+   * every test.
    */
-  readonly mutation: { readonly on: boolean; readonly most: number; readonly typecheck: ReadonlyArray<string> | null };
+  readonly mutation: {
+    readonly on: boolean;
+    readonly most: number;
+    readonly typecheck: ReadonlyArray<string> | null;
+    readonly tests: ReadonlyArray<string> | null;
+  };
   /** Where each value came from, for `cirak config`. */
   readonly files: ReadonlyArray<string>;
 };
@@ -139,7 +147,7 @@ export const defaults: Config = {
   rounds: 2,
   exam: [],
   tests: { run: null, includes: ["**/*.test.ts", "fixtures/**"] },
-  mutation: { on: true, most: 150, typecheck: null },
+  mutation: { on: true, most: 150, typecheck: null, tests: null },
   files: [],
 };
 
@@ -180,6 +188,7 @@ export const layer = (config: Config, file: File, path: string): Config => ({
     on: file.mutation?.on ?? config.mutation.on,
     most: file.mutation?.most ?? config.mutation.most,
     typecheck: file.mutation?.typecheck ?? config.mutation.typecheck,
+    tests: file.mutation?.tests ?? config.mutation.tests,
   },
   files: [...config.files, path],
 });
