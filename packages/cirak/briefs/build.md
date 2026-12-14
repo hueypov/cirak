@@ -17,6 +17,7 @@ slots:
   checks: the commands the change is held to
   quick: how to run the tests near one file
   open: what the last review left open, each with why and where. Empty on round 1
+  how_to_close: how to close what is open - for review findings, tea's reproduce-or-dispute line; for failed checks, CI or a merge conflict, fix it at its root
   decided: choices the owner already made, or left for the owner, on this ticket
   finish: çırak's lines that end the step - the report file, `cirak built` or `cirak fixed`, and the Stuck record line
 ---
@@ -71,8 +72,8 @@ You never add, change or delete a file there. If a test or law looks wrong or im
 
 {open}
 
-<!-- why: çırak's report has no `disputed` field; a claim that does not hold goes in deviations, with what you ran to see that (issue #28, c4 keeps the report shape). -->
-Each of these is a claim. Reproduce it first, because a reviewer can be wrong. If it does not hold, say so in deviations, with what you ran to see that, and leave that code alone. Close the rest. Change only what closing them needs.
+<!-- why: tea's next line says each open item is a reviewer's claim to reproduce or dispute. A çırak fix may also come from failed checks, failed CI or a merge conflict, which are facts code saw, not a reviewer's claims. So `how_to_close` holds tea's line only for review findings (briefs.ts closeOf). -->
+{how_to_close}
 
 # How to work
 

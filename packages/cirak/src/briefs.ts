@@ -101,6 +101,7 @@ const buildBrief = (
     quick: config.tests.run === null ? "the repo's tests" : config.tests.run.join(" "),
     // tea: carry.open, what the last review left open. çırak's Fix lane carries its problem.
     open: lane._tag === "Fix" ? problemOf(lane) : "None.",
+    how_to_close: closeOf(lane),
     // tea: decidedWords(carry). çırak's lane brief does not carry the owner's decisions.
     decided: "None.",
     finish,
@@ -138,6 +139,18 @@ If you cannot finish, instead: ${r([])}`,
         `${fixedLine(repo, issue)}\n\nIf you cannot finish, instead: ${r([])}`,
       );
   }
+};
+
+/**
+ * How to close what is open. Only a review's findings are a reviewer's claims, to reproduce first and dispute if they
+ * do not hold: this is tea's line (tea build.md:66), with `disputed` sent to deviations, as çırak's report has no
+ * `disputed`. Failed checks, CI and a merge conflict are facts code saw, so they are fixed at their root.
+ */
+const closeOf = (lane: AgentLane): string => {
+  if (lane._tag === "Build") return "Nothing is open on the first build.";
+  return lane.problem.from === "review"
+    ? "Each of these is a claim. Reproduce it first, because a reviewer can be wrong. If it does not hold, say so in deviations, with what you ran to see that, and leave that code alone. Close the rest. Change only what closing them needs."
+    : "Fix it at its root. Change only what fixing it needs.";
 };
 
 type FixLane = Extract<Lane, { _tag: "Fix" }>;
