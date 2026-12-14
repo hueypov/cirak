@@ -38,6 +38,7 @@ Stop at about eight. Cover, in this order, skipping what is already clear:
 3. Merge: "Merge on its own once checks and review pass, or ask you first?" Default: on its own.
 4. Each settled choice you found: "Is <choice> settled on purpose?" A yes becomes an ADR.
 5. Each unclear or doubled domain word: "Is **Member** the same as **User** here?"
+6. Publish: "Does this repo publish packages?" Default: no. A yes adds the publish workflow (step 4b).
 
 For an empty repo, ask instead: what it is, the stack, the test command, and where it deploys.
 
@@ -107,11 +108,35 @@ With none, use tea's layout (`.kalfa/…`). Create a folder only when a file goe
   glossary folder (`GLOSSARY.md`). Only confirmed words.
 - **Decisions** — one ADR per choice the owner confirmed as settled, with the `adr` skill. None the owner didn't confirm.
 
+## 4b. Workflows
+
+Nothing merges through çırak on a head with no GitHub checks, so the repo needs workflows. Read `ci` from the facts:
+the workflow files the repo already has. Never change, move or delete any of them.
+
+Write `.github/workflows/<name>.yaml` from this skill's `workflows/<name>.yaml` for:
+
+- `check` and `text-rules`, always;
+- `mutation`, only when `.cirak.toml` has `[mutation]`;
+- `publish`, only on the owner's yes to "Does this repo publish packages?".
+
+Skip a name whose file already exists (`.yaml` or `.yml`): leave it alone and name it in the PR body. If the repo
+already has workflows, say in the PR body that they were kept as they are.
+
+Fill the slots and change nothing else:
+
+- `{{install}}` — the `[checks] install` command, as one shell line.
+- `{{steps}}` (check) — one step per `[[checks.run]]`, at the steps' indent:
+  `      - name: <name>` then `        run: <run as one shell line>`.
+- `{{src}}` (mutation) — the source folder Stryker mutates, for example `packages/x/src`.
+
+The templates set up pnpm. For another package manager, swap the `pnpm/action-setup` step and the `cache:` value for
+its own; keep every action pinned by full sha. Run `actionlint` on each file you wrote before the PR; fix what it reports.
+
 ## 5. Open the PR
 
 - If the repo has no commits (`git.hasCommits` false), ask before making the first commit on the default branch.
 - Otherwise branch `<prefix>cirak-init` (the owner's branch prefix if they have one, e.g. `huey/`), commit, push, and
-  open one PR titled "Set up çırak". The body lists each file and one line on why.
+  open one PR titled "Set up çırak". The body lists each file and one line on why, and each workflow left alone.
 - If there is no GitHub remote (`git.github` null), commit on the branch and tell the owner it is local only.
 
 ## 6. Report
@@ -122,4 +147,4 @@ Two or three lines: the PR link, what you filled, and anything you could not dec
 
 - Never write to the default branch without the owner's yes.
 - Never record a word or a decision the owner did not confirm.
-- Never change code; this skill writes settings and records only.
+- Never change code; settings, records and CI workflows only.
