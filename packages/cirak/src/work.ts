@@ -194,6 +194,8 @@ const commentOf = (event: Event, lane: Lane): string => {
         return `Stopped: ${event.reason}`;
       case "Resumed":
         return "Resumed.";
+      case "ClosedByOwner":
+        return `Closed by the owner: ${event.why}\n\nThis lane does no more work. Its branch and any PR it opened are left as they are.`;
     }
   })();
   const round = "round" in lane && lane.round > 0 ? ` (fix round ${lane.round})` : "";
@@ -1424,10 +1426,18 @@ const changesAt = (lane: Lane, note: string): Event => {
 };
 
 /** What a person says. `approve` and `changes` answer whatever the lane waits on. */
-export const say = (t: Target, words: "approve" | "resume" | "recheck" | { readonly changes: string } | { readonly answer: string }) =>
+export const say = (
+  t: Target,
+  words: "approve" | "resume" | "recheck" | { readonly changes: string } | { readonly answer: string } | { readonly close: string },
+) =>
   Effect.gen(function* () {
     const store = yield* Store;
     const kept = yield* store.read(t.repo, t.issue, rulesOf(t.config));
+    // Closing is not an answer to what the lane waits on: the owner may close it at any step before the end.
+    if (typeof words === "object" && "close" in words) {
+      if (kept.lane._tag === "Done" || kept.lane._tag === "Closed") return yield* refuse(`the lane has already ended (${kept.lane._tag})`);
+      return (yield* move(t, kept, { _tag: "ClosedByOwner", why: words.close })).lane;
+    }
     const event: Event | null =
       words === "resume"
         ? { _tag: "Resumed" }

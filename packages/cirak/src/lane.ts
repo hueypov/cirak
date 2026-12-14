@@ -33,7 +33,7 @@
  * GitHub will not merge because the default branch moved (MainMoved), and to a fix round when GitHub's CI fails on the
  * PR (CiFailed).
  *
- * Any step can end Parked (a person must look) or Closed (triage found nothing to do).
+ * Any step can end Parked (a person must look) or Closed (triage found nothing to do, or the owner closed it).
  */
 import { Schema } from "effect";
 import { type Criteria, Criterion, CriterionId, criteriaOf, type Judged, withFound } from "./criteria.ts";
@@ -199,6 +199,8 @@ export const Event = Schema.Union([
   Schema.TaggedStruct("Stuck", { reason: Text }),
   /** `recheck`: the person fixed what was outside the PR (main, a check); run the checks again before anything else. */
   Schema.TaggedStruct("Resumed", { recheck: Schema.optionalKey(Schema.Boolean) }),
+  /** The owner ends the lane at any step before it is done, and says why. */
+  Schema.TaggedStruct("ClosedByOwner", { why: Text }),
 ]);
 export type Event = typeof Event.Type;
 export type EventTag = Event["_tag"];
@@ -462,6 +464,9 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
 
   if (event._tag === "Stuck") {
     return isResumable(lane) ? { _tag: "Parked", reason: event.reason, from: lane } : refuse();
+  }
+  if (event._tag === "ClosedByOwner") {
+    return lane._tag === "Done" || lane._tag === "Closed" ? refuse() : { _tag: "Closed", reason: `closed by the owner: ${event.why}` };
   }
 
   switch (lane._tag) {

@@ -1,6 +1,6 @@
 ---
 name: cirak
-description: Hand an issue to çırak and carry it to a merged PR — triage, plan, build, check, review, fix, ship — with a cheap operator relaying each step to its own model. Use on "file this and work on it", "let's file this", "work on #N", "cirak #N", "operate #N", and on the owner's answers to a lane: "ok"/"approve" a plan or a merge, "changes: …", "resume". Also "cirak status #N".
+description: Hand an issue to çırak and carry it to a merged PR — triage, plan, build, check, review, fix, ship — with a cheap operator relaying each step to its own model. Use on "file this and work on it", "let's file this", "work on #N", "cirak #N", "operate #N", and on the owner's answers to a lane: "ok"/"approve" a plan or a merge, "changes: …", "resume", "close #N". Also "cirak status #N".
 ---
 
 # cirak
@@ -75,6 +75,9 @@ Its answer is one line of JSON from `cirak next` (or `cirak failed: …`). Act o
   `cirak resume --recheck --issue <N>`, so the checks run again before any fix round.
   Parked on mutants the writer missed: the owner may instead say ok/approve, which lets them live and goes on to
   review (`cirak approve --issue <N>`). Resume only sends the same mutants back to the writer.
+- **Closing a lane** — when the owner says to close, drop or stop a lane for good (a split, a change of mind), ask why
+  if they didn't say, then run `cirak close --issue <N> --why "<their reason>"`. It works at any step before the end,
+  posts the reason on the issue, and leaves the branch and any PR as they are. It doesn't close the GitHub issue.
 - **nobody** — report the result in one line (merged, or closed and why) with the issue link.
 - **cirak failed** — show the error line and stop.
 

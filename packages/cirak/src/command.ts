@@ -334,6 +334,21 @@ const report = Command.make("report", {}, () =>
   }).pipe(Effect.provide(StoreLive.layer)),
 );
 
+const close = Command.make(
+  "close",
+  {
+    repo: repoFlag,
+    issue: issueFlag,
+    why: Flag.String("why").pipe(Flag.withDescription("why the lane ends: posted on the issue")),
+  },
+  ({ repo, issue, why }) =>
+    target(repo, issue).pipe(
+      Effect.flatMap((t) => Work.say(t, { close: why })),
+      Effect.flatMap((lane) => Console.log(`the lane is at ${lane._tag}`)),
+      Effect.provide(live),
+    ),
+);
+
 export const command = Command.make("cirak").pipe(
   Command.withSubcommands([
     init,
@@ -348,6 +363,7 @@ export const command = Command.make("cirak").pipe(
     person("approve"),
     changes,
     person("resume"),
+    close,
     status,
     check,
     config,

@@ -406,6 +406,21 @@ describe("lane", () => {
     const closed = apply(start, { _tag: "NotActionable", reason: "duplicate" }, rules);
     expect(() => apply(closed, { _tag: "Stuck", reason: "x" }, rules)).toThrow(Refused);
   });
+
+  it("lets the owner close it at any step before the end, with why, and never after", () => {
+    const why = { _tag: "ClosedByOwner", why: "split into #47" } as const;
+    const working = fold(toReview, rules);
+    const parked = apply(working, { _tag: "Stuck", reason: "x" }, rules);
+    for (const lane of [start, working, parked])
+      expect(apply(lane, why, rules)).toEqual({ _tag: "Closed", reason: "closed by the owner: split into #47" });
+    const closed = apply(start, why, rules);
+    expect(moverOf(closed)).toBe("nobody");
+    expect(() => apply(closed, why, rules)).toThrow(Refused);
+    expect(() => apply(closed, { _tag: "Resumed" }, rules)).toThrow(Refused);
+    const done = fold([...toReview, { _tag: "ReviewPassed", sha: A }, { _tag: "Merged", sha: A }], rules);
+    expect(done._tag).toBe("Done");
+    expect(() => apply(done, why, rules)).toThrow(Refused);
+  });
 });
 
 describe("stalled", () => {
