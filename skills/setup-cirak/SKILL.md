@@ -158,8 +158,12 @@ Then make these two changes for the repo, and no others:
     workspace. Yarn 2+ never reads `.npmrc`: set `YARN_NPM_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}` in the publish
     step's `env:`, next to `NODE_AUTH_TOKEN`.
 
-  A single-package pnpm repo needs no change: the mutation template passes `--workspace-root` to `pnpm add` only when
-  `pnpm-workspace.yaml` exists.
+  On pnpm, one thing can change. Each template's `pnpm/action-setup` step passes `version: 10`, which a repo with no
+  `packageManager` in `package.json` needs. If `package.json` sets `packageManager` (for example `pnpm@10.8.0`),
+  delete the step's `with:` and its `version` line in every workflow you write. pnpm/action-setup then reads the
+  version from `packageManager`. If both are set, it stops with "Multiple versions of pnpm specified" and the check
+  never runs. A single-package pnpm repo needs nothing else: the mutation template passes `--workspace-root` to
+  `pnpm add` only when `pnpm-workspace.yaml` exists.
 
 Run `actionlint` on each file you wrote before the PR, with shellcheck installed so its shell pass runs; fix what
 it reports. The templates' node scripts run with `shell: node {0}`, so shellcheck does not read them.
