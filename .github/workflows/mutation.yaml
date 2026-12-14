@@ -1,7 +1,17 @@
 # Mutation, as tea runs it: advice only. On a pull request, Stryker mutates the source lines the PR changed,
-# incrementally, writes a summary and uploads its report. It never fails on the score, and never blocks a merge.
+# incrementally, writes a summary and uploads its report. Its score never fails the check and never makes a
+# merge red.
 #
-# çırak's merge gate reads every check run on the head, so this job must end green whatever happens:
+# Decision (#39): while this check is queued or running, it holds the merge back. çırak's merge gate
+# (ciOf in packages/cirak/src/ci.ts) reads every check run on the PR head and waits while any of them has not
+# completed; tea's gate reads only required checks, so tea's mutation check holds nothing. A workflow file
+# cannot keep a pull_request job off the head, and moving the run to workflow_run would run the PR's tests
+# with the default branch's cache and token, so the delay is accepted rather than worked around. It is
+# bounded: the job is cut at 90 minutes, and Stryker at 25. Ending the hold needs a change to the gate
+# (an advice-only list, or not waiting once the blocking checks are green), not to this file.
+#
+# So that it holds the merge only while it runs, and never turns it red, this job must end green whatever
+# happens:
 # - every step continues on error, checkout and the setups included; the summary says what went wrong;
 # - every step has its own timeout, and together they stay under the job's, so a slow Stryker run is cut
 #   at its step and the job still ends green rather than being timed out or cancelled;
@@ -23,8 +33,8 @@ permissions:
 jobs:
   mutation:
     runs-on: ubuntu-latest
-    # The step timeouts below add up to 87 minutes; the rest is room for the post-steps.
-    timeout-minutes: 100
+    # The step timeouts below add up to 77 minutes; the rest is room for the post-steps.
+    timeout-minutes: 90
     env:
       PR: ${{ github.event.pull_request.number }}
     steps:
@@ -139,12 +149,13 @@ jobs:
           git config --global user.email "cirak-check@users.noreply.github.com"
 
       # From the repo's root, as tea runs it: the sandbox is the whole repo. Vitest runs in the package.
-      # Its own timeout cuts a run too big for the job; the summary then says Stryker wrote no report.
+      # Its own timeout cuts a run too big for the job, and bounds how long this check holds a merge;
+      # the summary then says Stryker wrote no report.
       - name: Stryker
         id: stryker
         if: steps.add.outcome == 'success'
         continue-on-error: true
-        timeout-minutes: 35
+        timeout-minutes: 25
         run: |
           set -euo pipefail
           echo '{}' > "$RUNNER_TEMP/no-tsconfig.json"
