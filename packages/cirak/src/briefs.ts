@@ -98,7 +98,8 @@ const buildBrief = (
     // tea: listed(pointers.map((p) => `${p.at}: ${p.why}`)) (program.ts:1377).
     pointers: pointersWords(lane.brief.pointers ?? []),
     // çırak's data differs: to tea's test files it adds its own exam paths and the repo's `[exam] paths` (exam.ts
-    // EXAM_PATHS), which judge the work too, so a change to them waits on the owner's yes.
+    // EXAM_PATHS), which judge the work too, so a change to them waits on the owner's yes. The owner decided on
+    // 2026-12-14 ("build and review form fields, and the exam slot") that this slot may go past tea this way.
     // tea: listed(carry.exam), the test writer's and mutants' files (program.ts:1378).
     exam: listed([...new Set([...(lane.brief.tests?.files ?? []), ...EXAM_PATHS, ...config.exam])]),
     // tea: listed(settings.build.checks).
