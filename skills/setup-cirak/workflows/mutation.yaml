@@ -47,10 +47,11 @@ jobs:
         continue-on-error: true
         env:
           SRC: "{{src}}"
+        # The script runs in node itself (CommonJS), not in a shell: no shell quoting to get wrong.
+        shell: node {0}
         run: |
-          node --input-type=module -e '
-          import { execFileSync } from "node:child_process";
-          import { appendFileSync, writeFileSync } from "node:fs";
+          const { execFileSync } = require("node:child_process");
+          const { appendFileSync, writeFileSync } = require("node:fs");
           const diff = execFileSync("git", ["diff", "--unified=0", "--no-color", "HEAD^1", "HEAD", "--", process.env.SRC], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
           const mutate = [];
           let file = null;
@@ -68,7 +69,6 @@ jobs:
           }
           writeFileSync(process.env.RUNNER_TEMP + "/mutate.json", JSON.stringify(mutate));
           appendFileSync(process.env.GITHUB_OUTPUT, `count=${mutate.length}\n`);
-          '
 
       - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         if: steps.lines.outcome == 'success' && steps.lines.outputs.count != '0'
@@ -89,17 +89,15 @@ jobs:
           set -euo pipefail
           root=()
           if [ -f pnpm-workspace.yaml ]; then root=(--workspace-root); fi
-          pnpm add -D "${root[@]}" --silent @stryker-mutator/core@10.1.1 @stryker-mutator/vitest-runner@10.1.1
+          pnpm add -D "${root[@]}" @stryker-mutator/core@10.1.1 @stryker-mutator/vitest-runner@10.1.1
 
-      - name: stryker
-        id: stryker
+      - name: stryker config
+        id: config
         if: steps.add.outcome == 'success'
         continue-on-error: true
-        timeout-minutes: 40
+        shell: node {0}
         run: |
-          set -euo pipefail
-          node --input-type=module -e '
-          import { readFileSync, writeFileSync } from "node:fs";
+          const { readFileSync, writeFileSync } = require("node:fs");
           const temp = process.env.RUNNER_TEMP;
           writeFileSync(temp + "/stryker.json", JSON.stringify({
             testRunner: "vitest",
@@ -113,8 +111,13 @@ jobs:
             htmlReporter: { fileName: "reports/mutation/mutation.html" },
             tempDirName: temp + "/stryker-tmp",
           }));
-          '
-          pnpm exec stryker run "$RUNNER_TEMP/stryker.json"
+
+      - name: stryker
+        id: stryker
+        if: steps.config.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 40
+        run: pnpm exec stryker run "$RUNNER_TEMP/stryker.json"
 
       # Every step above continues on error, so the summary says plainly when Stryker could not run.
       - name: summary
@@ -125,9 +128,9 @@ jobs:
           COUNT: ${{ steps.lines.outputs.count }}
           ADD: ${{ steps.add.outcome }}
           RAN: ${{ steps.stryker.outcome }}
+        shell: node {0}
         run: |
-          node --input-type=module -e '
-          import { appendFileSync, existsSync, readFileSync } from "node:fs";
+          const { appendFileSync, existsSync, readFileSync } = require("node:fs");
           const out = (s) => appendFileSync(process.env.GITHUB_STEP_SUMMARY, s + "\n");
           const { LINES, COUNT, ADD, RAN } = process.env;
           out("## Mutation (advice only)");
@@ -146,7 +149,6 @@ jobs:
           out("| status | mutants |");
           out("| --- | --- |");
           for (const [s, n] of Object.entries(count)) out(`| ${s} | ${n} |`);
-          '
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()

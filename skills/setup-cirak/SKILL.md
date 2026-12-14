@@ -131,9 +131,11 @@ Fill the slots:
 
 Then make these two changes for the repo, and no others:
 
-- **Default branch.** check and text-rules run on pushes to `main`. If the repo's default branch has another name
-  (`git symbolic-ref --short refs/remotes/origin/HEAD`, without `origin/`), put that name in place of `main` in their
-  `branches:`.
+- **Default branch.** check and text-rules run on pushes to `main`. Ask GitHub for the repo's default branch:
+  `gh repo view --json defaultBranchRef --jq .defaultBranchRef.name`, or `git ls-remote --symref origin HEAD` if `gh`
+  cannot reach it. Do not trust the local `origin/HEAD`: it is missing when the repo was not cloned and stale after a
+  rename. If it has another name, put that name in place of `main` in their `branches:`. If you cannot read it (no
+  remote, no network), ask the owner for the default branch; never leave `main` on a guess.
 - **Package manager.** The templates use pnpm. For a repo on npm, yarn or bun, change every pnpm command in them to
   the repo's own, run steps included, and swap the `pnpm/action-setup` step and the `cache:` value for its own. Keep
   every action pinned by full sha. What to change:
@@ -144,12 +146,23 @@ Then make these two changes for the repo, and no others:
   | `cache: pnpm` | `cache: npm` | `cache: yarn` | drop it |
   | `pnpm add -D …` (mutation) | `npm install -D …` | `yarn add -D …` | `bun add -d …` |
   | `pnpm exec stryker` (mutation) | `npx stryker` | `yarn stryker` | `bunx stryker` |
-  | `pnpm -r publish …` (publish) | `npm publish --access public --provenance`, plus `--workspaces` in a workspace | `yarn npm publish --access public` | `npm publish --access public --provenance` |
+  | `pnpm -r publish …` (publish) | `npm publish --access public --provenance`, plus `--workspaces` in a workspace | see below | `npm publish --access public --provenance` |
 
-  In a yarn workspace, `yarn add` also needs `-W`. A single-package pnpm repo needs no change: the mutation template
-  passes `--workspace-root` to `pnpm add` only when `pnpm-workspace.yaml` exists.
+  Yarn's version decides the rest (`yarn --version`, or `packageManager` in `package.json`):
 
-Run `actionlint` on each file you wrote before the PR; fix what it reports.
+  - **Yarn 1 (classic)**: Stryker's add is `yarn add -D -W …` in a workspace, `yarn add -D …` otherwise. Publish with
+    npm, which comes with setup-node and reads `NODE_AUTH_TOKEN`: `npm publish --access public --provenance`, plus
+    `--workspaces` in a workspace. Yarn 1 has no `yarn npm publish`.
+  - **Yarn 2+ (Berry)**: Stryker's add is `yarn add -D …`, with no `-W` and no `--silent`. Publish with
+    `yarn npm publish --access public`, or `yarn workspaces foreach -A --no-private npm publish --access public` in a
+    workspace. Yarn 2+ never reads `.npmrc`: set `YARN_NPM_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}` in the publish
+    step's `env:`, next to `NODE_AUTH_TOKEN`.
+
+  A single-package pnpm repo needs no change: the mutation template passes `--workspace-root` to `pnpm add` only when
+  `pnpm-workspace.yaml` exists.
+
+Run `actionlint` on each file you wrote before the PR, with shellcheck installed so its shell pass runs; fix what
+it reports. The templates' node scripts run with `shell: node {0}`, so shellcheck does not read them.
 
 ## 5. Open the PR
 
