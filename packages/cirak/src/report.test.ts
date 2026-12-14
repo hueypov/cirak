@@ -12,6 +12,18 @@ describe("reportOf", () => {
   });
 });
 
+describe("reportOf with tea's build fields", () => {
+  it("puts ran under the summary and left, disputed and gaps in the deviations, labelled", () => {
+    const text = JSON.stringify({ summary: "did it", deviations: ["a"], ran: ["pnpm test: passed"], left: ["port test"], disputed: ["finding 2"], gaps: ["no glossary"] });
+    expect(reportOf(text)).toEqual({
+      report: {
+        summary: "did it\n\nChecks the builder ran:\n- pnpm test: passed",
+        deviations: ["a", "Left undone: port test", "Disputed: finding 2", "Unclear in the brief or notes: no glossary"],
+      },
+    });
+  });
+});
+
 describe("prBodyOf", () => {
   it("has the summary, the deviations and the closing line", () => {
     const body = prBodyOf({ summary: "did it", deviations: ["skipped X"] }, 4);

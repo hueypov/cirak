@@ -43,10 +43,10 @@ describe("build brief slots", () => {
     expect(text).toContain("Names the tests expect:\n\n```ts\nexport const f = 1;\n```");
   });
 
-  it("says None. for no tests, no pointers and nothing left open", () => {
+  it("says None. for no tests, no pointers and nothing left open, and still names çırak's exam paths", () => {
     const text = briefOf({ _tag: "Build", brief, task: 0 }, repo, 3, info, same, []);
     expect(text).toContain("Someone else wrote these tests, and your code must pass them:\n\nNone.");
-    expect(text).toContain("These paths are the exam:\n\nNone.");
+    expect(text).toContain("These paths are the exam:\n\n- AGENTS.md");
     expect(text).toContain("Where to start:\n\nNone.");
     expect(text).toContain("# What the last review left open\n\nNone.");
   });

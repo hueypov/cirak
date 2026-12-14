@@ -65,7 +65,7 @@ These paths are the exam:
 
 {exam}
 
-<!-- why: tea's form has `left`; çırak's builder records Stuck instead (briefs.ts COMMON). A test file çırak's builder truly must change goes in deviations, or code refuses the build (briefs.ts testsOf). -->
+<!-- why: tea says "say so under `left`". A çırak builder that stops hands back no report, so it records Stuck instead (briefs.ts COMMON). A test file çırak's builder truly must change goes in deviations, or code refuses the build (briefs.ts testsOf). -->
 You never add, change or delete a file there. If a test or law looks wrong or impossible, stop and record Stuck with why. Never work around it. If you truly must change a test file, list it in deviations with why, or code refuses your build.
 
 # What the last review left open
@@ -85,13 +85,12 @@ Read the tests and the code around them first.
 - Keep comments and worked examples true after your change.
 - Add no feature the plan does not ask for.
 
-<!-- why: tea's form has `left`; çırak's report (report.ts REPORT_SHAPE) has no `left` field, so a test that cannot run goes in its deviations, with the command and what it printed. -->
-Run the tests near your change with `{quick}` as you go. At the end run {checks}. Fix what they find. Never switch a rule off to pass. A test that cannot run in here, for example one that needs a local port, goes in deviations with the command and what it printed.
+Run the tests near your change with `{quick}` as you go. At the end run {checks}. Fix what they find. Never switch a rule off to pass. A test that cannot run in here, for example one that needs a local port, goes under `left` with the command and what it printed.
 
 <!-- why: tea loads the rule files into the agent; a çırak child reads them itself (briefs.ts COMMON). -->
 Read AGENTS.md (and CLAUDE.md) at the repo root first. Find decisions, glossary and patterns with `cat .kalfa/kalfa.toml` (or `cirak init --facts`, field `records`); read the ones your change touches. Follow each rule about the change itself: how code is shaped, what a change must include, which commands must pass. Skip the parts about tools and steps you do not have here.
 
-<!-- why: tea's form has `left`; çırak's builder records Stuck with one line instead (briefs.ts COMMON). -->
+<!-- why: tea says "say so under `left`" and code reads the form. A çırak builder that stops hands back no report, so it records Stuck with one line instead (briefs.ts COMMON). `left` is for what a finished build could not do. -->
 Stop and record Stuck with one line saying why when:
 
 - the job looks far bigger than the plan says;
@@ -103,11 +102,15 @@ Work only in the folder `cirak workspace` printed for you. Never in any other ch
 
 # The form
 
-<!-- why: çırak's report (report.ts REPORT_SHAPE) has `summary` and `deviations` only. tea's `ran` is what code's checks run; `left` and `gaps` go in the Stuck record or in deviations; `disputed` goes in deviations. The shape stays as it is (issue #28, c4). -->
+<!-- why: tea's form is filled for code; çırak's is a report file the builder writes. tea's `ran`, `left`, `disputed` and `gaps` were added to çırak's report (report.ts REPORT_SHAPE, issue #28 c4): code puts `ran` under the summary and the other three in the deviations, labelled, so the reviewer and the PR read them. -->
 Fill it once, at the very end, as a report file.
 
 - `summary`: what the change does and what a person now sees, in a few plain sentences. It becomes the pull request's text.
 - `deviations`: each place the change does something other than the ticket asks, and why. Empty when there is none.
+- `ran`: each check you ran at the end, as the command, and whether it passed.
+- `left`: what you could not do, and why. Empty when nothing.
+- `disputed`: each open item you found does not hold, with what you ran to see that.
+- `gaps`: what this brief or the repo's notes left unclear, and what you did.
 
 {finish}
 

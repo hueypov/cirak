@@ -7,6 +7,7 @@
  *   findings  what has to change, each with where it came from (a line, a rubric check, a deviation, a repo rule, or
  *             an owner's decision), the fault, where it is, what shows it, and what has to be true to close it
  *   skipped   what the reviewer did not look at, and why
+ *   gaps      what the brief or the repo's notes left unclear, and what the reviewer did (tea's `gaps`)
  *
  * A finding no line covers becomes a line of its own (criteria.ts, `withFound`). A finding against an owner's decision
  * fails nothing: the owner hears both sides and says which stands.
@@ -181,7 +182,13 @@ const Found = Schema.Struct({
 
 const Skipped = Schema.Struct({ what: Schema.String, why: Schema.String });
 
-const Form = Schema.Struct({ rows: Schema.Array(FormRow), findings: Schema.Array(Found), skipped: Schema.Array(Skipped) });
+// `gaps` is tea's review field (briefs/review.md, issue #28 c4). Read as optional, so a sheet from before it still fits.
+const Form = Schema.Struct({
+  rows: Schema.Array(FormRow),
+  findings: Schema.Array(Found),
+  skipped: Schema.Array(Skipped),
+  gaps: Schema.optionalKey(Schema.Array(Schema.String)),
+});
 export type Form = typeof Form.Type;
 const decodeForm = Schema.decodeUnknownSync(Form);
 
@@ -239,8 +246,9 @@ export const reviewForm = {
         additionalProperties: false,
       },
     },
+    gaps: { type: "array", items: { type: "string" } },
   },
-  required: ["rows", "findings", "skipped"],
+  required: ["rows", "findings", "skipped", "gaps"],
   additionalProperties: false,
 } as const;
 
@@ -271,6 +279,8 @@ export type Sheet = {
   readonly rows: ReadonlyArray<Graded>;
   readonly findings: ReadonlyArray<Finding>;
   readonly skipped: ReadonlyArray<{ readonly what: string; readonly why: string }>;
+  /** What the brief or the repo's notes left unclear, and what the reviewer did. */
+  readonly gaps?: ReadonlyArray<string>;
 };
 
 /** What a form is read against. */
@@ -394,6 +404,7 @@ export const readSheet = (form: unknown, brief: Brief): { readonly value: Sheet 
       rows: brief.criteria.flatMap((c) => read.rows.filter((r) => r.id === c.id).map(({ limit: _, ...row }) => row)),
       findings: [...findings.values()],
       skipped: read.skipped.filter((s) => s.what.trim()),
+      gaps: (read.gaps ?? []).map((g) => g.trim()).filter(Boolean),
     },
   };
 };
@@ -410,10 +421,12 @@ export const verdictOf = (sheet: Sheet, sha: string, brief: Pick<Brief, "criteri
   const blocking = sheet.findings.filter((f) => f.from.source !== "decision");
   const disputes = against.map((f) => disputeOf(f, brief.decisions));
   const skipped = sheet.skipped.map((s) => `${s.what} — ${s.why}`);
+  const gaps = sheet.gaps ?? [];
   const [d0, ...dRest] = disputes;
   const extra = {
     ...(d0 !== undefined ? { disputes: [d0, ...dRest] as const } : {}),
     ...(skipped.length ? { skipped } : {}),
+    ...(gaps.length ? { gaps } : {}),
   };
   const [first, ...rest] = blocking.map(findingText);
   if (first !== undefined) {

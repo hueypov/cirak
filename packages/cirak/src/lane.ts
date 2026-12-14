@@ -174,6 +174,8 @@ export const Event = Schema.Union([
     disputes: Schema.optionalKey(Schema.NonEmptyArray(Text)),
     /** What the reviewer did not look at, and why. */
     skipped: Schema.optionalKey(Schema.Array(Text)),
+    /** What the brief or the repo's notes left unclear to the reviewer, and what it did (tea's `gaps`). */
+    gaps: Schema.optionalKey(Schema.Array(Text)),
   }),
   /**
    * `findings`: what must change. `rows`: the review's grade on each line it could see, every verdict kept. `found`:
@@ -187,6 +189,7 @@ export const Event = Schema.Union([
     advice: Schema.optionalKey(Schema.Array(Text)),
     disputes: Schema.optionalKey(Schema.NonEmptyArray(Text)),
     skipped: Schema.optionalKey(Schema.Array(Text)),
+    gaps: Schema.optionalKey(Schema.Array(Text)),
   }),
   /** The owner kept the decisions a review questioned: the review's own outcome goes on. */
   Schema.TaggedStruct("DecisionKept", {}),

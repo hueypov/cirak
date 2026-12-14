@@ -125,7 +125,7 @@ Use the judgment each asks for. Leave out its steps about posting and labels. Wh
 <!-- why: tea's `from` is one field; çırak's form splits it into `source`, `ref` and `file` (review.ts Found). -->
 - `source` and `ref`: where it came from. `"criterion"` (ref: the criterion's id), `"check"` (ref: a standing check's name from that kind's rubric), `"deviation"` (ref: the deviation in a few words), `"rule"` (ref: the rule in a few words), or `"decision"` (ref: the question's id).
 <!-- why: tea names `CLAUDE.md` or `AGENTS.md` here. çırak sends and accepts its own rule files, which add `.kalfa/kalfa.toml` (review.ts RULE_FILES), so the line points at the files under # The rules. -->
-- `file`: for a rule, its file: one of the rule files under # The rules. A rule from any other file is a standing check. Else null.
+- `file`: for a rule, its file: one of the rule files under # The rules. A rule from any other file is a standing check or goes in `gaps`. Else null.
 - `fault`: what is wrong, in a sentence or two. No proof and no fix.
 - `at`: the lines, or null when it is something missing.
 - `proof`: what shows it: the input and what came out.
@@ -134,5 +134,6 @@ Use the judgment each asks for. Leave out its steps about posting and labels. Wh
 
 `skipped`: what you did not look at, and why.
 
-<!-- why: çırak's review form has no `gaps` field (review.ts), and the shape stays as it is (issue #28, c4). -->
+`gaps`: what this brief or the repo's notes left unclear, and what you did.
+
 Line numbers are those of the file in your working folder. Give no ids, severity or verdict. Code works those out.

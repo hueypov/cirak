@@ -8,6 +8,7 @@ import { repoText } from "./forge.ts";
 import { listOf } from "./criteria.ts";
 import { pointersWords } from "./guides.ts";
 import { buildsOf, type Lane } from "./lane.ts";
+import { EXAM_PATHS } from "./exam.ts";
 import { REPORT_SHAPE } from "./report.ts";
 import { fillBrief, loadBrief } from "./prompts.ts";
 import { decidedWords, type Decision, fenced } from "./review.ts";
@@ -96,7 +97,10 @@ const buildBrief = (
     interface: lane.brief.api === null ? "None." : fenced(lane.brief.api, "ts"),
     // tea: listed(pointers.map((p) => `${p.at}: ${p.why}`)) (program.ts:1377).
     pointers: pointersWords(lane.brief.pointers ?? []),
-    exam: listed(lane.brief.tests?.files ?? []),
+    // çırak's data differs: to tea's test files it adds its own exam paths and the repo's `[exam] paths` (exam.ts
+    // EXAM_PATHS), which judge the work too, so a change to them waits on the owner's yes.
+    // tea: listed(carry.exam), the test writer's and mutants' files (program.ts:1378).
+    exam: listed([...new Set([...(lane.brief.tests?.files ?? []), ...EXAM_PATHS, ...config.exam])]),
     // tea: listed(settings.build.checks).
     checks: listed(config.checks.map((c) => `\`${c.run.join(" ")}\``)),
     // tea: the mutation step's test command. çırak's is `tests.run`.
@@ -154,7 +158,7 @@ If you cannot finish, instead: ${r([])}`,
 const closeOf = (lane: AgentLane): string => {
   if (lane._tag === "Build") return "Nothing is open on the first build.";
   return lane.problem.from === "review"
-    ? "Each of these is a claim. Reproduce it first, because a reviewer can be wrong. If it does not hold, say so in deviations, with what you ran to see that, and leave that code alone. Close the rest. Change only what closing them needs."
+    ? "Each of these is a claim. Reproduce it first, because a reviewer can be wrong. If it does not hold, say so under `disputed`, with what you ran to see that, and leave that code alone. Close the rest. Change only what closing them needs."
     : "Fix it at its root. Change only what fixing it needs.";
 };
 
