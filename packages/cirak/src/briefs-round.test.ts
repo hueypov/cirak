@@ -25,7 +25,7 @@ describe("a fix prompt's round count", () => {
   it("gives one consistent round number in a Fix brief and its follow-up", () => {
     for (const round of [1, 2]) {
       const lane = fixAt(round);
-      const texts = [briefOf(lane, repo, 3, info, same), followUpOf(lane, repo, 3, same).followUp!.message];
+      const texts = [briefOf(lane, repo, 3, info, same, []), followUpOf(lane, repo, 3, same, []).followUp!.message];
       for (const text of texts) {
         const rounds = roundsIn(text);
         expect(rounds.length).toBeGreaterThan(0);

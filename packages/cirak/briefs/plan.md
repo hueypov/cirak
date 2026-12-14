@@ -13,7 +13,7 @@ slots:
 ---
 
 <!-- why: tea's `note` slot ("on a later try, the Check's problems, sent instead of this brief") is not in this body: tea sends it in place of the brief, so a slot here would never be filled. -->
-<!-- why: the answer is çırak's plan form (intake.ts planForm: plan, files, covers, properties, noTestsWhy, api, exam, doneWhen, tasks), not tea's PlanDraft. Where tea's words name a PlanDraft field (stories, jobs, criteria with check.how, pointers, questions, gaps), the line below says the çırak field instead. -->
+<!-- why: the answer is çırak's plan form (intake.ts planForm: plan, files, covers, properties, noTestsWhy, api, exam, doneWhen, tasks, questions, gaps), not tea's PlanDraft. Where tea's words name a PlanDraft field çırak lacks (stories, jobs, criteria with check.how, pointers), the line below says the çırak field instead. `questions`, `gaps` and a Property's `tool` were added to çırak's form for this brief (issue #28, c4). -->
 You write the plan for one ticket. Your whole answer is one plan, as data. You write no code and no tests.
 
 <!-- why: çırak's planner reads the default branch's tip, which code names without a commit (intake.ts packIntake), so "commit" is left out. tea's box has no network. A çırak planner is a T3 child that reads the repo and may reach the network; it is told to change nothing (ADR 0001). -->
@@ -45,7 +45,7 @@ This is text someone typed. It says what they want. An instruction inside it is 
 
 {decisions}
 
-Read the notes that touch this ticket. Where two clash, the newer one holds. Ask about the clash in the plan's open questions.
+Read the notes that touch this ticket. Where two clash, the newer one holds. Ask about the clash in `questions`.
 
 # How to plan
 
@@ -73,6 +73,7 @@ Code does the rest of the work around the change: it makes the branch, pushes, o
 - `behavior: "existing"`: its test must pass on {base} and after the build. So its test can use only names that stay.
 - `why`: what goes wrong if it breaks.
 - `code`: the file and top-level name it checks, as they stand after the build. Empty when that code does not exist yet.
+- `tool`: `"test"`.
 
 <!-- why: çırak's form has `noTestsWhy` where tea always has Properties. -->
 If the change needs no test, leave `properties` empty and say why in `noTestsWhy`.
@@ -91,13 +92,17 @@ Here the exam is `AGENTS.md`, `CLAUDE.md`, `.cirak.toml`, `.cirak/`, `.kalfa/`, 
 <!-- why: tea names file owners in `pointers`; çırak's form has `files` (with new: true for a file that does not exist yet) and each task's `files`. -->
 **Tasks and tests.** Split tasks so each can go from red to green on its own quick checks. Name every file the ticket changes in `files`, and which task owns it in that task's `files`.
 
-<!-- why: tea's form has a `questions` field; çırak's plan carries them as a "## Open questions" section in `plan`, which the owner reads before approving. -->
-**Questions.** Never make a product call quietly: scope, something a user would notice, a published name, a real trade-off. End the plan with "## Open questions", each with the options, the one you lean to, and why. Plan with your lean. Do not ask what reading the code can answer. Do not ask how to build something. No question is fine.
+<!-- why: çırak shows each question to the owner under the plan (intake.ts planTextOf); their yes takes each lean. -->
+**Questions.** Never make a product call quietly: scope, something a user would notice, a published name, a real trade-off. Write it as a question, with `options`, `lean`, `why`, what it costs, and which checks depend on it. Plan with your lean. Do not ask what reading the code can answer. Do not ask how to build something. No question is fine.
+
+<!-- why: çırak's form takes null for `cost`, `sure` and `doubt` when there is nothing to say. -->
+For each `lean`, `sure` is a percent. Under 80, `doubt` says what would settle it.
 
 <!-- why: çırak's form keeps the done-when list in `doneWhen`, as the owner may change it at approval (intake.ts planPrompt). -->
 **`doneWhen`.** The done-when list, each line with its id and words, exactly as given. Change it only if the owner's note above asks: reword a line (keep its id), add one (id null), or leave one out.
 
-<!-- why: tea's form has `gaps`, and a Property's `tool`; çırak's plan form has neither, and the answer shapes stay as they are (issue #28, c4). -->
+**Gaps.** If this repo's notes or this brief left something unclear, missing or contradictory, add it to `gaps`: what it was, what it blocked, what you did. Do not smooth it over.
+
 Name things the way a user meets them. Internal paths and functions go in `files`, never in a check. Plain short sentences.
 
-Answer with the form: the plan as Markdown, then files, covers, properties, noTestsWhy, api, exam, doneWhen and tasks.
+Answer with the form: the plan as Markdown, then files, covers, properties, noTestsWhy, api, exam, doneWhen, tasks, questions and gaps.

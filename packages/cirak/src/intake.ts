@@ -149,8 +149,10 @@ export const planForm = {
             type: "array",
             items: { type: "object", properties: { file: { type: "string" }, name: { type: "string" } }, required: ["file", "name"], additionalProperties: false },
           },
+          // tea's Property has `tool: "test"` (plan.ts). Only one value, so the lane does not keep it.
+          tool: { type: "string", enum: ["test"] },
         },
-        required: ["when", "result", "why", "behavior", "code"],
+        required: ["when", "result", "why", "behavior", "code", "tool"],
         additionalProperties: false,
       },
     },
@@ -187,8 +189,28 @@ export const planForm = {
         additionalProperties: false,
       },
     },
+    // tea's PlanDraft `questions` (plan.ts Question): each product call the plan leaves open, planned with its lean.
+    questions: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          ask: { type: "string" },
+          options: { type: "array", items: { type: "string" } },
+          lean: { type: "string" },
+          why: { type: "string" },
+          cost: { type: ["string", "null"] },
+          sure: { type: ["number", "null"] },
+          doubt: { type: ["string", "null"] },
+        },
+        required: ["ask", "options", "lean", "why", "cost", "sure", "doubt"],
+        additionalProperties: false,
+      },
+    },
+    // tea's PlanDraft `gaps`: what the repo's notes or the brief left unclear, what it blocked, and what the planner did.
+    gaps: { type: "array", items: { type: "string" } },
   },
-  required: ["plan", "files", "covers", "properties", "noTestsWhy", "api", "exam", "doneWhen", "tasks"],
+  required: ["plan", "files", "covers", "properties", "noTestsWhy", "api", "exam", "doneWhen", "tasks", "questions", "gaps"],
   additionalProperties: false,
 } as const;
 
@@ -201,6 +223,16 @@ const Triage = Schema.Struct({
   question: Schema.NullOr(Schema.String),
   options: Schema.Array(Schema.String),
 });
+/** A product call the plan leaves open, planned with its lean (tea: plan.ts `Question`). `sure`: a percent. */
+const Question = Schema.Struct({
+  ask: Schema.String,
+  options: Schema.Array(Schema.String),
+  lean: Schema.String,
+  why: Schema.String,
+  cost: Schema.NullOr(Schema.String),
+  sure: Schema.NullOr(Schema.Number),
+  doubt: Schema.NullOr(Schema.String),
+});
 const Plan = Schema.Struct({
   plan: Schema.String,
   files: Schema.Array(Schema.Struct({ path: Schema.String, new: Schema.Boolean })),
@@ -212,6 +244,8 @@ const Plan = Schema.Struct({
       why: Schema.String,
       behavior: Schema.Literals(["new", "existing"]),
       code: Schema.Array(Schema.Struct({ file: Schema.String, name: Schema.String })),
+      // Missing in a form from before #28.
+      tool: Schema.optionalKey(Schema.Literal("test")),
     }),
   ),
   noTestsWhy: Schema.NullOr(Schema.String),
@@ -219,6 +253,9 @@ const Plan = Schema.Struct({
   exam: Schema.Array(Schema.Struct({ path: Schema.String, change: Schema.String, why: Schema.String })),
   doneWhen: Schema.Array(Schema.Struct({ id: Schema.NullOr(Schema.String), text: Schema.String })),
   tasks: Schema.Array(Schema.Struct({ title: Schema.String, criteria: Schema.Array(Schema.String), files: Schema.Array(Schema.String) })),
+  // Missing in a form from before #28, which had no questions or gaps.
+  questions: Schema.optionalKey(Schema.Array(Question)),
+  gaps: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export type PlanForm = typeof Plan.Type;
 const decodeTriage = Schema.decodeUnknownSync(Triage);
@@ -362,7 +399,22 @@ export const planTextOf = (form: PlanForm, criteria: Criteria): string => {
   const exam = form.exam.length
     ? `\n\n**Rule changes**, landed first in a PR of their own, after your yes\n\n${form.exam.map((e) => `- \`${pathOf(e.path)}\`: ${e.change.trim()} (why: ${e.why.trim()})`).join("\n")}`
     : "";
-  return `${form.plan.trim()}\n\n**Covers**\n\n${covers.join("\n")}${props}${exam}${tasks}`;
+  const questions = (form.questions ?? []).filter((q) => q.ask.trim());
+  const asked = questions.length
+    ? `\n\n**Open questions**, planned with the lean; your yes takes each lean\n\n${questions.map(questionLine).join("\n")}`
+    : "";
+  const gaps = (form.gaps ?? []).map((g) => g.trim()).filter(Boolean);
+  const gapped = gaps.length ? `\n\n**Gaps** the planner found\n\n${gaps.map((g) => `- ${g}`).join("\n")}` : "";
+  return `${form.plan.trim()}\n\n**Covers**\n\n${covers.join("\n")}${props}${exam}${tasks}${asked}${gapped}`;
+};
+
+/** One open question as the owner reads it: the ask, the options, the lean and why, and what is unsure. Pure. */
+const questionLine = (q: typeof Question.Type): string => {
+  const options = q.options.length ? ` Options: ${q.options.map((o) => o.trim()).join("; ")}.` : "";
+  const cost = q.cost?.trim() ? ` Cost: ${q.cost.trim()}` : "";
+  const sure = q.sure === null ? "" : ` Sure: ${q.sure}%.`;
+  const doubt = q.doubt?.trim() ? ` Doubt: ${q.doubt.trim()}` : "";
+  return `- ${q.ask.trim()}${options} Lean: ${q.lean.trim()}. Why: ${q.why.trim()}${cost}${sure}${doubt}`;
 };
 
 /** The plan's properties as the lane keeps them, numbered `p1`… in the plan's order (tea: the lane gives the ids). Pure. */

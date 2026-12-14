@@ -7,8 +7,10 @@ const ask = {
   base: "abc",
   on: "default" as const,
   properties: findingProperties(["x"]),
+  decisions: [],
   api: "export const f = 1;",
   box: { includes: ["**/*.test.ts", "fixtures/**"], taken: [] },
+  testCommand: ["pnpm", "vitest", "run"],
   redo: null,
 };
 
@@ -46,5 +48,11 @@ describe("writerPrompt slots", () => {
   it("gives a redo's note and each file's last text, fenced as ts", () => {
     const text = writerPrompt({ ...ask, redo: { note: "Do it again", files: [{ path: "a.test.ts", text: "it()" }] } });
     expect(text).toContain("# Files to write again\n\nDo it again\n\n`a.test.ts`\n```ts\nit()\n```");
+  });
+
+  it("names the repo's test command and the owner's decisions", () => {
+    const text = writerPrompt({ ...ask, decisions: [{ id: "q1", ask: "Who uses it?", answer: "Cooks" }] });
+    expect(text).toContain("runs each with `pnpm vitest run` after you");
+    expect(text).toContain("q1: Who uses it?\n  answer: Cooks");
   });
 });

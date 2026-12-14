@@ -77,8 +77,9 @@ If several mutants point at one missing check, one test may kill them all. Give 
 
 # Your answer
 
-<!-- why: çırak's mutants form (mutation.ts) has `files` and `answers`; tea's `gaps` is not in it, and the answer shapes stay as they are (issue #28, c4). -->
+<!-- why: an answer's unused fields are null in çırak's form. tea's `gaps` was added to çırak's mutants form for this brief (issue #28, c4); code keeps it in the tests' commit message. -->
 - `files`: each new file, whole: `path` and `text`.
 - `answers`: one for each mutant: `mutant`, `answer`, and either `test` and `file`, or `why`. The unused fields are null.
+- `gaps`: what this brief left unclear, and what you did.
 
 Plain short sentences.

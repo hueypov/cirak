@@ -12,7 +12,7 @@
 import { Schema } from "effect";
 import { patternOf } from "./codeowners.ts";
 import { fillBrief, loadBrief } from "./prompts.ts";
-import { fenced } from "./review.ts";
+import { decidedWords, type Decision, fenced } from "./review.ts";
 
 /** A property's id, `p<n>`, given by code in the plan's order. */
 export const PropertyId = Schema.String.pipe(Schema.check(Schema.isPattern(/^p[1-9][0-9]*$/)));
@@ -42,7 +42,16 @@ const Answer = Schema.Struct({
   why: Schema.NullOr(Schema.String),
 });
 
-export const Written = Schema.Struct({ files: Schema.Array(File), answers: Schema.Array(Answer) });
+/**
+ * `plants` and `gaps` are tea's (test-writer.md): a sentence per law's planted fault, and what was unclear. Missing in a
+ * form from before #28.
+ */
+export const Written = Schema.Struct({
+  files: Schema.Array(File),
+  answers: Schema.Array(Answer),
+  plants: Schema.optionalKey(Schema.Array(Schema.String)),
+  gaps: Schema.optionalKey(Schema.Array(Schema.String)),
+});
 export type Written = typeof Written.Type;
 
 const fileForm = {
@@ -75,8 +84,10 @@ export const writerForm = {
         additionalProperties: false,
       },
     },
+    plants: { type: "array", items: { type: "string" } },
+    gaps: { type: "array", items: { type: "string" } },
   },
-  required: ["files", "answers"],
+  required: ["files", "answers", "plants", "gaps"],
   additionalProperties: false,
 } as const;
 
@@ -138,7 +149,23 @@ export type Drafted = {
   readonly files: ReadonlyArray<File>;
   readonly tests: ReadonlyArray<Named>;
   readonly cannot: ReadonlyArray<{ readonly property: string; readonly why: string }>;
+  /** One sentence per law: its planted fault's test, and the law it must break. */
+  readonly plants: ReadonlyArray<string>;
+  /** What the brief or the repo's notes left unclear, and what the writer did. */
+  readonly gaps: ReadonlyArray<string>;
 };
+
+/** Each non-empty line, trimmed. Pure. */
+export const saidLines = (lines: ReadonlyArray<string> | undefined): ReadonlyArray<string> => (lines ?? []).map((l) => l.trim()).filter(Boolean);
+
+/** What the writer said beside its tests, for the commit that keeps them: its plants and its gaps. Pure. */
+export const saidOf = (said: { readonly plants?: ReadonlyArray<string>; readonly gaps: ReadonlyArray<string> }): string =>
+  [
+    ...(said.plants?.length ? [`Plants:\n${said.plants.map((p) => `- ${p}`).join("\n")}`] : []),
+    ...(said.gaps.length ? [`Gaps:\n${said.gaps.map((g) => `- ${g}`).join("\n")}`] : []),
+  ]
+    .map((part) => `\n\n${part}`)
+    .join("");
 
 const decodeWritten = Schema.decodeUnknownSync(Written);
 
@@ -177,6 +204,8 @@ export const readWritten = (
       files: w.files,
       tests: answers.flatMap((a) => (a.kind === "test" ? [{ property: a.id, file: a.file!, name: a.name!.trim() }] : [])),
       cannot: answers.flatMap((a) => (a.kind === "cannot" ? [{ property: a.id, why: a.why!.trim() }] : [])),
+      plants: saidLines(w.plants),
+      gaps: saidLines(w.gaps),
     },
   };
 };
@@ -207,8 +236,12 @@ export const writerPrompt = (ask: {
   /** Where `base` is: the default branch (tests first), or the lane's head (tests for a review's findings). */
   readonly on: "default" | "head";
   readonly properties: ReadonlyArray<Property>;
+  /** What the owner decided before the plan. */
+  readonly decisions: ReadonlyArray<Decision>;
   readonly api: string | null;
   readonly box: Box;
+  /** The repo's test command, config's `tests.run`. */
+  readonly testCommand: ReadonlyArray<string>;
   readonly redo: { readonly note: string; readonly files: ReadonlyArray<File> } | null;
 }): string =>
   // tea program.ts:1285 (and :660 on a redo) tells the test writer these slots.
@@ -219,8 +252,8 @@ export const writerPrompt = (ask: {
     plan: ask.plan,
     // tea: jobsList(plan). çırak's plan has no jobs or fixtures.
     jobs: "None.",
-    // tea: decidedWords(carry). The owner's decisions are not in çırak's writer ask.
-    decided: "None.",
+    // tea: decidedWords(carry).
+    decided: decidedWords(ask.decisions),
     base: ask.base,
     where:
       ask.on === "default"
@@ -234,8 +267,8 @@ export const writerPrompt = (ask: {
     pointers: "None.",
     includes: listed(ask.box.includes),
     taken: listed(ask.box.taken),
-    // tea: settings.test_writer.run. çırak's command is config's `tests.run`, which this ask does not carry.
-    test_command: "the repo's test command",
+    // tea: settings.test_writer.run, joined.
+    test_command: ask.testCommand.join(" "),
     // tea: listed(redo.files). çırak adds the owner's note and each file's last text.
     redo: ask.redo
       ? `${ask.redo.note}\n\n${ask.redo.files.map((f) => `\`${f.path}\`\n${fenced(f.text, "ts")}`).join("\n\n")}`
@@ -310,7 +343,7 @@ export type Checked = typeof Checked.Type;
 /** The run on the base, read: each test's result, and each surprise. Or the tests it said nothing for. Pure. */
 export const readRun = (
   properties: ReadonlyArray<Property>,
-  drafted: Drafted,
+  drafted: Pick<Drafted, "tests" | "cannot">,
   results: ReadonlyArray<{ readonly property: string; readonly result: Result }>,
 ): { readonly checked: ReadonlyArray<Checked>; readonly found: ReadonlyArray<Found> } | { readonly missing: ReadonlyArray<string> } => {
   const missing: Array<string> = [];

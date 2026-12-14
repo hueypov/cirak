@@ -75,12 +75,14 @@ describe("readAnswered", () => {
         answer("src/a.ts:2:1:bbbbbb", "cannot", { why: "same output" }),
         answer("src/a.ts:3:1:cccccc", "noise", { why: "only a log detail" }),
       ],
+      gaps: [" the brief named no log rule ", ""],
     });
     expect("value" in got && got.value).toEqual({
       files: [{ path: "src/a.mutants.test.ts", text: "..." }],
       tests: [{ mutant: "src/a.ts:1:1:aaaaaa", file: "src/a.mutants.test.ts", test: "kills it" }],
       cannot: [{ mutant: "src/a.ts:2:1:bbbbbb", why: "same output" }],
       noise: [{ mutant: "src/a.ts:3:1:cccccc", why: "only a log detail" }],
+      gaps: ["the brief named no log rule"],
     });
   });
 

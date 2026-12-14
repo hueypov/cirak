@@ -9,8 +9,10 @@ describe("writerPrompt, as the mutants found it", () => {
       base: "abc",
       on: "default",
       properties: findingProperties(["x"]),
+      decisions: [],
       api: null,
       box: { includes: ["**/*.test.ts"], taken: [] },
+      testCommand: [],
       redo: null,
     });
     expect(text).toContain("# Names the plan fixed\n\nNone.");

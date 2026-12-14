@@ -25,7 +25,8 @@ import { run } from "./check.ts";
 import type { Config } from "./config.ts";
 import type { Added } from "./exam.ts";
 import { idOf, type Lives, mutantText, type Survived } from "./mutant.ts";
-import { File, onceEach } from "./testwriter.ts";
+import { decidedWords, type Decision, fenced } from "./review.ts";
+import { File, onceEach, type Property, saidLines } from "./testwriter.ts";
 import { fillBrief, loadBrief } from "./prompts.ts";
 
 /** Lines `from` to `to` of one file, both in, counted from 1. */
@@ -358,7 +359,8 @@ const MutantAnswer = Schema.Struct({
   why: Schema.NullOr(Schema.String),
 });
 
-const Answered = Schema.Struct({ files: Schema.Array(File), answers: Schema.Array(MutantAnswer) });
+/** `gaps` is tea's (test-writer-mutants.md): what the brief left unclear. Missing in a form from before #28. */
+const Answered = Schema.Struct({ files: Schema.Array(File), answers: Schema.Array(MutantAnswer), gaps: Schema.optionalKey(Schema.Array(Schema.String)) });
 const decodeAnswered = Schema.decodeUnknownSync(Answered);
 
 export const mutantsForm = {
@@ -383,8 +385,9 @@ export const mutantsForm = {
         additionalProperties: false,
       },
     },
+    gaps: { type: "array", items: { type: "string" } },
   },
-  required: ["files", "answers"],
+  required: ["files", "answers", "gaps"],
   additionalProperties: false,
 } as const;
 
@@ -394,6 +397,8 @@ export type MutantsDrafted = {
   readonly tests: ReadonlyArray<{ readonly mutant: string; readonly file: string; readonly test: string }>;
   readonly cannot: ReadonlyArray<Lives>;
   readonly noise: ReadonlyArray<Lives>;
+  /** What the brief left unclear, and what the writer did. */
+  readonly gaps: ReadonlyArray<string>;
 };
 
 /** Reads the writer's answers, or every problem with them: the box's wall, and one answer per mutant. Pure. */
@@ -424,6 +429,7 @@ export const readAnswered = (
       tests: answers.flatMap((a) => (a.answer === "test" ? [{ mutant: a.id, file: a.file!, test: a.test!.trim() }] : [])),
       cannot: lives("cannot"),
       noise: lives("noise"),
+      gaps: saidLines(read.gaps),
     },
   };
 };
@@ -433,30 +439,38 @@ export const mutantsPrompt = (ask: {
   readonly issue: string;
   readonly head: string;
   readonly survived: ReadonlyArray<Survived>;
+  /** The plan's Properties, so an answer can name what a mutant touches. Missing: none (tea: `carry.plan?.properties ?? []`). */
+  readonly properties?: ReadonlyArray<Property>;
+  /** What the owner decided before the plan. Missing: none (tea: `carry.decided?.questions ?? []`). */
+  readonly decisions?: ReadonlyArray<Decision>;
   readonly includes: ReadonlyArray<string>;
   readonly taken: ReadonlyArray<string>;
+  /** The repo's test command, config's `tests.run`. Missing: none (tea: `settings.test_writer?.run ?? []`). */
+  readonly testCommand?: ReadonlyArray<string>;
   readonly note: string | null;
-}): string =>
-  // tea program.ts:1490 tells the mutants step these slots.
-  fillBrief(loadBrief("test-writer-mutants"), {
+}): string => {
+  const properties = ask.properties ?? [];
+  // tea program.ts:1490 (the `mutants` step) tells the mutants step these slots. (:660 is the test writer's redo.)
+  return fillBrief(loadBrief("test-writer-mutants"), {
     // tea: ticketWords(at). çırak's ask carries the issue's name only.
     ticket: ask.issue,
     // tea: jobsList(plan). çırak's plan has no jobs or fixtures.
     jobs: "None.",
-    // tea: decidedWords(carry). The owner's decisions are not in çırak's mutants ask.
-    decided: "None.",
+    // tea: decidedWords(carry).
+    decided: decidedWords(ask.decisions ?? []),
     head: ask.head,
     // tea: the survivors as fenced JSON. çırak's own line per mutant names the same id, mutator, original and replacement.
     survived: ask.survived.map((m) => `- ${mutantText(m)}`).join("\n"),
-    // tea: propertiesOf(carry). The plan's Properties are not in çırak's mutants ask.
-    properties: "None.",
+    // tea: propertiesOf(carry, 1), fenced as JSON. çırak says "None." for a plan with none, as its build brief does.
+    properties: properties.length ? fenced(JSON.stringify(properties, null, 1), "json") : "None.",
     includes: listedPaths(ask.includes),
     taken: listedPaths(ask.taken),
-    // tea: settings.test_writer.run. çırak's command is config's `tests.run`, which this ask does not carry.
-    test_command: "the repo's test command",
+    // tea: settings.test_writer.run, joined.
+    test_command: (ask.testCommand ?? []).join(" "),
     // tea sends its note in place of the brief; çırak sends it with the brief.
     last: ask.note ?? "None.",
   });
+};
 
 /** A list of paths, or "None.", as tea's `listed`. */
 const listedPaths = (items: ReadonlyArray<string>) => (items.length ? items.map((i) => `- \`${i}\``).join("\n") : "None.");

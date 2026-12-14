@@ -9,7 +9,7 @@ import { listOf } from "./criteria.ts";
 import { buildsOf, type Lane } from "./lane.ts";
 import { REPORT_SHAPE } from "./report.ts";
 import { fillBrief, loadBrief } from "./prompts.ts";
-import { fenced } from "./review.ts";
+import { decidedWords, type Decision, fenced } from "./review.ts";
 
 export type AgentLane = Extract<Lane, { _tag: "Build" | "Fix" }>;
 
@@ -73,6 +73,7 @@ const buildBrief = (
   config: Config,
   start: string,
   finish: string,
+  decisions: ReadonlyArray<Decision>,
 ): string =>
   fillBrief(loadBrief("build"), {
     start,
@@ -102,12 +103,13 @@ const buildBrief = (
     // tea: carry.open, what the last review left open. çırak's Fix lane carries its problem.
     open: lane._tag === "Fix" ? problemOf(lane) : "None.",
     how_to_close: closeOf(lane),
-    // tea: decidedWords(carry). çırak's lane brief does not carry the owner's decisions.
-    decided: "None.",
+    // tea: decidedWords(carry).
+    decided: decidedWords(decisions),
     finish,
   });
 
-export const briefOf = (lane: AgentLane, repo: Repo, issue: number, info: IssueInfo, config: Config): string => {
+/** `decisions`: what the owner decided before the plan (review.ts decisionsOf). */
+export const briefOf = (lane: AgentLane, repo: Repo, issue: number, info: IssueInfo, config: Config, decisions: ReadonlyArray<Decision>): string => {
   const head = `You are one step of çırak's lane for ${info.url}\nIssue: ${info.title}\n\nFirst run \`cirak workspace --repo ${repoText(repo)} --issue ${issue} --step ${lane._tag}\` and \`cd\` into the folder it prints. It is your own fresh copy of the repo.`;
   const r = (events: ReadonlyArray<string>) => record(repo, issue, lane._tag, [...events, STUCK]);
 
@@ -127,6 +129,7 @@ Then run
 It saves your commits on the lane. If it refuses, do what it says and run it again.
 
 If you cannot finish, instead: ${r([])}`,
+        decisions,
       );
 
     case "Fix":
@@ -137,6 +140,7 @@ If you cannot finish, instead: ${r([])}`,
         config,
         `${head}\n\nStep: FIX, round ${lane.round} of ${config.rounds}. Your copy is at the lane's head${lane.pr === null ? "" : ` (PR #${lane.pr})`}. Fix the problem under "What the last review left open" at its root, make the checks pass, and commit.`,
         `${fixedLine(repo, issue)}\n\nIf you cannot finish, instead: ${r([])}`,
+        decisions,
       );
   }
 };
@@ -182,6 +186,7 @@ export const followUpOf = (
   repo: Repo,
   issue: number,
   config: Config,
+  decisions: ReadonlyArray<Decision>,
 ): { readonly followUp?: { readonly chatOf: "Build"; readonly message: string } } => {
   if (lane._tag !== "Fix" || config.agents.fix.model !== config.agents.build.model) return {};
   // tea tells build.md again each round (program.ts:1372), so the follow-up is the whole brief, in the build's chat.
@@ -189,7 +194,7 @@ export const followUpOf = (
   return {
     followUp: {
       chatOf: "Build",
-      message: buildBrief(lane, issue, null, config, start, `${fixedLine(repo, issue)}\n\nIf you cannot finish, instead: ${record(repo, issue, "Fix", [STUCK])}`),
+      message: buildBrief(lane, issue, null, config, start, `${fixedLine(repo, issue)}\n\nIf you cannot finish, instead: ${record(repo, issue, "Fix", [STUCK])}`, decisions),
     },
   };
 };

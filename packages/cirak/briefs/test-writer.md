@@ -111,8 +111,10 @@ A law that holds only because nothing tried to break it is not a law.
 
 # Your answer
 
-<!-- why: çırak's writer form (testwriter.ts) has `files` and `answers` only. tea's `plants` and `gaps` are not in it, and the answer shapes stay as they are (issue #28, c4). An answer's unused fields are null in çırak's form. -->
+<!-- why: an answer's unused fields are null in çırak's form. tea's `plants` and `gaps` were added to çırak's writer form for this brief (issue #28, c4); code keeps them in the tests' commit message. -->
 - `files`: each new file, whole: `path` and `text`.
 - `answers`: one for each Property. Either `kind: "test"` with `file` and the test's exact `name`, or `kind: "cannot"` with `why`. The unused fields are null.
+- `plants`: one sentence for each law: the planted fault's test, by its name, and the law it must break.
+- `gaps`: what this brief or the repo's notes left unclear, what it blocked, and what you did.
 
 Plain short sentences.

@@ -10,7 +10,7 @@ import { checkAt, testsAt, testsIn, withCopy } from "./check.ts";
 import { silentTestChanges } from "./tests.ts";
 import { mutantsForm, mutantsPrompt, mutateIn, readAnswered, spansOf } from "./mutation.ts";
 import { mutantText, placeIn } from "./mutant.ts";
-import { fileProblems, findingProperties, includedBy, readRun, readWritten, resultsOf, SURPRISE_WORDS, writerForm, writerPrompt } from "./testwriter.ts";
+import { fileProblems, findingProperties, includedBy, readRun, readWritten, resultsOf, saidOf, SURPRISE_WORDS, writerForm, writerPrompt } from "./testwriter.ts";
 import { overviewOf } from "./overview.ts";
 import { addedLines } from "./exam.ts";
 import { type Ci, ciOf, redText } from "./ci.ts";
@@ -523,15 +523,15 @@ const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, S
     }
     if (lane._tag === "Tests") {
       const issue = yield* forge.issue(t.repo, t.issue);
-      return yield* move(t, kept, yield* writeTests(t, lane, issue));
+      return yield* move(t, kept, yield* writeTests(t, lane, issue, kept.events));
     }
-    if (lane._tag === "TestFindings") return yield* move(t, kept, yield* testFindings(t, lane, yield* forge.issue(t.repo, t.issue)));
+    if (lane._tag === "TestFindings") return yield* move(t, kept, yield* testFindings(t, lane, yield* forge.issue(t.repo, t.issue), kept.events));
     if (lane._tag === "Mutate" || lane._tag === "AnswerMutants") {
       const head = yield* tryOr(() => tipOf(t.root, homeOf(t, lane.pr))).pipe(Effect.orElseSucceed(() => null));
       if (head === null) return yield* move(t, kept, { _tag: "Stuck", reason: `the lane's commits are gone (${laneRef(t.issue)})` });
       if (head !== lane.sha) return yield* move(t, kept, { _tag: "HeadMoved", sha: head });
       if (lane._tag === "Mutate") return yield* move(t, kept, yield* mutateAt(t, lane, kept.events));
-      return yield* move(t, kept, yield* answerMutants(t, lane, yield* forge.issue(t.repo, t.issue)));
+      return yield* move(t, kept, yield* answerMutants(t, lane, yield* forge.issue(t.repo, t.issue), kept.events));
     }
     if (lane._tag === "Ship") {
       const pr = yield* forge.pr(t.repo, lane.pr);
@@ -776,7 +776,7 @@ const boxAt = (t: Target, sha: string) => {
  * branch, committed there by code, and run there. Each test's result is checked against its property; a surprise asks
  * the owner. The commit is saved on the lane, and the build starts from it.
  */
-const writeTests = (t: Target, lane: Extract<Lane, { _tag: "Tests" }>, issue: { title: string }) =>
+const writeTests = (t: Target, lane: Extract<Lane, { _tag: "Tests" }>, issue: { title: string }, events: ReadonlyArray<Event>) =>
   Effect.gen(function* () {
     const base = yield* tryOr(() => {
       fetchBase(t.root);
@@ -801,14 +801,16 @@ const writeTests = (t: Target, lane: Extract<Lane, { _tag: "Tests" }>, issue: { 
       base,
       on: "default",
       properties: lane.brief.properties,
+      decisions: decisionsOf(events),
       api: lane.brief.api,
       box,
+      testCommand: t.config.tests.run ?? [],
       redo: earlier,
     });
     const ran = yield* leanRead(t, "Tests", "tests", { cwd, tools: READ_TOOLS, prompt, form: writerForm }, (form) => readWritten(form, lane.brief.properties, box), WRITER_ASKS);
     if ("stuck" in ran) return ran.stuck;
     const drafted = ran.value;
-    const sha = yield* tryOr(() => commitFiles(t.root, base, drafted.files, `Tests for #${t.issue}, written first\n\nOne test per property of the plan, by çırak's test writer.`));
+    const sha = yield* tryOr(() => commitFiles(t.root, base, drafted.files, `Tests for #${t.issue}, written first\n\nOne test per property of the plan, by çırak's test writer.${saidOf(drafted)}`));
     const tested = testsAt(t.root, sha, t.config);
     if (tested._tag === "Broken") return { _tag: "Stuck", reason: `could not run the tests on the default branch: ${tested.why}` } satisfies Event;
     const read = readRun(lane.brief.properties, drafted, resultsOf(tested.report, drafted.tests));
@@ -831,7 +833,7 @@ const writeTests = (t: Target, lane: Extract<Lane, { _tag: "Tests" }>, issue: { 
  * A surprise asks the owner. The commit goes on the lane, and the fix starts from it. A redo writes on top of the last
  * tests, and may write their files again.
  */
-const testFindings = (t: Target, lane: Extract<Lane, { _tag: "TestFindings" }>, issue: { title: string }) =>
+const testFindings = (t: Target, lane: Extract<Lane, { _tag: "TestFindings" }>, issue: { title: string }, events: ReadonlyArray<Event>) =>
   Effect.gen(function* () {
     const fixing = lane.fixing;
     const home = homeOf(t, fixing.pr);
@@ -851,11 +853,22 @@ const testFindings = (t: Target, lane: Extract<Lane, { _tag: "TestFindings" }>, 
           };
     const properties = findingProperties(fixing.problem.findings);
     const cwd = yield* tryOr(() => workspace(t.root, t.repo, t.issue, "TestFindings", { _tag: "Lane", home }));
-    const prompt = writerPrompt({ issue: `#${t.issue} (${issue.title})`, plan: fixing.brief.plan, base, on: "head", properties, api: null, box: open, redo: earlier });
+    const prompt = writerPrompt({
+      issue: `#${t.issue} (${issue.title})`,
+      plan: fixing.brief.plan,
+      base,
+      on: "head",
+      properties,
+      decisions: decisionsOf(events),
+      api: null,
+      box: open,
+      testCommand: t.config.tests.run ?? [],
+      redo: earlier,
+    });
     const ran = yield* leanRead(t, "TestFindings", "tests", { cwd, tools: READ_TOOLS, prompt, form: writerForm }, (form) => readWritten(form, properties, open), WRITER_ASKS);
     if ("stuck" in ran) return ran.stuck;
     const drafted = ran.value;
-    const sha = yield* tryOr(() => commitFiles(t.root, base, drafted.files, `Tests for the review's findings on #${t.issue}\n\nOne test per finding, by çırak's test writer, before the fix.`));
+    const sha = yield* tryOr(() => commitFiles(t.root, base, drafted.files, `Tests for the review's findings on #${t.issue}\n\nOne test per finding, by çırak's test writer, before the fix.${saidOf(drafted)}`));
     const tested = testsAt(t.root, sha, t.config);
     if (tested._tag === "Broken") return { _tag: "Stuck", reason: `could not run the tests on the lane: ${tested.why}` } satisfies Event;
     const read = readRun(properties, drafted, resultsOf(tested.report, drafted.tests));
@@ -923,11 +936,21 @@ const mutateAt = (t: Target, lane: Extract<Lane, { _tag: "Mutate" }>, events: Re
  * Code commits the tests on the lane's head and checks each kills its mutant: green on the code as it is, and its
  * mutant no longer lives when Stryker runs it again.
  */
-const answerMutants = (t: Target, lane: Extract<Lane, { _tag: "AnswerMutants" }>, issue: { title: string }) =>
+const answerMutants = (t: Target, lane: Extract<Lane, { _tag: "AnswerMutants" }>, issue: { title: string }, events: ReadonlyArray<Event>) =>
   Effect.gen(function* () {
     const box = yield* tryOr(() => boxAt(t, lane.sha));
     const cwd = yield* tryOr(() => workspace(t.root, t.repo, t.issue, "AnswerMutants", { _tag: "Lane", home: homeOf(t, lane.pr) }));
-    const prompt = mutantsPrompt({ issue: `#${t.issue} (${issue.title})`, head: lane.sha, survived: lane.survived, includes: box.includes, taken: box.taken, note: lane.note });
+    const prompt = mutantsPrompt({
+      issue: `#${t.issue} (${issue.title})`,
+      head: lane.sha,
+      survived: lane.survived,
+      properties: lane.brief.properties,
+      decisions: decisionsOf(events),
+      includes: box.includes,
+      taken: box.taken,
+      testCommand: t.config.tests.run ?? [],
+      note: lane.note,
+    });
     const ran = yield* leanRead(
       t,
       "AnswerMutants",
@@ -947,7 +970,7 @@ const answerMutants = (t: Target, lane: Extract<Lane, { _tag: "AnswerMutants" }>
       noise: d.noise,
     });
     if (d.tests.length === 0) return answered(lane.sha, []);
-    const sha = yield* tryOr(() => commitFiles(t.root, lane.sha, d.files, `Tests that kill mutants for #${t.issue}\n\nBy çırak's test writer, one per mutant that lived.`));
+    const sha = yield* tryOr(() => commitFiles(t.root, lane.sha, d.files, `Tests that kill mutants for #${t.issue}\n\nBy çırak's test writer, one per mutant that lived.${saidOf(d)}`));
     const checked = withCopy(t.root, sha, t.config, (copy) => {
       const tested = testsIn(copy, t.config);
       if (tested._tag === "Broken") return { broken: tested.why };
@@ -1062,8 +1085,8 @@ const answer = (t: Target, kept: Kept) =>
           at,
           target: targetOf(model.model),
           backup: targetOf(model.backup),
-          brief: briefOf(lane, t.repo, t.issue, info, t.config),
-          ...followUpOf(lane, t.repo, t.issue, t.config),
+          brief: briefOf(lane, t.repo, t.issue, info, t.config, decisionsOf(kept.events)),
+          ...followUpOf(lane, t.repo, t.issue, t.config, decisionsOf(kept.events)),
         } satisfies Next;
       }
       case "AwaitPlanOk":

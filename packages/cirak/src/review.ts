@@ -102,6 +102,13 @@ export const fenced = (text: string, lang = "") => {
   return `${fence}${lang}\n${text.replace(/\n+$/, "")}\n${fence}`;
 };
 
+/**
+ * What the owner decided, for a brief's `decided` slot: each question under its id, with the answer, or "None."
+ * (tea: found.ts `decidedWords`). Pure.
+ */
+export const decidedWords = (decisions: ReadonlyArray<Decision>): string =>
+  decisions.length ? fenced(decisions.map((d) => `${d.id}: ${d.ask}\n  answer: ${d.answer}`).join("\n")) : "None.";
+
 /** What the reviewer is sent: briefs/review.md. Pure: the same pack gives the same text. */
 export const reviewPrompt = (pack: ReviewPack): string =>
   // tea program.ts:1542 (and :1164 for the rule changes' own PR) tells the review body, tools, checked and decided;
@@ -124,7 +131,7 @@ export const reviewPrompt = (pack: ReviewPack): string =>
     rules: pack.rules.length ? pack.rules.map((r) => `### ${r.file}\n\n${fenced(r.text)}`).join("\n\n") : "None.",
     rubrics: pack.rubrics.map((r) => `## Rubric for ${r.kind} files (checks: ${r.ids.join(", ")})\n\n${fenced(r.text)}`).join("\n\n"),
     // tea: decidedWords(carry), each question under its id; "None." for the rule changes' PR.
-    decided: pack.decisions.length ? fenced(pack.decisions.map((d) => `${d.id}: ${d.ask}\n  answer: ${d.answer}`).join("\n")) : "None.",
+    decided: decidedWords(pack.decisions),
     // tea's review stage sets a focus only on some runs; çırak has none.
     focus: "",
     diff: fenced(pack.diff, "diff"),

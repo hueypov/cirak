@@ -129,8 +129,10 @@ describe("prompt functions", () => {
           base: "b".repeat(40),
           on: "default",
           properties: [property],
+          decisions: [],
           api: null,
           box: { includes: ["**/*.test.ts"], taken: [] },
+          testCommand: ["vitest", "run"],
           redo: null,
         }),
     ],
@@ -147,9 +149,9 @@ describe("prompt functions", () => {
           note: null,
         }),
     ],
-    ["briefOf Build", "build", () => briefOf({ _tag: "Build", brief: laneBrief, task: 0 }, repo, 3, info, same)],
-    ["briefOf Fix", "build", () => briefOf(fix, repo, 3, info, same)],
-    ["followUpOf", "build", () => followUpOf(fix, repo, 3, same).followUp?.message ?? ""],
+    ["briefOf Build", "build", () => briefOf({ _tag: "Build", brief: laneBrief, task: 0 }, repo, 3, info, same, [])],
+    ["briefOf Fix", "build", () => briefOf(fix, repo, 3, info, same, [])],
+    ["followUpOf", "build", () => followUpOf(fix, repo, 3, same, []).followUp?.message ?? ""],
     ["reviewPrompt", "review", () => reviewPrompt(review)],
   ];
 

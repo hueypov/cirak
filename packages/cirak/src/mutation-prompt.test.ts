@@ -18,8 +18,17 @@ describe("mutantsPrompt slots", () => {
     expect(mutantsPrompt(ask)).toContain("Only new files that match one of these:\n\n- `**/*.test.ts`\n- `fixtures/**`");
   });
 
-  it("names the repo's test command", () => {
-    expect(mutantsPrompt(ask)).toContain("runs it with `the repo's test command` after you");
+  it("names the repo's test command, the plan's Properties and the owner's decisions", () => {
+    const property = { id: "p1", when: "a runs", result: "b", why: "c", behavior: "new" as const, code: [] };
+    const text = mutantsPrompt({
+      ...ask,
+      testCommand: ["pnpm", "vitest", "run"],
+      properties: [property],
+      decisions: [{ id: "q1", ask: "Who uses it?", answer: "Cooks" }],
+    });
+    expect(text).toContain("runs it with `pnpm vitest run` after you");
+    expect(text).toContain('"when": "a runs"');
+    expect(text).toContain("q1: Who uses it?\n  answer: Cooks");
   });
 
   it("says None. when there was no last try", () => {
