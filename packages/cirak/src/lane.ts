@@ -595,7 +595,6 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
     case "Build": {
       const last = lane.task === buildsOf(lane.brief) - 1;
       const split = lane.brief.tasks.length > 1;
-      const brief = "deviations" in event ? noted(lane.brief, event) : lane.brief;
       if (event._tag === "BuiltNothing")
         return {
           _tag: "Parked",
@@ -603,6 +602,9 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
           from: lane,
           goOn: true,
         };
+      if (event._tag !== "Built" && event._tag !== "TaskBuilt") return refuse();
+      // A build event may carry notes with no deviations (`said` leaves an empty list out): both go on the brief.
+      const brief = noted(lane.brief, event);
       if (event._tag === "TaskBuilt" && !last) return { _tag: "Check", brief, pr: null, round: 0, opens: [], task: lane.task };
       if (event._tag === "Built" && last) return { _tag: "Check", brief, pr: event.pr ?? null, round: 0, opens: [], task: split ? lane.task : null };
       return refuse();
