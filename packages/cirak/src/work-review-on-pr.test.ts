@@ -179,8 +179,12 @@ describe("review results go on the PR", () => {
   });
 
   it("p7: a failed review of the rule changes sent back with 2 findings lists both on exam PR #20, with one short line on the issue linking to it", async () => {
-    const examFindings = ["the rule contradicts AGENTS.md line 4", "the new rule has no example"];
-    const redo: Event = { _tag: "ExamRedo", note: `a review of the rule changes found:\n${examFindings.map((f) => `- ${f}`).join("\n")}` };
+    const examFindings = ["the rule contradicts AGENTS.md line 4", "the new rule has no example"] as const;
+    const redo: Event = {
+      _tag: "ExamRedo",
+      note: `a review of the rule changes found:\n${examFindings.map((f) => `- ${f}`).join("\n")}`,
+      findings: examFindings,
+    };
     const { posted } = await run(moveOnce(examReview, redo));
     const onPr = posted.filter((p) => p.n === 20);
     const onIssue = posted.filter((p) => p.n === ISSUE);
