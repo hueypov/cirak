@@ -148,20 +148,19 @@ describe("review results go on the PR, after the review's findings", () => {
     }
   });
 
-  it("p2: a passing review carried to bbbbbbb on a lane with PR #12 goes on PR #12, with a linked line on the issue", async () => {
+  it("p2: a passing review carried to bbbbbbb on a lane with PR #12 leaves the full carry notice on the issue only", async () => {
     const carried: Event = { _tag: "ReviewPassed", sha: SHA2, carried: SHA };
-    const { posted } = await run(
+    const { value, posted } = await run(
       Effect.gen(function* () {
         const kept = yield* reach([...toBuild, { _tag: "Built", pr: 12 }, { _tag: "ChecksPassed", sha: SHA2 }]);
         return yield* move(t, kept, carried);
       }),
     );
-    const onPr = on(posted, 12);
-    expect(onPr).toHaveLength(1);
-    expect(onPr[0]!.body).toContain("bbbbbbb");
+    expect(on(posted, 12)).toHaveLength(0);
     const onIssue = on(posted, ISSUE);
     expect(onIssue).toHaveLength(1);
-    expect(onIssue[0]!.body).toContain(onPr[0]!.url);
+    expect(onIssue[0]!.body).toBe(commentOf(carried, value.lane));
+    expect(onIssue[0]!.body).toContain("bbbbbbb");
   });
 
   it("p3: the PR comment shows the criterion grades the review stored, for a failed and a passed review", async () => {
@@ -199,7 +198,9 @@ describe("review results go on the PR, after the review's findings", () => {
     }
   });
 
-  it("p4: an approval saved while the exam review's PR post is in flight still lands on the issue after the review's line", async () => {
+  // Owner decision (2026-12-18, review round 2): no comment queue; issue comment order under a concurrent
+  // forge gate is best-effort. Both steps must still leave their issue notes once the posts finish.
+  it("p4: an approval saved while the exam review's PR post is in flight still leaves both issue notes", async () => {
     let called!: () => void;
     const calledP = new Promise<void>((r) => (called = r));
     let release!: () => void;
@@ -221,11 +222,8 @@ describe("review results go on the PR, after the review's findings", () => {
     const onPr = on(posted, 20);
     expect(onPr).toHaveLength(1);
     const onIssue = on(posted, ISSUE);
-    const reviewAt = onIssue.findIndex((p) => p.body.includes(onPr[0]!.url));
-    const approvedAt = onIssue.findIndex((p) => p.body === commentOf({ _tag: "ExamApproved" }, value));
-    expect(reviewAt).toBeGreaterThanOrEqual(0);
-    expect(approvedAt).toBeGreaterThanOrEqual(0);
-    expect(reviewAt).toBeLessThan(approvedAt);
+    expect(onIssue.some((p) => p.body.includes(onPr[0]!.url))).toBe(true);
+    expect(onIssue.some((p) => p.body === commentOf({ _tag: "ExamApproved" }, value))).toBe(true);
   });
 
   it("p5: the failed exam review that spends the last redo posts its findings on exam PR #20, with a linked line and the resume ask on the issue", async () => {

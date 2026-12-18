@@ -147,7 +147,7 @@ describe("review results on the PR: the review's second findings", () => {
       const { posted } = await run(
         Effect.gen(function* () {
           const kept = yield* reach(reviewWithPr);
-          return yield* move(t, kept, { _tag: "ReviewFailed", sha: SHA, findings: fs });
+          return yield* move(t, kept, { _tag: "ReviewFailed", sha: SHA, findings: fs } as unknown as Event);
         }),
       );
       const onPr = on(posted, 12);

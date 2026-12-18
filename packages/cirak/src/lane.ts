@@ -88,8 +88,16 @@ export const Event = Schema.Union([
   Schema.TaggedStruct("ExamReviewed", { sha: Sha }),
   /** The owner says yes to the rule changes. */
   Schema.TaggedStruct("ExamApproved", {}),
-  /** The rule changes go back to their writer: the owner's note, or the checks or CI that failed on them. */
-  Schema.TaggedStruct("ExamRedo", { note: Text }),
+  /**
+   * The rule changes go back to their writer: the owner's note, or the checks or CI that failed on them.
+   * `findings`: set when a review of the rule changes failed, so the note's bullets are those findings.
+   * `owner`: set when the owner asked for changes; a review's redo never has it.
+   */
+  Schema.TaggedStruct("ExamRedo", {
+    note: Text,
+    findings: Schema.optionalKey(Schema.NonEmptyArray(Text)),
+    owner: Schema.optionalKey(Schema.Literal(true)),
+  }),
   /** Code took main into the rule changes' PR, cleanly, as `sha`: the files the owner said yes to are unchanged. */
   Schema.TaggedStruct("ExamCaughtUp", { sha: Sha }),
   /** The rule changes are on main. */
