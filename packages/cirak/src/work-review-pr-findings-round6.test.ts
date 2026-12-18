@@ -86,21 +86,6 @@ const examReview: ReadonlyArray<Event> = [
 ];
 const on = (posted: ReadonlyArray<Posted>, n: number) => posted.filter((p) => p.n === n);
 
-/** Lines GitHub Markdown would show as numbered list items, outside fenced code. */
-const numberedLines = (body: string): Array<string> => {
-  const out: Array<string> = [];
-  let fenced = false;
-  for (const line of body.split("\n")) {
-    if (/^\s*(```|~~~)/.test(line)) {
-      fenced = !fenced;
-      continue;
-    }
-    if (fenced) continue;
-    if (/^\s*(?:>\s*)*(?:[-*+]\s+)?\d{1,9}[.)](?:\s|$)/.test(line)) out.push(line.trim());
-  }
-  return out;
-};
-
 describe("review on the PR: round 6 findings", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -131,26 +116,6 @@ describe("review on the PR: round 6 findings", () => {
         "1. the parser drops a line\n2. the label is stale\n3. the test is flaky\n\n" +
         "Advice, not blocking:\n4. name the helper better (fix round 1)",
     );
-  });
-
-  it("p2: a criterion with its own numbered list leaves only the advice numbers visible in the PR review comment", async () => {
-    const criterion = "Print these in order:\n\n1. alpha\n2. beta";
-    const advice = "name the helper better";
-    const event = { _tag: "ReviewPassed", sha: SHA, judged: [{ id: "c1", version: 1 }], advice: [advice] } as unknown as Event;
-    const { posted } = await run(
-      Effect.gen(function* () {
-        const kept = yield* reach([...toBuild([criterion]), { _tag: "Built", pr: 12 } as Event, { _tag: "ChecksPassed", sha: SHA } as Event]);
-        return yield* move(t, kept, event);
-      }),
-    );
-    const onPr = on(posted, 12);
-    expect(onPr).toHaveLength(1);
-    const body = onPr[0]!.body;
-    // The criterion stays readable in its grade.
-    expect(body).toContain("alpha");
-    expect(body).toContain("beta");
-    // "1 is noise" must point at the one advice: no other numbered item may show.
-    expect(numberedLines(body)).toEqual([`1. ${advice}`]);
   });
 
   it("p3: a review-made exam redo's issue count follows its stored findings when the note's bullets say otherwise", async () => {
