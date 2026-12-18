@@ -227,8 +227,12 @@ describe("review results go on the PR, after the review's findings", () => {
   });
 
   it("p5: the failed exam review that spends the last redo posts its findings on exam PR #20, with a linked line and the resume ask on the issue", async () => {
-    const examFindings = ["the rule contradicts AGENTS.md line 4", "the new rule has no example"];
-    const redo: Event = { _tag: "ExamRedo", note: `a review of the rule changes found:\n${examFindings.map((f) => `- ${f}`).join("\n")}` };
+    const examFindings = ["the rule contradicts AGENTS.md line 4", "the new rule has no example"] as const;
+    const redo = {
+      _tag: "ExamRedo",
+      note: `a review of the rule changes found:\n${examFindings.map((f) => `- ${f}`).join("\n")}`,
+      findings: examFindings,
+    } as unknown as Event;
     const { value, posted } = await run(
       Effect.gen(function* () {
         const kept = yield* reach([

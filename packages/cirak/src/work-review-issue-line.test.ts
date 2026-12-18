@@ -106,7 +106,12 @@ describe("the short review line on the issue", () => {
   });
 
   it("rule changes sent back with 2 findings say 2 findings on the issue line", async () => {
-    const redo: Event = { _tag: "ExamRedo", note: "a review of the rule changes found:\n- the rule contradicts line 4\n- the new rule has no example" };
+    const findings = ["the rule contradicts line 4", "the new rule has no example"] as const;
+    const redo = {
+      _tag: "ExamRedo",
+      note: `a review of the rule changes found:\n${findings.map((f) => `- ${f}`).join("\n")}`,
+      findings,
+    } as unknown as Event;
     const { posted } = await run(moveAfter(examReview, redo));
     const onIssue = posted.filter((p) => p.n === ISSUE);
     expect(onIssue).toHaveLength(1);

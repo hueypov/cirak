@@ -165,8 +165,13 @@ describe("review on the PR: grades, rounds, parked and exam findings", () => {
     expect(onIssue[0]!.body).not.toContain("the wording is too broad");
   });
 
-  it("an exam redo note's finding count skips a finding's continued lines", async () => {
-    const redo: Event = { _tag: "ExamRedo", note: "a review of the rule changes found:\n- the rule is long\n  and hard to read\n- the rule has no example" };
+  it("an exam redo note's finding count uses stored findings, not nested note lines", async () => {
+    const findings = ["the rule is long\nand hard to read", "the rule has no example"] as const;
+    const redo = {
+      _tag: "ExamRedo",
+      note: `a review of the rule changes found:\n${findings.map((f) => `- ${f.replace(/\n/g, "\n  ")}`).join("\n")}`,
+      findings,
+    } as unknown as Event;
     const { posted } = await run(
       Effect.gen(function* () {
         const kept = yield* reach(examReview);
