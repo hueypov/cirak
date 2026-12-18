@@ -261,9 +261,18 @@ export const commentOf = (event: Event, lane: Lane): string => {
   return `**çırak** · ${line}${parked}${end}`;
 };
 
-/** Whether this ExamRedo is a review's findings (not the owner's ask, and not checks/CI). */
-const reviewExamRedo = (event: Extract<Event, { _tag: "ExamRedo" }>): boolean =>
-  event.owner !== true && (event.findings !== undefined || event.note.startsWith(REVIEW_EXAM_REDO));
+/**
+ * Whether this ExamRedo is a review's findings (not the owner's ask, and not checks/CI).
+ * Prefer `findings` / `owner`. Note-only legacy events: ExamReview is the review; AwaitExamOk is the owner.
+ */
+const reviewExamRedo = (event: Extract<Event, { _tag: "ExamRedo" }>, lane: Lane): boolean => {
+  if (event.owner === true) return false;
+  if (event.findings !== undefined) return true;
+  if (!event.note.startsWith(REVIEW_EXAM_REDO)) return false;
+  // Owner acts at AwaitExamOk; a note-only redo there is theirs even when it copies the review's wording.
+  if (lane._tag === "AwaitExamOk") return false;
+  return lane._tag === "ExamReview" || (lane._tag === "Parked" && (lane.from._tag === "Exam" || lane.from._tag === "ExamReview"));
+};
 
 /** The PR a review event's full comment belongs on, or null to keep it on the issue. Uses the lane the review ran on. */
 export const reviewPrOf = (event: Event, lane: Lane): number | null => {
@@ -287,18 +296,38 @@ export const reviewPrOf = (event: Event, lane: Lane): number | null => {
     case "ExamReviewed":
       return pr;
     case "ExamRedo":
-      return reviewExamRedo(event) ? pr : null;
+      return reviewExamRedo(event, lane) ? pr : null;
     default:
       return null;
   }
 };
 
-/** How many findings a review-made ExamRedo lists: prefer the stored list, else top-level `- ` lines in the note. */
+/**
+ * Findings listed in a review-made ExamRedo note: top-level `- ` lines, skipping bullets that continue a
+ * finding whose previous line ended with `:` (embedded Markdown lists).
+ */
+const noteFindingsCount = (note: string): number => {
+  if (!note.startsWith(REVIEW_EXAM_REDO)) return 0;
+  let n = 0;
+  let afterColon = false;
+  for (const l of note.slice(REVIEW_EXAM_REDO.length).split("\n")) {
+    if (!l.startsWith("- ")) {
+      afterColon = false;
+      continue;
+    }
+    if (afterColon) {
+      afterColon = l.trimEnd().endsWith(":");
+      continue;
+    }
+    n += 1;
+    afterColon = l.trimEnd().endsWith(":");
+  }
+  return n;
+};
+
+/** How many findings a review-made ExamRedo lists: prefer the stored list, else the note without nested bullets. */
 const examFindingsIn = (event: Extract<Event, { _tag: "ExamRedo" }>): number =>
-  event.findings?.length ??
-  (event.note.startsWith(REVIEW_EXAM_REDO)
-    ? event.note.slice(REVIEW_EXAM_REDO.length).split("\n").filter((l) => l.startsWith("- ")).length
-    : 0);
+  event.findings?.length ?? noteFindingsCount(event.note);
 
 /** The one short line the issue gets in place of a review comment posted on `pr` at `url`. */
 export const issueLineOf = (event: Event, lane: Lane, pr: number, url: string): string => {
