@@ -1,11 +1,14 @@
 /**
  * A lean run: one model session started by code, with only the tools its step needs and nothing else loaded (no
  * plugins, skills, MCP servers or settings), answering one JSON form. It starts at ~7K tokens where a T3 child starts
- * at ~42K. It runs on the owner's own Claude login (`claude -p`), so it needs no API key.
+ * at ~42K. It runs on the owner's own Claude login (`claude -p`) or Codex login (`codex exec`), so it needs no API key.
  *
  * The form is the run's only answer: code checks it and keeps the event, so the agent never records anything itself.
  */
 import { execFile } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Context, Effect, Layer, Schema } from "effect";
 import type { Effort } from "./config.ts";
 
@@ -129,30 +132,169 @@ export const outcomeOf = (stdout: string): LeanDone | LeanError => {
   return { session: result.session_id, form: result.structured_output, usage, usd };
 };
 
+/** A form as Codex takes it: every key required, and a key the form leaves optional may be null instead. Pure. */
+export const strictForm = (form: unknown): unknown => {
+  if (Array.isArray(form)) return form.map(strictForm);
+  if (form === null || typeof form !== "object") return form;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(form)) out[k] = k === "properties" ? v : strictForm(v);
+  const props = (form as { properties?: Record<string, unknown> }).properties;
+  if (props === undefined) return out;
+  const required = new Set((form as { required?: ReadonlyArray<string> }).required ?? []);
+  out.properties = Object.fromEntries(
+    Object.entries(props).map(([k, v]) => [k, required.has(k) ? strictForm(v) : { anyOf: [strictForm(v), { type: "null" }] }]),
+  );
+  out.required = Object.keys(props);
+  out.additionalProperties = false;
+  return out;
+};
+
+/** An answer to {@link strictForm}`(form)` as an answer to `form`: an optional key Codex gave as null is left out. Pure. */
+export const looseAnswer = (form: unknown, value: unknown): unknown => {
+  if (form === null || typeof form !== "object" || value === null || typeof value !== "object") return value;
+  const f = form as { properties?: Record<string, unknown>; required?: ReadonlyArray<string>; items?: unknown; anyOf?: ReadonlyArray<unknown> };
+  if (Array.isArray(value)) return f.items === undefined ? value : value.map((v) => looseAnswer(f.items, v));
+  if (f.anyOf !== undefined) {
+    const branch = f.anyOf.find((b) => typeof b === "object" && b !== null && (b as { type?: unknown }).type !== "null");
+    return branch === undefined ? value : looseAnswer(branch, value);
+  }
+  if (f.properties === undefined) return value;
+  const required = new Set(f.required ?? []);
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (v === null && !required.has(k) && k in f.properties) continue;
+    out[k] = k in f.properties ? looseAnswer(f.properties[k], v) : v;
+  }
+  return out;
+};
+
+/**
+ * The `codex exec` arguments of one ask, whose prompt goes in on stdin. Codex has no tool list: a lean run on it only
+ * reads, in its read-only sandbox, with nothing of the owner's config or rules loaded. It has no dollar cap either.
+ * Pure.
+ */
+export const codexArgs = (ask: LeanAsk, model: string, schemaFile: string): ReadonlyArray<string> => [
+  "exec",
+  ...(ask.resume === null ? [] : ["resume", ask.resume]),
+  "-m",
+  model,
+  ...(ask.effort === null ? [] : ["-c", `model_reasoning_effort="${ask.effort}"`]),
+  "-c",
+  'sandbox_mode="read-only"',
+  "-c",
+  'approval_policy="never"',
+  "--ignore-user-config",
+  "--ignore-rules",
+  "--skip-git-repo-check",
+  "--output-schema",
+  schemaFile,
+  "--json",
+  "-",
+];
+
+const CodexEvent = Schema.Struct({
+  type: Schema.String,
+  thread_id: Schema.optionalKey(Schema.String),
+  message: Schema.optionalKey(Schema.String),
+  error: Schema.optionalKey(Schema.Struct({ message: Schema.String })),
+  item: Schema.optionalKey(Schema.Struct({ type: Schema.String, text: Schema.optionalKey(Schema.String) })),
+  usage: Schema.optionalKey(
+    Schema.Struct({
+      input_tokens: Schema.optionalKey(Schema.Number),
+      cached_input_tokens: Schema.optionalKey(Schema.Number),
+      cache_write_input_tokens: Schema.optionalKey(Schema.Number),
+      output_tokens: Schema.optionalKey(Schema.Number),
+    }),
+  ),
+});
+const decodeCodexEvent = Schema.decodeUnknownOption(CodexEvent);
+
+/** What `codex exec --json` printed, as a run's outcome; `form` is the ask's own, to read the answer back against. Pure. */
+export const codexOutcomeOf = (stdout: string, form: unknown, resumed: string | null): LeanDone | LeanError => {
+  const events = stdout
+    .split("\n")
+    .flatMap((line) => {
+      try {
+        return [JSON.parse(line) as unknown];
+      } catch {
+        return [];
+      }
+    })
+    .flatMap((e) => decodeCodexEvent(e).pipe((o) => (o._tag === "Some" ? [o.value] : [])));
+  const session = events.find((e) => e.type === "thread.started")?.thread_id ?? resumed;
+  const usage = events
+    .filter((e) => e.type === "turn.completed")
+    .reduce<Usage>(
+      (sum, e) => {
+        const u = e.usage ?? {};
+        const cached = u.cached_input_tokens ?? 0;
+        return {
+          input: sum.input + Math.max(0, (u.input_tokens ?? 0) - cached),
+          cacheWrite: sum.cacheWrite + (u.cache_write_input_tokens ?? 0),
+          cacheRead: sum.cacheRead + cached,
+          output: sum.output + (u.output_tokens ?? 0),
+        };
+      },
+      { input: 0, cacheWrite: 0, cacheRead: 0, output: 0 },
+    );
+  const failed = events.find((e) => e.type === "turn.failed" || e.type === "error");
+  if (failed !== undefined)
+    return new LeanError({ kind: "failed", why: `codex failed: ${(failed.error?.message ?? failed.message ?? "").slice(0, 300)}`, usd: null, usage });
+  const said = events.filter((e) => e.type === "item.completed" && e.item?.type === "agent_message").at(-1)?.item?.text;
+  if (session === null || said === undefined)
+    return new LeanError({ kind: "failed", why: `codex printed no answer: ${stdout.trim().slice(-300) || "(nothing)"}`, usd: null, usage });
+  try {
+    return { session, form: looseAnswer(form, JSON.parse(said)), usage, usd: null };
+  } catch {
+    return new LeanError({ kind: "failed", why: `codex's answer is not JSON: ${said.slice(0, 300)}`, usd: null, usage });
+  }
+};
+
 const providerOf = (id: string) => ({ provider: id.slice(0, id.indexOf(":")), model: id.slice(id.indexOf(":") + 1) });
 
-/** Runs on this machine's `claude`. Other providers are not built yet: a run on one fails, and the step's backup runs. */
+const RUN = { maxBuffer: 64 * 1024 * 1024, timeout: 30 * 60 * 1000, env: process.env };
+
+const onClaude = (ask: LeanAsk, model: string) =>
+  Effect.callback<LeanDone, LeanError>((resume) => {
+    const child = execFile("claude", [...claudeArgs(ask, model)], { cwd: ask.cwd, ...RUN }, (error, stdout) => {
+      const outcome = outcomeOf(stdout);
+      if (outcome instanceof LeanError && error && !stdout.trim())
+        return resume(Effect.fail(new LeanError({ kind: "failed", why: `claude could not run: ${error.message}`, usd: null, usage: null })));
+      resume(outcome instanceof LeanError ? Effect.fail(outcome) : Effect.succeed(outcome));
+    });
+    return Effect.sync(() => child.kill());
+  });
+
+const onCodex = (ask: LeanAsk, model: string) =>
+  ask.tools.every((tool) => (READ_TOOLS as ReadonlyArray<string>).includes(tool))
+    ? Effect.acquireUseRelease(
+        Effect.sync(() => mkdtempSync(join(tmpdir(), "cirak-codex-"))),
+        (dir) =>
+          Effect.callback<LeanDone, LeanError>((resume) => {
+            const schemaFile = join(dir, "form.json");
+            writeFileSync(schemaFile, JSON.stringify(strictForm(ask.form)));
+            const child = execFile("codex", [...codexArgs(ask, model, schemaFile)], { cwd: ask.cwd, ...RUN }, (error, stdout) => {
+              const outcome = codexOutcomeOf(stdout, ask.form, ask.resume);
+              if (outcome instanceof LeanError && error && !stdout.trim())
+                return resume(Effect.fail(new LeanError({ kind: "failed", why: `codex could not run: ${error.message}`, usd: null, usage: null })));
+              resume(outcome instanceof LeanError ? Effect.fail(outcome) : Effect.succeed(outcome));
+            });
+            child.stdin?.end(ask.prompt);
+            return Effect.sync(() => child.kill());
+          }),
+        (dir) => Effect.sync(() => rmSync(dir, { recursive: true, force: true })),
+      )
+    : Effect.fail(new LeanError({ kind: "failed", why: `a lean run on codex only reads, and this step needs ${ask.tools.join(", ")}`, usd: null, usage: null }));
+
+/** Runs on this machine's `claude` or `codex`. A run on another provider fails, and the step's backup runs. */
 export const layer = Layer.succeed(
   Lean,
   Lean.of({
     run: (ask) => {
       const { provider, model } = providerOf(ask.model);
-      if (provider !== "claude")
-        return Effect.fail(new LeanError({ kind: "failed", why: `lean runs on ${provider} are not built yet`, usd: null, usage: null }));
-      return Effect.callback<LeanDone, LeanError>((resume) => {
-        const child = execFile(
-          "claude",
-          [...claudeArgs(ask, model)],
-          { cwd: ask.cwd, maxBuffer: 64 * 1024 * 1024, timeout: 30 * 60 * 1000, env: process.env },
-          (error, stdout) => {
-            const outcome = outcomeOf(stdout);
-            if (outcome instanceof LeanError && error && !stdout.trim())
-              return resume(Effect.fail(new LeanError({ kind: "failed", why: `claude could not run: ${error.message}`, usd: null, usage: null })));
-            resume(outcome instanceof LeanError ? Effect.fail(outcome) : Effect.succeed(outcome));
-          },
-        );
-        return Effect.sync(() => child.kill());
-      });
+      if (provider === "claude") return onClaude(ask, model);
+      if (provider === "codex") return onCodex(ask, model);
+      return Effect.fail(new LeanError({ kind: "failed", why: `lean runs on ${provider} are not built yet`, usd: null, usage: null }));
     },
   }),
 );
