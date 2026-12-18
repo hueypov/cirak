@@ -220,16 +220,73 @@ export const commentOf = (event: Event, lane: Lane): string => {
   return `**çırak** · ${line}${lane._tag === "Parked" ? "\n\nNeeds you: say **resume** in your chat when it can go on." : ""}${round}`;
 };
 
+/** The PR a review event's full comment belongs on, or null to keep it on the issue. */
+export const reviewPrOf = (event: Event, lane: Lane): number | null => {
+  const pr =
+    "pr" in lane && lane.pr !== null && lane.pr !== undefined
+      ? lane.pr
+      : lane._tag === "Exam" && lane.redo !== null
+        ? lane.redo.pr
+        : null;
+  if (pr === null) return null;
+  switch (event._tag) {
+    case "ReviewPassed":
+      return event.carried ? null : pr;
+    case "ReviewFailed":
+    case "ExamReviewed":
+      return pr;
+    case "ExamRedo":
+      return event.note.startsWith("a review of the rule changes found") ? pr : null;
+    default:
+      return null;
+  }
+};
+
+/** The one short line the issue gets in place of a review comment posted on `pr` at `url`. */
+export const issueLineOf = (event: Event, lane: Lane, pr: number, url: string): string => {
+  const on = `on [#${pr}](${url})`;
+  const line = (() => {
+    switch (event._tag) {
+      case "ReviewPassed":
+        return `Review passed at ${short(event.sha)}${event.advice?.length ? `: ${event.advice.length} advice` : ""}, ${on}.`;
+      case "ReviewFailed":
+        return `Review failed at ${short(event.sha)}: ${event.findings.length} findings, ${on}.`;
+      case "ExamReviewed":
+        return `The checks and a review passed on the rule changes at ${short(event.sha)}, ${on}. Say **ok** in your chat, or ask for **changes**.`;
+      case "ExamRedo": {
+        const n = event.note.split("\n").filter((l) => l.startsWith("- ")).length;
+        return `Rule changes sent back to their writer: ${n} findings, ${on}.`;
+      }
+      default:
+        return `${event._tag}, ${on}.`;
+    }
+  })();
+  const round = "round" in lane && lane.round > 0 ? ` (fix round ${lane.round})` : "";
+  return `**çırak** · ${line}${lane._tag === "Parked" ? "\n\nNeeds you: say **resume** in your chat when it can go on." : ""}${round}`;
+};
+
 /** Keeps one event, then leaves its comment and label. GitHub failing to take those never undoes the event. */
 export const move = (t: Target, kept: Kept, event: Event) =>
   Effect.gen(function* () {
     const store = yield* Store;
     const forge = yield* Forge;
     const next = yield* store.append(t.repo, t.issue, kept, event, rulesOf(t.config));
-    yield* forge.comment(t.repo, t.issue, commentOf(event, next.lane)).pipe(
-      Effect.andThen(forge.setLabel(t.repo, t.issue, labelOf(next.lane), LABEL_PREFIX)),
-      Effect.catch((e) => Effect.logWarning(`kept ${event._tag}, but GitHub did not take the note: ${e.why}`)),
-    );
+    const full = commentOf(event, next.lane);
+    const pr = reviewPrOf(event, next.lane);
+    yield* Effect.gen(function* () {
+      if (pr === null) {
+        yield* forge.comment(t.repo, t.issue, full);
+      } else {
+        const onPr = yield* forge.comment(t.repo, pr, full).pipe(Effect.result);
+        if (onPr._tag === "Failure") {
+          yield* Effect.logWarning(`kept ${event._tag}, but GitHub did not take the note: ${onPr.failure.why}`);
+          yield* forge.comment(t.repo, t.issue, full);
+        } else {
+          yield* forge.comment(t.repo, t.issue, issueLineOf(event, next.lane, pr, onPr.success.url));
+        }
+      }
+      yield* forge.setLabel(t.repo, t.issue, labelOf(next.lane), LABEL_PREFIX);
+    }).pipe(Effect.catch((e) => Effect.logWarning(`kept ${event._tag}, but GitHub did not take the note: ${e.why}`)));
     return next;
   });
 

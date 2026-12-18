@@ -54,7 +54,8 @@ export class Forge extends Context.Service<
     readonly issue: (repo: Repo, n: number) => Effect.Effect<IssueInfo, ForgeError>;
     /** The newest `max` issues, open and closed, newest first. Pull requests are left out. */
     readonly issues: (repo: Repo, max: number) => Effect.Effect<ReadonlyArray<IssueLine>, ForgeError>;
-    readonly comment: (repo: Repo, n: number, body: string) => Effect.Effect<void, ForgeError>;
+    /** Posts a comment on issue or PR `n`; answers where the comment lives. */
+    readonly comment: (repo: Repo, n: number, body: string) => Effect.Effect<{ readonly url: string }, ForgeError>;
     /** Closes the issue as done. Closing one that is already closed changes nothing. */
     /** `why`: GitHub's close reason; "completed" when merged, "not_planned" when the owner closes the lane. */
     readonly closeIssue: (repo: Repo, n: number, why: "completed" | "not_planned") => Effect.Effect<void, ForgeError>;
@@ -127,7 +128,7 @@ const GetIssue = GitHub.route("GET /repos/{owner}/{repo}/issues/{issue_number}",
 });
 const AddComment = GitHub.route("POST /repos/{owner}/{repo}/issues/{issue_number}/comments", {
   payload: Schema.Struct({ body: Schema.String }),
-  success: Schema.Struct({ id: Schema.Int }),
+  success: Schema.Struct({ id: Schema.Int, html_url: Schema.String }),
 });
 const CloseIssue = GitHub.route("PATCH /repos/{owner}/{repo}/issues/{issue_number}", {
   payload: Schema.Struct({ state: Schema.Literal("closed"), state_reason: Schema.Literals(["completed", "not_planned"]) }),
@@ -215,7 +216,9 @@ const make = Effect.gen(function* () {
         return found.slice(0, max);
       }),
     comment: (repo, n, body) =>
-      run(GitHub.call(AddComment, { params: { ...params(repo), issue_number: n }, payload: { body } })).pipe(Effect.asVoid),
+      run(GitHub.call(AddComment, { params: { ...params(repo), issue_number: n }, payload: { body } })).pipe(
+        Effect.map((c) => ({ url: c.html_url })),
+      ),
     closeIssue: (repo, n, why) =>
       run(
         GitHub.call(CloseIssue, {
