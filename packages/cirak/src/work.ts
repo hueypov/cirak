@@ -328,7 +328,13 @@ export const issueLineOf = (event: Event, lane: Lane, pr: number, url: string): 
         return `${event._tag}, ${on}.`;
     }
   })();
-  const parked = lane._tag === "Parked" ? "\n\nNeeds you: say **resume** in your chat when it can go on." : "";
+  // The full comment, with the questioned decision, is on the PR; the issue still says the lane waits on the owner.
+  const parked =
+    lane._tag === "Parked"
+      ? "\n\nNeeds you: say **resume** in your chat when it can go on."
+      : lane._tag === "AwaitDecision"
+        ? `\n\nNeeds you: the review questions a decision you made (details ${on}). Say in your chat which stands.`
+        : "";
   const round = "round" in lane && lane.round > 0 ? ` (fix round ${lane.round})` : "";
   const end = round === "" ? "" : parked !== "" ? `\n${round}` : round;
   return `**çırak** · ${line}${parked}${end}`;
