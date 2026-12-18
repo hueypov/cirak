@@ -129,7 +129,8 @@ const GetIssue = GitHub.route("GET /repos/{owner}/{repo}/issues/{issue_number}",
 });
 const AddComment = GitHub.route("POST /repos/{owner}/{repo}/issues/{issue_number}/comments", {
   payload: Schema.Struct({ body: Schema.String }),
-  success: Schema.Struct({ id: Schema.Int, html_url: Schema.String }),
+  // An empty link would give the issue a notice that leads nowhere: refuse it, so the caller falls back to the full text.
+  success: Schema.Struct({ id: Schema.Int, html_url: Schema.NonEmptyString }),
 });
 const CloseIssue = GitHub.route("PATCH /repos/{owner}/{repo}/issues/{issue_number}", {
   payload: Schema.Struct({ state: Schema.Literal("closed"), state_reason: Schema.Literals(["completed", "not_planned"]) }),

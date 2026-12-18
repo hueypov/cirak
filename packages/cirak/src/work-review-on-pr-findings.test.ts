@@ -6,7 +6,7 @@ import { rulesOf } from "./config.ts";
 import { Forge, ForgeError, type Repo } from "./forge.ts";
 import type { Event } from "./lane.ts";
 import { type Kept, Store, testLayer } from "./store.ts";
-import { commentOf, move, say, type Target } from "./work.ts";
+import { commentOf, move, rate, say, type Target } from "./work.ts";
 
 const repo: Repo = { owner: "acme", name: "web" };
 const ISSUE = 58;
@@ -55,7 +55,7 @@ const fakeForge = (
           gate.called();
           await gate.release;
         }).pipe(Effect.map(() => record(n, body)));
-      return Effect.succeed(record(n, body));
+      return Effect.sync(() => record(n, body));
     },
     closeIssue: no,
     setLabel: () => Effect.void,
@@ -285,6 +285,25 @@ describe("review results go on the PR, after the review's findings", () => {
     expect(onPr[0]!.body).toContain(
       "1. the parser drops the last line\n2. the label is never set\n3. no test covers the empty case\n\nAdvice, not blocking:\n4. name the helper better\n5. split the long function",
     );
+  });
+
+  it("p8b: rating a number shown in the PR comment rates that same finding or advice item", async () => {
+    const rules = ["rule-a", "rule-b", "rule-c"];
+    const line = (rule: string) => `[${rule}] x.ts:1 — ${rule} broke — shows: x — wants: y`;
+    const event: Event = { _tag: "ReviewFailed", sha: SHA, findings: [line("rule-a"), line("rule-b")], advice: [line("rule-c")] };
+    const { value, posted } = await run(
+      Effect.gen(function* () {
+        const kept = yield* reach(reviewWithPr);
+        yield* move(t, kept, event);
+        const rated = [];
+        // Rate in an order unlike the posted one, so a lookup that matched by position in another list shows.
+        for (const n of [3, 1, 2]) rated.push({ n, rule: (yield* rate(t, n, "noise")).rule });
+        return rated;
+      }),
+    );
+    const body = on(posted, 12)[0]!.body;
+    for (const { n, rule } of value) expect(body).toMatch(new RegExp(`^${n}\\. \\[${rule}\\] `, "m"));
+    expect(value.map((r) => r.rule).sort()).toEqual(rules);
   });
 
   it("p9: the issue line for a failed review gives the real count, 3 findings, and a Markdown link to the PR comment", async () => {

@@ -186,4 +186,46 @@ describe("review on the PR: round 6 findings", () => {
     expect(onIssue[0]!.body).toContain(onPr[0]!.url);
     expect(onIssue[0]!.body).not.toContain("]()");
   });
+
+  it("p5: through the real GitHub adapter, an empty html_url for the PR comment sends the full review to the issue", async () => {
+    vi.stubEnv("GITHUB_TOKEN", "test-token");
+    const comments: Array<{ readonly n: number; readonly body: string }> = [];
+    const fakeFetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+      const text =
+        init?.body !== undefined && init?.body !== null
+          ? await new Response(init.body as BodyInit).text()
+          : input instanceof Request
+            ? await input.text()
+            : "";
+      const json = (status: number, value: unknown) =>
+        new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
+      const m = /\/repos\/acme\/web\/issues\/(\d+)\/comments(?:\?|$)/.exec(url);
+      if (method === "POST" && m) {
+        const n = Number(m[1]);
+        comments.push({ n, body: (JSON.parse(text || "{}") as { body?: string }).body ?? "" });
+        return json(201, { id: 7001, html_url: n === 12 ? "" : `https://github.example/acme/web/issues/${n}#issuecomment-7002` });
+      }
+      return json(200, []);
+    };
+    vi.stubGlobal("fetch", fakeFetch);
+    const findings = ["the parser drops a line", "the label is stale", "the test is flaky"];
+    const event = { _tag: "ReviewFailed", sha: SHA, findings } as unknown as Event;
+    const program = Effect.gen(function* () {
+      const kept = yield* reach([...toBuild([C1, C2]), { _tag: "Built", pr: 12 } as Event, { _tag: "ChecksPassed", sha: SHA } as Event]);
+      return yield* move(t, kept, event);
+    });
+    const fetchRef = (FetchHttpClient as unknown as { readonly Fetch?: unknown }).Fetch;
+    const withFetch = (fetchRef
+      ? program.pipe(Effect.provideService(fetchRef as never, fakeFetch as never))
+      : program) as Effect.Effect<unknown, unknown, Store | Forge>;
+    await Effect.runPromise(
+      withFetch.pipe(Effect.provide(Layer.mergeAll(forgeLayer, storeLayer(), quiet))) as Effect.Effect<unknown, unknown, never>,
+    );
+    const onIssue = comments.filter((c) => c.n === ISSUE);
+    expect(onIssue).toHaveLength(1);
+    for (const f of findings) expect(onIssue[0]!.body).toContain(f);
+    expect(onIssue[0]!.body).not.toContain("]()");
+  });
 });

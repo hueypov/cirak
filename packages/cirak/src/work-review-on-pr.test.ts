@@ -32,10 +32,13 @@ const fakeForge = (posted: Array<Posted>, failOn: ReadonlyArray<number>) => {
     issues: no,
     comment: (_repo: Repo, n: number, body: string) => {
       if (failOn.includes(n)) return Effect.fail(new ForgeError({ operation: "comment", why: "GitHub failed (502)" }));
-      id += 1;
-      const url = `https://github.com/acme/web/pull/${n}#issuecomment-${id}`;
-      posted.push({ n, body, url });
-      return Effect.succeed({ url });
+      // Record only when the effect runs, so a test fails if the caller builds the post but never yields it.
+      return Effect.sync(() => {
+        id += 1;
+        const url = `https://github.com/acme/web/pull/${n}#issuecomment-${id}`;
+        posted.push({ n, body, url });
+        return { url };
+      });
     },
     closeIssue: no,
     setLabel: () => Effect.void,
@@ -208,7 +211,8 @@ describe("review results go on the PR", () => {
     expect(value.last).toBe("ReviewFailed");
     expect(logs.some((l) => /warn/i.test(l.level))).toBe(true);
     const onIssue = posted.filter((p) => p.n === ISSUE);
-    expect(onIssue.some((p) => p.body === value.full)).toBe(true);
+    expect(onIssue).toHaveLength(1);
+    expect(onIssue[0]!.body).toBe(value.full);
   });
 
   it("p9: when GitHub fails the issue comment, the event is kept and a warning is logged", async () => {
