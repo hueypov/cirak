@@ -336,9 +336,8 @@ export const issueLineOf = (event: Event, lane: Lane, pr: number, url: string): 
 
 /**
  * Keeps one event, then leaves its comment and label. GitHub failing to take those never undoes the event.
- * If the PR comment fails, or its permalink is empty, the full review text falls back onto the issue so the
- * owner is never left with `on [#n]()`. One move awaits its own PR then issue posts in order; concurrent
- * moves share no queue, so cross-move issue order is best-effort.
+ * If the PR comment fails, the full review text falls back onto the issue. One move awaits its own PR then
+ * issue posts in order; concurrent moves share no queue, so cross-move issue order is best-effort.
  */
 export const move = (t: Target, kept: Kept, event: Event) =>
   Effect.gen(function* () {
@@ -353,13 +352,11 @@ export const move = (t: Target, kept: Kept, event: Event) =>
         yield* forge.comment(t.repo, t.issue, full);
       } else {
         const onPr = yield* forge.comment(t.repo, pr, full).pipe(Effect.result);
-        const url = onPr._tag === "Success" ? onPr.success.url.trim() : "";
-        if (onPr._tag === "Failure" || url === "") {
-          const why = onPr._tag === "Failure" ? onPr.failure.why : "comment has no permalink";
-          yield* Effect.logWarning(`kept ${event._tag}, but GitHub did not take the note: ${why}`);
+        if (onPr._tag === "Failure") {
+          yield* Effect.logWarning(`kept ${event._tag}, but GitHub did not take the note: ${onPr.failure.why}`);
           yield* forge.comment(t.repo, t.issue, full);
         } else {
-          yield* forge.comment(t.repo, t.issue, issueLineOf(event, next.lane, pr, url));
+          yield* forge.comment(t.repo, t.issue, issueLineOf(event, next.lane, pr, onPr.success.url));
         }
       }
       yield* forge.setLabel(t.repo, t.issue, labelOf(next.lane), LABEL_PREFIX);
