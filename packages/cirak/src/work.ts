@@ -101,14 +101,34 @@ const briefOn = (lane: Lane): { readonly criteria: ReadonlyArray<{ readonly id: 
   return null;
 };
 
-/** Criterion grades stored on the review. Failed rows always print; passed judged lines need the brief (mutants pin the empty case). */
+/** The PR on this lane (or under fixing / from / then), or null when the work still has none. */
+const prOn = (lane: Lane): number | null => {
+  if ("pr" in lane && lane.pr !== null && lane.pr !== undefined) return lane.pr;
+  if (lane._tag === "Exam" && lane.redo !== null) return lane.redo.pr;
+  if (lane._tag === "TestFindings") return lane.fixing.pr;
+  if (lane._tag === "AwaitDecision" && "pr" in lane.review) return lane.review.pr ?? null;
+  if (lane._tag === "Parked") return prOn(lane.from);
+  return null;
+};
+
+/**
+ * Criterion words inside a grade bullet: nest continuation lines so a criterion's own `1.` / `2.`
+ * Markdown cannot form a second top-level numbered list beside findings and advice.
+ */
+const gradeCriterion = (text: string): string => `: ${text.replace(/\n/g, "\n  ")}`;
+
+/**
+ * Criterion grades on a review that has a PR. No-PR work keeps today's issue text without a Grades
+ * section. Failed rows always print; passed judged lines need the brief (mutants pin the empty case).
+ */
 const gradesOf = (event: Event, lane: Lane): string => {
+  if (prOn(lane) === null) return "";
   if (event._tag === "ReviewFailed" && event.rows?.length) {
     const criteria = briefOn(lane)?.criteria ?? [];
     return `\n\nGrades:\n${event.rows
       .map((r) => {
         const text = criteria.find((c) => c.id === r.id)?.text;
-        return `- ${r.id} v${r.version} ${r.grade}${text ? `: ${text}` : ""}`;
+        return `- ${r.id} v${r.version} ${r.grade}${text ? gradeCriterion(text) : ""}`;
       })
       .join("\n")}`;
   }
@@ -118,7 +138,7 @@ const gradesOf = (event: Event, lane: Lane): string => {
     return `\n\nGrades:\n${event.judged
       .map((j) => {
         const text = criteria.find((c) => c.id === j.id)?.text;
-        return `- ${j.id} v${j.version}${text ? `: ${text}` : ""}`;
+        return `- ${j.id} v${j.version}${text ? gradeCriterion(text) : ""}`;
       })
       .join("\n")}`;
   }
@@ -254,10 +274,11 @@ export const commentOf = (event: Event, lane: Lane): string => {
   })();
   const parked = lane._tag === "Parked" ? "\n\nNeeds you: say **resume** in your chat when it can go on." : "";
   const round = "round" in lane && lane.round > 0 ? ` (fix round ${lane.round})` : "";
-  // Only review bodies with numbered lines put the round on its own last line; other comments keep the old suffix.
-  const reviewLines =
+  // Reviews on a PR: round on its own last line so numbered findings/advice stay whole. No-PR reviews and
+  // every other event keep the old suffix on the body's last line (c3 / c14).
+  const reviewBody =
     (event._tag === "ReviewPassed" && !event.carried) || event._tag === "ReviewFailed" || event._tag === "ExamReviewed";
-  const end = round === "" ? "" : reviewLines && line.includes("\n") ? `\n${round}` : round;
+  const end = round === "" ? "" : reviewBody && prOn(lane) !== null && line.includes("\n") ? `\n${round}` : round;
   return `**çırak** · ${line}${parked}${end}`;
 };
 
@@ -268,20 +289,13 @@ export const commentOf = (event: Event, lane: Lane): string => {
 const reviewExamRedo = (event: Extract<Event, { _tag: "ExamRedo" }>): boolean =>
   event.owner !== true && event.findings !== undefined;
 
-/** The PR a review event's full comment belongs on, or null to keep it on the issue. Uses the lane the review ran on. */
+/**
+ * The PR a review event's full comment belongs on, or null to keep it on the issue.
+ * Uses the lane the review ran on. A carried ReviewPassed stays on the issue; only a
+ * review-made ExamRedo with structured findings goes to the exam PR.
+ */
 export const reviewPrOf = (event: Event, lane: Lane): number | null => {
-  const pr =
-    "pr" in lane && lane.pr !== null && lane.pr !== undefined
-      ? lane.pr
-      : lane._tag === "Exam" && lane.redo !== null
-        ? lane.redo.pr
-        : lane._tag === "TestFindings"
-          ? lane.fixing.pr
-          : lane._tag === "AwaitDecision" && "pr" in lane.review
-            ? lane.review.pr
-            : lane._tag === "Parked"
-              ? reviewPrOf(event, lane.from)
-              : null;
+  const pr = prOn(lane);
   if (pr === null) return null;
   switch (event._tag) {
     case "ReviewPassed":
@@ -320,7 +334,11 @@ export const issueLineOf = (event: Event, lane: Lane, pr: number, url: string): 
   return `**çırak** · ${line}${parked}${end}`;
 };
 
-/** Keeps one event, then leaves its comment and label. GitHub failing to take those never undoes the event. */
+/**
+ * Keeps one event, then leaves its comment and label. GitHub failing to take those never undoes the event.
+ * One move awaits its own PR then issue posts in order; concurrent moves share no queue, so cross-move
+ * issue order is best-effort once both finishes.
+ */
 export const move = (t: Target, kept: Kept, event: Event) =>
   Effect.gen(function* () {
     const store = yield* Store;

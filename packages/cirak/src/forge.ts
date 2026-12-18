@@ -9,6 +9,7 @@ import { SettingGroup } from "@kalfa/config";
 import * as GitHub from "@kalfa/github";
 import * as GitHubLive from "@kalfa/github/live";
 import * as GitHubSettings from "@kalfa/github/Settings";
+import { NodeServices } from "@effect/platform-node";
 import { Context, Effect, Layer, Redacted, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import type { ReadyToMerge } from "./ready.ts";
@@ -271,4 +272,6 @@ export const layer = Layer.effect(Forge, make).pipe(
   ),
   Layer.provide(FetchHttpClient.layer),
   Layer.provide(SettingGroup.layer(App, { version: "0.0.0" })),
+  // Path / FileSystem for settings load: callers (and adapter tests) need not supply NodeServices themselves.
+  Layer.provide(NodeServices.layer),
 );
