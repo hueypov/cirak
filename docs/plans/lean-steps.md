@@ -89,7 +89,7 @@ and ends the literal-`\n` problem for good.
 
 ## Order of work
 
-1. ✅ Lean runner (`claude -p` / `codex exec`, forms, resume-once, budget, cost stream) with a fake runner for tests. `codex exec` is not built yet: a lean step on Codex fails cleanly and its backup runs.
+1. ✅ Lean runner (`claude -p` / `codex exec`, forms, resume-once, budget, cost stream) with a fake runner for tests. A lean run on Codex (`codex exec`, built 2026-12-18) only reads, in its read-only sandbox; its form is made strict (every key required, optional ones nullable) and read back loose. Codex reports tokens but no price and has no dollar cap, so `budget` does not bind there.
 2. ✅ Review on it (pack + gate). Try it on one IngredientScanner issue.
 3. ✅ Triage and Plan on it.
 4. ✅ Code pushes and opens the PR; build and fix briefs shrink.
