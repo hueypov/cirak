@@ -154,10 +154,9 @@ describe("review results on the PR: the review's fifth findings", () => {
     const onIssue = on(posted, ISSUE);
     expect(onIssue).toHaveLength(1);
     const body = onIssue[0]!.body;
-    expect(body).toContain("aaaaaaa");
-    expect(body).toContain("bbbbbbb");
-    // The reason: only the default branch moved, and the reviewed diff is the same at the new head.
-    expect(body).toMatch(/\bmain\b|default branch/i);
-    expect(body).toMatch(/\bdiff\b|replay/i);
+    expect(body).toContain("Review carried from aaaaaaa to bbbbbbb");
+    // Full reason: not a shortened "(main diff)" stand-in that still matches loose keyword checks.
+    expect(body).toContain("only main moved under it");
+    expect(body).toContain("the reviewed diff replays to exactly this head");
   });
 });

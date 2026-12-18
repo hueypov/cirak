@@ -281,12 +281,10 @@ describe("review results go on the PR, after the review's findings", () => {
     );
     const onPr = on(posted, 12);
     expect(onPr).toHaveLength(1);
-    const lines = onPr[0]!.body.split("\n").map((l) => l.trim());
-    expect(lines).toContain("1. the parser drops the last line");
-    expect(lines).toContain("2. the label is never set");
-    expect(lines).toContain("3. no test covers the empty case");
-    expect(lines).toContain("4. name the helper better");
-    expect(lines).toContain("5. split the long function");
+    // Contiguous ordered block: membership alone would accept a reordered list whose markers still match.
+    expect(onPr[0]!.body).toContain(
+      "1. the parser drops the last line\n2. the label is never set\n3. no test covers the empty case\n\nAdvice, not blocking:\n4. name the helper better\n5. split the long function",
+    );
   });
 
   it("p9: the issue line for a failed review gives the real count, 3 findings, and a Markdown link to the PR comment", async () => {

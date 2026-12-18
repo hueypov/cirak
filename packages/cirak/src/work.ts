@@ -336,8 +336,8 @@ export const issueLineOf = (event: Event, lane: Lane, pr: number, url: string): 
 
 /**
  * Keeps one event, then leaves its comment and label. GitHub failing to take those never undoes the event.
- * One move awaits its own PR then issue posts in order; concurrent moves share no queue, so cross-move
- * issue order is best-effort once both finishes.
+ * If the PR comment fails, the full review text falls back onto the issue. One move awaits its own PR then
+ * issue posts in order; concurrent moves share no queue, so cross-move issue order is best-effort.
  */
 export const move = (t: Target, kept: Kept, event: Event) =>
   Effect.gen(function* () {
