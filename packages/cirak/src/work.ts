@@ -54,7 +54,7 @@ import {
 import { deviationsText, prBodyOf, type Report } from "./report.ts";
 import { eventOfPlan, eventOfTriage, MAX_OTHERS, packIntake, planForm, planPrompt, triageForm, triagePrompt } from "./intake.ts";
 import { briefOf as reviewBriefOf, decisionsOf, gateReview, packReview, readSheet, reviewForm, reviewPrompt, ruleOf, type Ticket, verdictOf } from "./review.ts";
-import { foundOf, type Found, mergedOf, modeOf, NONE, type RatingWord, talliesOf } from "./ratings.ts";
+import { foundOf, type Found, mergedOf, modeOf, noiseOf, NONE, type RatingWord, talliesOf } from "./ratings.ts";
 import { KINDS, rubricFor } from "./rubric.ts";
 import { type AgentStep, type Config, rulesOf, type Target as T3Target, targetOf } from "./config.ts";
 import { Forge, ForgeError, type Repo } from "./forge.ts";
@@ -459,6 +459,8 @@ const tryOr = <A>(f: () => A) => Effect.try({ try: f, catch: (e) => (e instanceo
 /** The review, run lean: pack, gate, one reviewer (tea runs one; a focus is only an option there), its form as the lane's event. */
 const review = (t: Target, lane: Extract<Lane, { _tag: "Review" }>, issue: { title: string; body: string }, events: ReadonlyArray<Event>) =>
   Effect.gen(function* () {
+    const store = yield* Store;
+    const noise = noiseOf(t.issue, events, yield* store.ratings(t.repo).pipe(Effect.mapError((e) => e.why)));
     const pack = yield* tryOr(() =>
       packReview(t.root, {
         issue: { number: t.issue, title: issue.title, body: issue.body },
@@ -471,6 +473,7 @@ const review = (t: Target, lane: Extract<Lane, { _tag: "Review" }>, issue: { tit
         deviations: [...lane.brief.deviations, ...(lane.brief.notes ?? [])],
         decisions: decisionsOf(events),
         checks: t.config.checks.map((c) => c.name),
+        noise,
       }),
     );
     const stop = gateReview(pack);
@@ -827,6 +830,8 @@ const reviewExam = (t: Target, lane: Extract<Lane, { _tag: "ExamReview" }>, issu
     if (checked._tag === "Red") return { _tag: "ExamRedo", note: `the checks failed on the rule changes:\n${checked.output}` } satisfies Event;
     if (checked._tag === "MainRed") return { _tag: "Stuck", reason: `main is already red: ${checked.name} fails on the default branch too.\n\n${checked.output}` } satisfies Event;
     if (checked._tag === "Broken") return { _tag: "Stuck", reason: checked.why } satisfies Event;
+    const store = yield* Store;
+    const noise = noiseOf(t.issue, events, yield* store.ratings(t.repo).pipe(Effect.mapError((e) => e.why)));
     const pack = yield* tryOr(() =>
       packReview(t.root, {
         issue: { number: t.issue, title: issue.title, body: issue.body },
@@ -837,6 +842,7 @@ const reviewExam = (t: Target, lane: Extract<Lane, { _tag: "ExamReview" }>, issu
         deviations: [],
         decisions: decisionsOf(events),
         checks: t.config.checks.map((c) => c.name),
+        noise,
       }),
     );
     const stop = gateReview(pack);
