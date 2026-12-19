@@ -13,7 +13,7 @@ import { EntryId, Ledger, Revision } from "@kalfa/ledger";
 import * as SqliteLedger from "@kalfa/ledger/sqlite";
 import { Context, Effect, Layer, Schema, Stream } from "effect";
 import { type Repo, repoText } from "./forge.ts";
-import { apply, Event, type Lane, type Rules, start } from "./lane.ts";
+import { apply, Event, fold, type Lane, Refused, type Rules, start } from "./lane.ts";
 import type { Lease } from "./lock.ts";
 import { home } from "./home.ts";
 import { Rating } from "./ratings.ts";
@@ -32,7 +32,8 @@ export const Spend = Schema.Struct({
 });
 export type Spend = typeof Spend.Type;
 
-export type Kept = { readonly lane: Lane; readonly events: ReadonlyArray<Event>; readonly revision: number };
+const legacy = Symbol("rules for the unsaved prefix");
+export type Kept = { readonly [legacy]?: Rules; readonly lane: Lane; readonly events: ReadonlyArray<Event>; readonly revision: number };
 
 export class StoreError extends Schema.TaggedError<StoreError>()("StoreError", { why: Schema.String }) {
   override get message() {
@@ -104,6 +105,48 @@ const Hold = Schema.Struct({
 const decodeHold = Schema.decodeUnknownSync(Hold);
 const encodeEvent = Schema.encodeSync(Event);
 
+const SavedRules = Schema.Struct({
+  rounds: Schema.Int,
+  askBeforeShip: Schema.Boolean,
+  testsFirst: Schema.Boolean,
+  mutation: Schema.Boolean,
+});
+const decodeSettings = Schema.decodeUnknownSync(Schema.Struct({
+  rules: Schema.optionalKey(SavedRules),
+  prefixRules: Schema.optionalKey(SavedRules),
+}));
+
+/** config.ts allows 0–20 fixes. Mutation requires a test command. */
+function* alternatives(current: Rules) {
+  const limits = new Set([current.rounds, ...Array.from({ length: 21 }, (_, i) => i)]);
+  for (const rounds of limits) {
+    for (const askBeforeShip of [current.askBeforeShip, !current.askBeforeShip]) {
+      for (const testsFirst of [current.testsFirst, !current.testsFirst]) {
+        for (const mutation of [current.mutation, !current.mutation]) {
+          if (testsFirst || !mutation) yield { rounds, askBeforeShip, testsFirst, mutation };
+        }
+      }
+    }
+  }
+}
+
+/** Only old streams need inference. One set of rules must explain the entire history. */
+const recover = (events: ReadonlyArray<Event>, current: Rules) => {
+  try {
+    return { lane: fold(events, current), rules: current };
+  } catch (original) {
+    if (!(original instanceof Refused)) throw original;
+    for (const rules of alternatives(current)) {
+      try {
+        return { lane: fold(events, rules), rules };
+      } catch (error) {
+        if (!(error instanceof Refused)) throw error;
+      }
+    }
+    throw original;
+  }
+};
+
 const make = Effect.gen(function* () {
   const ledger = yield* Ledger;
 
@@ -114,9 +157,22 @@ const make = Effect.gen(function* () {
       Effect.flatMap((entries) =>
         Effect.try({
           try: () => {
-            const events = [...entries].map((entry) => decodeEvent({ _tag: entry.type, ...(entry.body as object) }));
-            const lane = events.reduce<Lane>((at, event) => apply(at, event, rules), start);
-            return { lane, events, revision: entries.length === 0 ? 0 : [...entries].at(-1)!.revision };
+            const rows = [...entries];
+            const events = rows.map((entry) => decodeEvent({ _tag: entry.type, ...(entry.body as object) }));
+            const revision = rows.at(-1)?.revision ?? 0;
+            const settings = rows.map((entry) => decodeSettings(entry.body));
+            const first = settings.findIndex((entry) => entry.rules !== undefined);
+            if (first === -1 && events.length > 0) {
+              const recovered = recover(events, rules);
+              return { lane: recovered.lane, events, revision, [legacy]: recovered.rules };
+            }
+            const prefix = settings[first]?.prefixRules;
+            const lane = events.reduce<Lane>((at, event, index) => {
+              const saved = index < first ? prefix : settings[index]!.rules;
+              if (!saved) throw new Error("missing recorded lane rules");
+              return apply(at, event, saved);
+            }, start);
+            return { lane, events, revision };
           },
           catch: (e) => new StoreError({ why: `the lane on the ledger does not fold: ${e instanceof Error ? e.message : e}` }),
         }),
@@ -129,7 +185,9 @@ const make = Effect.gen(function* () {
         try: () => apply(kept.lane, event, rules),
         catch: (e) => new StoreError({ why: e instanceof Error ? e.message : String(e) }),
       });
-      const { _tag, ...body } = encodeEvent(event) as { _tag: string };
+      const { _tag, ...fields } = encodeEvent(event) as { _tag: string };
+      const prefixRules = kept[legacy];
+      const body = { ...fields, rules, ...(prefixRules && { prefixRules }) };
       const placed = yield* ledger
         .append(streamOf(repo, issue), EntryId.make(`${kept.events.length + 1}-${_tag}`), { type: _tag, body }, {
           expectedRevision: Revision.make(kept.revision),
