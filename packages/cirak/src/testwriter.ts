@@ -347,13 +347,20 @@ export const resultsOf = (report: Report, tests: ReadonlyArray<Named>): Readonly
   });
 
 /**
- * The runner's diagnostic from a vitest JSON report (file messages and assertion failures), or the terminal output when
- * the report holds none. Vitest's JSON-only command often prints only `JSON report written to …`. Pure.
+ * The runner's diagnostic from a vitest JSON report, or the terminal output when the report holds none.
+ * When `of` names the failing draft, only those files' JSON `message` counts — never another file's assertion — so a
+ * load/syntax error that only appears on the terminal is not hidden. Without `of`, file messages and named-test
+ * failure messages are both used. Pure.
  */
-export const diagnosticOf = (report: Report, output: string): string => {
+export const diagnosticOf = (report: Report, output: string, of?: ReadonlyArray<string>): string => {
+  const focused = of !== undefined && of.length > 0;
+  const files = focused
+    ? report.testResults.filter((f) => of.some((p) => f.name === p || f.name.endsWith(`/${p}`)))
+    : report.testResults;
   const parts: string[] = [];
-  for (const file of report.testResults) {
+  for (const file of files) {
     if ((file.message ?? "").trim()) parts.push(file.message!.trim());
+    if (focused) continue;
     for (const a of file.assertionResults) {
       for (const m of a.failureMessages ?? []) {
         if (m.trim()) parts.push(m.trim());
@@ -362,6 +369,19 @@ export const diagnosticOf = (report: Report, output: string): string => {
   }
   return parts.join("\n\n") || output;
 };
+
+/**
+ * Paths among `paths` whose file still failed to load for a reason other than missing code (empty assertionResults,
+ * failed status, message not WAITS_ON_CODE). A findings retry must not advance while any retained writer file is still
+ * in this state. Pure.
+ */
+export const loadBroke = (report: Report, paths: ReadonlyArray<string>): ReadonlyArray<string> =>
+  paths.filter((path) => {
+    const file = report.testResults.find((r) => r.name === path || r.name.endsWith(`/${path}`));
+    if (file === undefined || file.assertionResults.length > 0) return false;
+    if (file.status !== undefined && file.status !== "failed") return false;
+    return !WAITS_ON_CODE.test(file.message ?? "");
+  });
 
 /** The surprises, in the order the first is named: a bug today, a test too weak, no test. */
 export const SURPRISES = ["fails_on_base", "already_passes", "cannot_test"] as const;
