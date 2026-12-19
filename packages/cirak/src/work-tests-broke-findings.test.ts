@@ -215,7 +215,9 @@ describe("a writer's broken test goes back with its real error, and stays safe",
     expect(lane.reason).toContain(DIAG);
   });
 
-  it("p2: a ReferenceError thrown inside a named test goes back to the writer with its error; an assertion red and a missing-code red still advance", async () => {
+  // Owner decision (issue #64, review round 1): a named test that ran and failed is red whatever it threw, as tea
+  // (frozen/packages/pipeline/src/stages/test-writer/results.ts:7). Only a file that did not load goes back.
+  it("p2: a ReferenceError thrown inside a named test reads red and advances, as an assertion red and a missing-code red do", async () => {
     const runOnce = async (forms: ReadonlyArray<unknown>) => {
       const w = world();
       const t: Target = { repo, issue: ISSUE, root: w.root, config: configOf(w.runner) };
@@ -228,10 +230,10 @@ describe("a writer's broken test goes back with its real error, and stays safe",
       );
     };
 
-    const thrown = await runOnce([draft("src/x.test.ts", body("@throws")), draft("src/x.test.ts", body("@throws", "// two\n"))]);
-    expect(tags(thrown.kept)).not.toContain("TestsWritten");
-    expect(thrown.prompts.length).toBeGreaterThanOrEqual(2);
-    expect(thrown.prompts[1]).toContain(DIAG);
+    const thrown = await runOnce([draft("src/x.test.ts", body("@throws"))]);
+    expect(tags(thrown.kept)).toContain("TestsWritten");
+    expect(tags(thrown.kept)).not.toContain("TestsBroke");
+    expect(thrown.kept.lane._tag).toBe("Build");
 
     const asserted = await runOnce([draft("src/x.test.ts", body("@asserts"))]);
     expect(tags(asserted.kept)).toContain("TestsWritten");

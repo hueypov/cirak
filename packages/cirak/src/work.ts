@@ -216,7 +216,9 @@ export const commentOf = (event: Event, lane: Lane): string => {
       case "TestsRedo":
         return `Tests sent back to the writer: ${event.note}`;
       case "TestsBroke":
-        return `The writer's tests did not run (crashed or failed to load); back to the writer:\n\n${event.output}`;
+        return lane._tag === "Parked"
+          ? `The writer's tests did not run again (crashed or failed to load), so the lane parked:\n\n${event.output}`
+          : `The writer's tests did not run (crashed or failed to load); back to the writer:\n\n${event.output}`;
       case "Mutated":
         return `Mutation at ${short(event.sha)}: ${event.found} mutants on the added lines, ${event.ran} run, ${event.killed} killed, ${event.compileErrors} rejected by the typecheck.${event.known ? ` ${event.known} lived that were already answered.` : ""}${
           event.survived.length ? `\n\n${event.survived.length} lived, so a bug like them would pass too. The test writer answers each:\n${event.survived.map((m) => `- ${mutantText(m)}`).join("\n")}` : ""

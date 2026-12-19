@@ -324,21 +324,8 @@ export type Result = typeof Result.Type;
 const WAITS_ON_CODE = /Cannot find module|Failed to (resolve|load)|does not provide an export|is not exported|ERR_MODULE_NOT_FOUND/;
 
 /**
- * A runtime error thrown inside a named test (TDZ, TypeError, …): the writer's own bug, not the intended assertion red.
- * Those get no result so the lane sends the draft back with the diagnostic.
- */
-const WRITER_CRASH = /^(ReferenceError|TypeError|SyntaxError|RangeError|EvalError|URIError)\b/;
-
-/** Whether a named test's failure messages are a writer crash rather than an assertion failure. Pure. */
-const isWriterCrash = (messages: ReadonlyArray<string> | null | undefined): boolean => {
-  const text = (messages ?? []).join("\n").trim();
-  return text.length > 0 && WRITER_CRASH.test(text);
-};
-
-/**
- * Each named test's result in a report: red when it failed an assertion, or its file did not load for want of code;
- * green when it passed. A test the report does not hold, a file that failed to load for another reason, or a named test
- * that threw a runtime error (the writer's own crash) gets none. Pure.
+ * Each named test's result in a report: red when it failed, or its file did not load for want of code; green when it
+ * passed. A test the report does not hold, or a file that failed to load for another reason, gets none. Pure.
  */
 export const resultsOf = (report: Report, tests: ReadonlyArray<Named>): ReadonlyArray<{ readonly property: string; readonly result: Result }> =>
   tests.flatMap((test): ReadonlyArray<{ readonly property: string; readonly result: Result }> => {
@@ -352,11 +339,8 @@ export const resultsOf = (report: Report, tests: ReadonlyArray<Named>): Readonly
     });
     if (found !== undefined) {
       if (found.status === "passed") return [{ property: test.property, result: "green" }];
-      if (found.status === "failed") {
-        // A ReferenceError (or similar) inside the test body is not the red a `new` property is meant to show.
-        if (isWriterCrash(found.failureMessages)) return [];
-        return [{ property: test.property, result: "red" }];
-      }
+      // A test that ran and failed is red, whatever it threw, as tea: frozen/packages/pipeline/src/stages/test-writer/results.ts:7.
+      if (found.status === "failed") return [{ property: test.property, result: "red" }];
       return [];
     }
     return file.assertionResults.length === 0 && WAITS_ON_CODE.test(file.message ?? "") ? [{ property: test.property, result: "red" }] : [];
