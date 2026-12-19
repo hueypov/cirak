@@ -1544,25 +1544,46 @@ export const fixed = (t: Target, at: string, report: Report) =>
   });
 
 /**
+ * The event index of the review a rating should bind to: for a carried ReviewPassed, walk each `carried` SHA back to
+ * the non-carried original, matching advice and judged so two reviews that shared a commit stay distinct. Pure.
+ */
+const ratingAt = (events: ReadonlyArray<Event>, from: number): number => {
+  let at = from;
+  const seen = new Set<number>();
+  while (!seen.has(at)) {
+    seen.add(at);
+    const review = events[at];
+    if (review?._tag !== "ReviewPassed" || review.carried === undefined) return at;
+    const carried = review.carried;
+    const advice = JSON.stringify(review.advice ?? []);
+    const judged = JSON.stringify(review.judged ?? []);
+    const prev = events.findLastIndex(
+      (e, i) =>
+        i < at &&
+        e._tag === "ReviewPassed" &&
+        e.sha === carried &&
+        JSON.stringify(e.advice ?? []) === advice &&
+        JSON.stringify(e.judged ?? []) === judged,
+    );
+    if (prev < 0) return at;
+    at = prev;
+  }
+  return from;
+};
+
+/**
  * The owner's rating of finding `finding` (from 1) of the lane's last review: "fix" or "noise". A done-when row that was
  * not met is not a rule's finding, and is not rated. A carried review keeps the original event's rating identity, so a
- * corrected rating replaces the prior one for that point.
+ * corrected rating replaces the prior one for that point after any number of carries.
  */
 export const rate = (t: Target, finding: number, as: RatingWord) =>
   Effect.gen(function* () {
     const store = yield* Store;
     const kept = yield* store.read(t.repo, t.issue, rulesOf(t.config));
-    let at = kept.events.findLastIndex((e) => e._tag === "ReviewFailed" || (e._tag === "ReviewPassed" && (e.advice?.length ?? 0) > 0));
-    let review = kept.events[at];
-    if (!review) return yield* refuse(`issue #${t.issue} has no review finding to rate`);
-    if (review._tag === "ReviewPassed" && review.carried !== undefined) {
-      const carried = review.carried;
-      const origin = kept.events.findIndex((e) => e._tag === "ReviewPassed" && e.sha === carried && e.carried === undefined);
-      if (origin >= 0) {
-        at = origin;
-        review = kept.events[at]!;
-      }
-    }
+    const last = kept.events.findLastIndex((e) => e._tag === "ReviewFailed" || (e._tag === "ReviewPassed" && (e.advice?.length ?? 0) > 0));
+    if (last < 0) return yield* refuse(`issue #${t.issue} has no review finding to rate`);
+    const at = ratingAt(kept.events, last);
+    const review = kept.events[at]!;
     const findings =
       review._tag === "ReviewFailed" ? [...review.findings, ...(review.advice ?? [])] : review._tag === "ReviewPassed" ? (review.advice ?? []) : [];
     const text = findings[finding - 1];
