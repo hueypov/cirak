@@ -11,6 +11,18 @@ run = ["pnpm", "--filter", "@hueypov/cirak", "typecheck"]
 name = "test"
 run = ["pnpm", "--filter", "@hueypov/cirak", "test"]
 
+[[checks.run]]
+name = "gitleaks"
+# Scan the committed tree. The local install has already populated node_modules.
+run = ["bash", "-c", '''
+set -euo pipefail
+tree=$(mktemp -d)
+trap 'rm -rf "$tree"' EXIT
+git archive HEAD | tar -xf - -C "$tree"
+cd "$tree"
+gitleaks dir . --redact --no-banner --exit-code 1
+''']
+
 [tests]
 run = ["pnpm", "--filter", "@hueypov/cirak", "exec", "vitest", "run", "--reporter=json", "--outputFile={out}"]
 
