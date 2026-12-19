@@ -1,8 +1,4 @@
-/**
- * GitHub's CI on the PR, read from the check runs on its head. çırak's own checks ran on this machine before the PR
- * was opened; CI runs what only GitHub has (other OSes, secrets, deploy previews). Ship merges only when it is green,
- * or when the repo has none.
- */
+/** Hosted check runs and the combined verdict for repos that run checks locally. */
 import { spawnSync } from "node:child_process";
 import { type Repo, repoText } from "./forge.ts";
 import type { Verdict } from "./local-checks.ts";

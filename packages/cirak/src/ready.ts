@@ -1,7 +1,7 @@
 /**
  * "Ready to merge" as a value that can only exist with its proof. Ship merges only a `ReadyToMerge`, and the only way
  * to make one is `readyToMerge`, which checks the proof: the PR is still at the commit checks and review passed, and
- * the review passed every done-when line at its current version, GitHub's CI there is green (or the repo has none),
+ * the review passed every done-when line at its current version, CI there is green (or hosted CI is absent),
  * and the head was tested on main as main is now (tea's second brand, `OnMain`: a straight merge never lands a head
  * that was not tested with what landed on main since). A summary word ("passed") is never trusted.
  */
@@ -21,7 +21,7 @@ export type Proof = {
   readonly judged: ReadonlyArray<Judged>;
   /** The PR's head on GitHub now. */
   readonly head: string;
-  /** GitHub's CI at `head`: it must be green, or the repo must have none. */
+  /** The joined verdict at `head`. Only hosted CI can return None. */
   readonly ci: Ci["_tag"];
   /** The main `head` was tested on (its merge base with main), and main's tip now: tea's `Main`. They must be one commit. */
   readonly tested: string;

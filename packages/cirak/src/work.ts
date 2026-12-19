@@ -13,7 +13,8 @@ import { mutantText, placeIn } from "./mutant.ts";
 import { diagnosticOf, fileProblems, findingProperties, includedBy, loadBroke, readRun, readWritten, resultsOf, saidOf, SURPRISE_WORDS, writerForm, writerPrompt } from "./testwriter.ts";
 import { overviewOf } from "./overview.ts";
 import { addedLines } from "./exam.ts";
-import { type Ci, ciOf, redText } from "./ci.ts";
+import { checkHead, localAt } from "./local-checks.ts";
+import { type Ci, ciOf, githubVerdict, joinedVerdict, redText } from "./ci.ts";
 import { approvalOf, CODEOWNERS_FILES, ownerRulesOf } from "./codeowners.ts";
 import { examCriteria, examForm, examPrompt, examReasons, isRuleOf, readExam } from "./exam.ts";
 import { criteriaOf, listOf } from "./criteria.ts";
@@ -580,10 +581,36 @@ const CI_WATCH_MS = 8 * 60_000;
 /** A repo with workflows that has no check run on the PR this long after it was pushed runs none on PRs. */
 const CI_START_MS = 2 * 60_000;
 
-/** Watches GitHub's CI at `sha` until it is green or red, or the watch ends. A repo with no workflows has none. */
-const watchCi = (t: Target, sha: string) =>
+/** One local run per watch. Only GitHub can make progress while we wait. */
+const watchCi = (t: Target, pr: number, sha: string) =>
   Effect.gen(function* () {
     const forge = yield* Forge;
+    const mode = t.config.github;
+    if (mode !== null) {
+      const run = yield* checkHead(t.root, t.repo, pr, sha, t.config);
+      if (run.statusWarning) yield* Effect.logWarning(run.statusWarning);
+      if (run.why) yield* Effect.logWarning(run.why);
+      const local = localAt([run], sha);
+      const started = Date.now();
+      for (;;) {
+        const evidence = mode === "none" || !forge.githubChecks ? null :
+          yield* forge.githubChecks(t.repo, pr, sha).pipe(Effect.orElseSucceed(() => null));
+        const github = mode === "none" ? null : githubVerdict(evidence, mode);
+        switch (joinedVerdict(local, github)) {
+          case "green": return { _tag: "Green" } satisfies Ci;
+          case "red": {
+            const failures = run.results.filter((r) => r.state === "red").map((r) => r.name);
+            if (github === "red") failures.push("GitHub checks on PR #" + pr);
+            return { _tag: "Red", failed: [], output: "Failed: " + failures.join(", ") } as const;
+          }
+          case "stuck": return { _tag: "Stuck", reason: "Incomplete or unreadable GitHub checks on PR #" + pr } as const;
+          case "pending":
+            if (local === "pending" || Date.now() - started >= CI_WATCH_MS)
+              return { _tag: "Pending", names: [run.why ?? "waiting for selected GitHub checks"] } satisfies Ci;
+            yield* Effect.sleep(CI_POLL);
+        }
+      }
+    }
     const workflows = yield* tryOr(() => {
       fetchBase(t.root);
       return onBase(t.root, ".github/workflows");
@@ -686,7 +713,7 @@ const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, S
     if (lane._tag === "ExamReview") return yield* move(t, kept, yield* reviewExam(t, lane, yield* forge.issue(t.repo, t.issue), kept.events));
     if (lane._tag === "ExamMerge") {
       const done = yield* mergeExam(t, lane, guard);
-      return done === null ? { waiting: `GitHub's CI is still running on the rule changes' PR #${lane.pr}` } : yield* move(t, kept, done);
+      return done === null ? { waiting: `CI is pending on the rule changes' PR #${lane.pr}` } : yield* move(t, kept, done);
     }
     if (lane._tag === "Tests") {
       const issue = yield* forge.issue(t.repo, t.issue);
@@ -709,10 +736,11 @@ const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, S
         return { tip: baseTip(t.root), tested: testedOn(t.root, lane.sha) };
       });
       if (main.tested !== main.tip) return yield* move(t, kept, { _tag: "MainMoved" });
-      const ci = yield* watchCi(t, lane.sha);
-      if (ci._tag === "Red") return yield* move(t, kept, { _tag: "CiFailed", sha: lane.sha, output: redText(t.root, t.repo, ci.failed) });
+      const ci = yield* watchCi(t, lane.pr, lane.sha);
+      if (ci._tag === "Stuck") return yield* move(t, kept, ci);
+      if (ci._tag === "Red") return yield* move(t, kept, { _tag: "CiFailed", sha: lane.sha, output: "output" in ci ? ci.output : redText(t.root, t.repo, ci.failed) });
       if (ci._tag === "Pending")
-        return { waiting: `GitHub's CI is still running on #${lane.pr}${ci.names.length ? `: ${ci.names.join(", ")}` : ""}` };
+        return { waiting: `CI is pending on #${lane.pr}${ci.names.length ? `: ${ci.names.join(", ")}` : ""}` };
       const asked = yield* approvalAt(t, lane.pr, lane.sha, lane.approved).pipe(Effect.result);
       if (asked._tag === "Failure") return yield* move(t, kept, { _tag: "Stuck", reason: `could not tell whose yes the merge needs: ${asked.failure}` });
       const { exam, approval } = asked.success;
@@ -914,12 +942,15 @@ const mergeExam = (t: Target, lane: Extract<Lane, { _tag: "ExamMerge" }>, guard:
       yield* untilHeadIs(t, lane.pr, merged);
       return { _tag: "ExamCaughtUp", sha: merged } satisfies Event;
     }
-    const checked = checkAt(t.root, lane.sha, t.config);
-    if (checked._tag === "Red") return { _tag: "ExamRedo", note: `the checks failed on the rule changes:\n${checked.output}` } satisfies Event;
-    if (checked._tag === "MainRed") return { _tag: "Stuck", reason: `main is already red: ${checked.name} fails on the default branch too.\n\n${checked.output}` } satisfies Event;
-    if (checked._tag === "Broken") return { _tag: "Stuck", reason: checked.why } satisfies Event;
-    const ci = yield* watchCi(t, lane.sha).pipe(Effect.mapError((e) => e.why));
-    if (ci._tag === "Red") return { _tag: "ExamRedo", note: `GitHub's CI failed on the rule changes:\n${redText(t.root, t.repo, ci.failed)}` } satisfies Event;
+    if (t.config.github === null) {
+      const checked = checkAt(t.root, lane.sha, t.config);
+      if (checked._tag === "Red") return { _tag: "ExamRedo", note: `the checks failed on the rule changes:\n${checked.output}` } satisfies Event;
+      if (checked._tag === "MainRed") return { _tag: "Stuck", reason: `main is already red: ${checked.name} fails on the default branch too.\n\n${checked.output}` } satisfies Event;
+      if (checked._tag === "Broken") return { _tag: "Stuck", reason: checked.why } satisfies Event;
+    }
+    const ci = yield* watchCi(t, lane.pr, lane.sha).pipe(Effect.mapError((e) => e.why));
+    if (ci._tag === "Stuck") return ci;
+    if (ci._tag === "Red") return { _tag: "ExamRedo", note: `CI failed on the rule changes:\n${"output" in ci ? ci.output : redText(t.root, t.repo, ci.failed)}` } satisfies Event;
     if (ci._tag === "Pending") return null;
     const proof = readyRules({ pr: lane.pr, sha: lane.sha, head: pr.head, ci: ci._tag, ...main });
     if ("not" in proof) return { _tag: "Stuck", reason: `not merging the rule changes' PR #${lane.pr}: ${proof.not.join("; ")}` } satisfies Event;

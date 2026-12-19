@@ -2,7 +2,7 @@
  * The forge: everything çırak reads from or writes to GitHub, behind one service, so the lane code never names a route
  * and a test swaps in a fake.
  */
-import type { CheckRun } from "./ci.ts";
+import type { CheckRun, GithubContext, GithubEvidence } from "./ci.ts";
 import type { Review } from "./codeowners.ts";
 import { execFileSync } from "node:child_process";
 import { SettingGroup } from "@kalfa/config";
@@ -46,6 +46,7 @@ export type CheckStatus = {
 };
 
 export interface LocalCiForge {
+  readonly githubChecks: (repo: Repo, pr: number, sha: string) => Effect.Effect<GithubEvidence, ForgeError>;
   readonly postStatus: (repo: Repo, sha: string, status: CheckStatus) => Effect.Effect<void, ForgeError>;
 }
 
@@ -165,6 +166,70 @@ const GetPull = GitHub.route("GET /repos/{owner}/{repo}/pulls/{pull_number}", {
     head: Schema.Struct({ sha: Schema.String, ref: Schema.String }),
   }),
 });
+const rollupQuery = `query($owner:String!, $name:String!, $pr:Int!) {
+  repository(owner:$owner, name:$name) {
+    pullRequest(number:$pr) {
+      headRefOid
+      commits(last:1) { nodes { commit { oid statusCheckRollup {
+        contexts(first:100) {
+          pageInfo { hasNextPage }
+          nodes {
+            __typename
+            ... on CheckRun { name status conclusion isRequired(pullRequestNumber:$pr) }
+            ... on StatusContext { context state isRequired(pullRequestNumber:$pr) }
+          }
+        }
+      } } } }
+    }
+  }
+}`;
+
+const ContextPage = Schema.Struct({
+  pageInfo: Schema.Struct({ hasNextPage: Schema.Boolean }),
+  nodes: Schema.Array(Schema.Unknown),
+});
+const Commit = Schema.Struct({
+  oid: Schema.String,
+  statusCheckRollup: Schema.NullOr(Schema.Struct({ contexts: ContextPage })),
+});
+const PullChecks = Schema.Struct({
+  headRefOid: Schema.String,
+  commits: Schema.Struct({ nodes: Schema.Array(Schema.Struct({ commit: Commit })) }),
+});
+const decodeRollup = Schema.decodeUnknownSync(Schema.Struct({
+  errors: Schema.optionalKey(Schema.Array(Schema.Unknown)),
+  data: Schema.Struct({ repository: Schema.Struct({ pullRequest: PullChecks }) }),
+}));
+
+const isStatus = Schema.is(Schema.Struct({
+  __typename: Schema.Literal("StatusContext"),
+  context: Schema.String,
+  state: Schema.Literals(["SUCCESS", "FAILURE", "ERROR", "PENDING", "EXPECTED"]),
+  isRequired: Schema.Boolean,
+}));
+const isCheck = Schema.is(Schema.Struct({
+  __typename: Schema.Literal("CheckRun"),
+  name: Schema.String,
+  status: Schema.Literals(["COMPLETED", "IN_PROGRESS", "QUEUED", "REQUESTED", "WAITING", "PENDING"]),
+  conclusion: Schema.NullOr(Schema.String),
+  isRequired: Schema.Boolean,
+}));
+
+const contextOf = (node: unknown): GithubContext | null => {
+  if (isStatus(node)) {
+    const { state, context, isRequired } = node;
+    return {
+      kind: "status", name: context, required: isRequired,
+      state: state === "SUCCESS" ? "green" : state === "ERROR" || state === "FAILURE" ? "red" : "pending",
+    };
+  }
+  if (!isCheck(node)) return null;
+  const check = { kind: "check", name: node.name, required: node.isRequired } as const;
+  if (node.status !== "COMPLETED") return { ...check, state: "pending" };
+  if (node.conclusion === null) return null;
+  return { ...check, state: ["SUCCESS", "NEUTRAL", "SKIPPED"].includes(node.conclusion) ? "green" : "red" };
+};
+
 const PostStatus = GitHub.route("POST /repos/{owner}/{repo}/statuses/{sha}", {
   payload: Schema.Struct({ context: Schema.Literal("cirak/checks"), state: Schema.Literals(["success", "failure"]), description: Schema.String }),
   success: Schema.Unknown,
@@ -208,6 +273,31 @@ const make = Effect.gen(function* () {
     reviews: (repo, pr) =>
       run(GitHub.call(ListReviews, { params: { ...params(repo), pull_number: pr }, query: { per_page: 100 } })).pipe(
         Effect.map((got) => got.map((r) => ({ login: r.user?.login ?? null, state: r.state, commit: r.commit_id }))),
+      ),
+    githubChecks: (repo, pr, sha) =>
+      // GraphQL can return errors alongside usable failures. Keep both parts of the response.
+      Effect.tryPromise({
+        try: async () => {
+          const reply = await fetch("https://api.github.com/graphql", {
+            method: "POST",
+            headers: { Authorization: "Bearer " + token(), "Content-Type": "application/json" },
+            body: JSON.stringify({ query: rollupQuery, variables: { ...repo, pr } }),
+            signal: AbortSignal.timeout(30_000),
+          });
+          if (!reply.ok) throw new Error("GitHub returned " + reply.status);
+          return decodeRollup(await reply.json());
+        },
+        catch: () => new ForgeError({ operation: "githubChecks", why: "Could not read GitHub checks" }),
+      }).pipe(
+        Effect.map(({ data, errors }): GithubEvidence => {
+          const pull = data.repository.pullRequest;
+          const commit = pull.commits.nodes[0]?.commit;
+          if (pull.headRefOid !== sha || commit?.oid !== sha) return { contexts: [], complete: false };
+          const page = commit.statusCheckRollup?.contexts;
+          const nodes = page?.nodes ?? [];
+          const contexts = nodes.map(contextOf).filter((c) => c !== null);
+          return { contexts, complete: !errors?.length && !page?.pageInfo.hasNextPage && contexts.length === nodes.length };
+        }),
       ),
     postStatus: (repo, sha, payload) =>
       run(GitHub.call(PostStatus, { params: { ...params(repo), sha }, payload })).pipe(Effect.asVoid),

@@ -16,7 +16,14 @@ cirak init --facts
 
 It prints JSON: git state, toolchains, package manager, install command, check commands, CI, CODEOWNERS, which records
 layout exists (`fabrika`, `kalfa` or none), doc sizes, and whether `.cirak.toml` exists. Trust it: do not re-derive
-these by hand. If `cirak.configured` is true, say so and ask whether to redo the setup before going on.
+these by hand.
+
+Ask this first, even for an empty or already configured repo. "Where should checks run before merge,
+on GitHub or on your Mac?" Hosted is the default. For Mac, ask whether to count every external GitHub
+check and status (`every`), only those required for the PR (`required`), or just local checks (`none`).
+The first two wait when nothing matches. Confirm Git, authenticated GitHub CLI, the package manager and all
+check tools (including gitleaks for secret scanning) are available on PATH. Only run trusted PRs.
+If `cirak.configured` is true, ask whether to redo setup now. Stop unless the owner agrees.
 
 ## 2. Read the code (skip when `empty` is true)
 
@@ -107,6 +114,13 @@ With none, use tea's layout (`.kalfa/…`). Create a folder only when a file goe
   glossary folder (`GLOSSARY.md`). Only confirmed words.
 - **Decisions** — one ADR per choice the owner confirmed as settled, with the `adr` skill. None the owner didn't confirm.
 
+Apply the first answer after writing the checks. Confirm which CI workflows to manage with the owner.
+Add `# cirak: managed` as their first line. Leave mutation.yaml and unrelated workflows untouched.
+Run `cirak ci hosted` (omit `checks.github`) or `cirak ci local --github every|required|none` with the
+chosen value. With none, stage the moves to `.cirak/workflows/`, force-adding individual parked files
+if ignored. Other choices restore managed workflows. Include the settings and moves in the same PR.
+Explain that the default branch's committed settings take effect after merge.
+
 ## 5. Open the PR
 
 - If the repo has no commits (`git.hasCommits` false), ask before making the first commit on the default branch.
@@ -122,4 +136,4 @@ Two or three lines: the PR link, what you filled, and anything you could not dec
 
 - Never write to the default branch without the owner's yes.
 - Never record a word or a decision the owner did not confirm.
-- Never change code; this skill writes settings and records only.
+- Never change code; limit edits to settings, records and the approved workflow markers and moves.

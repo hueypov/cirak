@@ -26,6 +26,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { Console, Effect, Layer, Option, Schema } from "effect";
 import { Command, Flag } from "effect/cli";
+import { switchCi } from "./ci-settings.ts";
 import { checkHead, localAt } from "./local-checks.ts";
 import { checkPr } from "./check.ts";
 import { guard, handedOn, newerCopy } from "./guard.ts";
@@ -278,6 +279,14 @@ const check = Command.make(
     }).pipe(Effect.provide(ForgeLive.layer)),
 );
 
+const ci = Command.make("ci").pipe(
+  Command.withSubcommands([
+    Command.make("hosted", {}, () => Effect.sync(() => switchCi(here(), null))),
+    Command.make("local", { github: Flag.Literals("github", ["every", "required", "none"] as const) },
+      ({ github }) => Effect.sync(() => switchCi(here(), github))),
+  ]),
+);
+
 const config = Command.make("config", {}, () => json(load(here())));
 
 const work = Command.make(
@@ -373,6 +382,7 @@ export const command = Command.make("cirak").pipe(
     close,
     status,
     check,
+    ci,
     config,
     operator,
     work,
