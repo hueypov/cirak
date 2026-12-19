@@ -11,6 +11,10 @@ run = ["pnpm", "--filter", "@hueypov/cirak", "typecheck"]
 name = "test"
 run = ["pnpm", "--filter", "@hueypov/cirak", "test"]
 
+[[checks.run]]
+name = "gitleaks"
+run = ["gitleaks", "dir", ".", "--redact", "--no-banner", "--exit-code", "1"]
+
 [tests]
 run = ["pnpm", "--filter", "@hueypov/cirak", "exec", "vitest", "run", "--reporter=json", "--outputFile={out}"]
 

@@ -1,3 +1,4 @@
+# cirak: managed
 # The secret scan: the rubric's no-secret, as a check that blocks the merge, as tea's does.
 # gitleaks is a pinned release binary, checked by its sha256 before it runs. Any finding fails.
 name: text-rules
@@ -43,4 +44,18 @@ jobs:
           echo "$RUNNER_TEMP/gitleaks" >> "$GITHUB_PATH"
 
       - name: scan the checkout
-        run: gitleaks dir . --redact --no-banner --exit-code 1
+        run: |
+          python3 -I - <<'PY'
+          import os
+          import tomllib
+
+          with open(".cirak.toml", "rb") as config:
+              checks = tomllib.load(config)["checks"]["run"]
+          scans = [check for check in checks if check["name"] == "gitleaks"]
+          if len(scans) != 1:
+              raise SystemExit("Expected exactly one gitleaks check in .cirak.toml.")
+          command = scans[0]["run"]
+          if not isinstance(command, list) or not command or command[0] != "gitleaks":
+              raise SystemExit("The gitleaks check must run gitleaks.")
+          os.execvp(command[0], command)
+          PY

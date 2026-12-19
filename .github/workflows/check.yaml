@@ -1,3 +1,4 @@
+# cirak: managed
 # The repo's own checks, as .cirak.toml names them: install, then typecheck and test.
 # Nothing merges without this check green (D9).
 name: check
