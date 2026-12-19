@@ -215,6 +215,8 @@ export const commentOf = (event: Event, lane: Lane): string => {
         return `The owner takes the tests as they are. ${lane._tag === "Fix" ? "Fixing." : "Building."}`;
       case "TestsRedo":
         return `Tests sent back to the writer: ${event.note}`;
+      case "TestsBroke":
+        return `The writer's tests did not run (crashed or failed to load); back to the writer:\n\n${event.output}`;
       case "Mutated":
         return `Mutation at ${short(event.sha)}: ${event.found} mutants on the added lines, ${event.ran} run, ${event.killed} killed, ${event.compileErrors} rejected by the typecheck.${event.known ? ` ${event.known} lived that were already answered.` : ""}${
           event.survived.length ? `\n\n${event.survived.length} lived, so a bug like them would pass too. The test writer answers each:\n${event.survived.map((m) => `- ${mutantText(m)}`).join("\n")}` : ""
@@ -993,7 +995,7 @@ const writeTests = (t: Target, lane: Extract<Lane, { _tag: "Tests" }>, issue: Ti
     if (tested._tag === "Broken") return { _tag: "Stuck", reason: `could not run the tests on the default branch: ${tested.why}` } satisfies Event;
     const read = readRun(lane.brief.properties, drafted, resultsOf(tested.report, drafted.tests));
     if ("missing" in read)
-      return { _tag: "Stuck", reason: `the run on the default branch said nothing for the test of ${read.missing.join(", ")}: it did not run, or its file failed to load for another reason than missing code.\n\n${tested.output}` } satisfies Event;
+      return { _tag: "TestsBroke", sha, files: drafted.files.map((f) => f.path), output: tested.output } satisfies Event;
     yield* tryOr(() => saveLane(t.root, homeOf(t, null), sha));
     const [first, ...rest] = read.found;
     return {
@@ -1054,7 +1056,7 @@ const testFindings = (t: Target, lane: Extract<Lane, { _tag: "TestFindings" }>, 
     if (tested._tag === "Broken") return { _tag: "Stuck", reason: `could not run the tests on the lane: ${tested.why}` } satisfies Event;
     const read = readRun(properties, drafted, resultsOf(tested.report, drafted.tests));
     if ("missing" in read)
-      return { _tag: "Stuck", reason: `the run on the lane said nothing for the test of ${read.missing.join(", ")}: it did not run, or its file failed to load.\n\n${tested.output}` } satisfies Event;
+      return { _tag: "TestsBroke", sha, files: drafted.files.map((f) => f.path), output: tested.output } satisfies Event;
     yield* tryOr(() => saveLane(t.root, home, sha));
     const [first, ...rest] = read.found;
     return {
