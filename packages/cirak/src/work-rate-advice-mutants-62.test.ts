@@ -76,3 +76,38 @@ describe("a passed review's comment with only rateable advice", () => {
     expect(text).toMatch(/is noise/);
   });
 });
+
+describe("a failed review's comment invites rating only for numbers rate accepts", () => {
+  const lane = { _tag: "Fix", round: 1 } as unknown as Lane;
+  const failed = (findings: ReadonlyArray<string>, advice: ReadonlyArray<string>) =>
+    ({ _tag: "ReviewFailed", sha: SHA, base: BASE, findings, advice, judged: J1 }) as unknown as Event;
+
+  it("names the bracketed findings and advice by number, counting advice after the findings", () => {
+    const text = commentOf(failed(["the parser drops a line", adviceA], [adviceB]), lane);
+    expect(text).toContain('Review failed at aaaaaaa (rate 2, 3 with "2 is noise" or "2 is right"):');
+    expect(text).toContain(`3. ${adviceB}`);
+  });
+
+  it("gives no invite when nothing is under a rubric check", () => {
+    const text = commentOf(failed(["the parser drops a line"], []), lane);
+    expect(text).toContain("Review failed at aaaaaaa:\n1. the parser drops a line");
+    expect(text).not.toMatch(/is noise/);
+  });
+
+  it("a rating of a number it names is accepted, and one it leaves out is refused", async () => {
+    const events = [failed(["the parser drops a line", adviceA], [adviceB])];
+    const store = (rated: Array<Rated>) =>
+      ({
+        read: () => Effect.succeed({ events } as unknown as Kept),
+        rate: (_repo: Repo, r: Rated) => Effect.sync(() => void rated.push(r)),
+        ratings: () => Effect.succeed(rated),
+        lanes: () => Effect.succeed([]),
+        history: () => Effect.succeed(events),
+      }) as unknown as Store["Service"];
+    const run = (n: number) =>
+      Effect.runPromiseExit(rate(t, n, "noise").pipe(Effect.provideService(Store, store([]))) as Effect.Effect<unknown, unknown, never>);
+    expect((await run(1))._tag).toBe("Failure");
+    expect((await run(2))._tag).toBe("Success");
+    expect((await run(3))._tag).toBe("Success");
+  });
+});

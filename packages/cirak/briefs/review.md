@@ -144,6 +144,7 @@ Do not raise these again. The owner already rated them noise.
 - `wants`: what must be true for it to close, not how to write the fix.
 <!-- why: tea's brief says each finding blocks (programs/pipeline/briefs/review.md:112) and has no `blocking` field; tea's SOFT list is only in an unused study path (frozen/packages/pipeline/src/verdict.ts:220-256). çırak requires an explicit `blocking` boolean and does not guess from soft words (issue #62, owner decision 2026-12-19). -->
 - `blocking`: `true` when the point must be fixed before this can land; `false` for advice (stricter tests while behavior is right, wording, nits, out-of-scope, edge cases the real inputs never produce).
+- A finding against a decision (`source: "decision"`) is `blocking: true`: it goes to the person, who keeps the decision or changes it. A remark about a decision that needs no answer is `blocking: false`.
 
 `skipped`: what you did not look at, and why.
 

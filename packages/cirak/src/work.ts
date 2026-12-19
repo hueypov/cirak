@@ -88,15 +88,16 @@ const labelOf = (lane: Lane): string => {
 
 const short = (sha: string) => sha.slice(0, 7);
 const numbered = (lines: ReadonlyArray<string>, from = 0) => lines.map((line, i) => `${from + i + 1}. ${line}`).join("\n");
-/** Advice list with an invite that names only the indices `rate` accepts (bracketed rubric checks). */
-const adviceBlock = (advice: ReadonlyArray<string>, from = 0): string => {
-  const list = numbered(advice, from);
-  const rateable = advice.flatMap((line, i) => (ruleOf(line) !== null ? [from + i + 1] : []));
-  if (rateable.length === 0) return `\n\nAdvice, not blocking:\n${list}`;
-  if (rateable.length === advice.length) return `\n\nAdvice, not blocking (rate one with "<number> is noise" or "<number> is right"):\n${list}`;
+/** The rating invite for a numbered list: it names only the numbers `rate` accepts (bracketed rubric checks), or is empty. */
+const rateInvite = (lines: ReadonlyArray<string>, from = 0): string => {
+  const rateable = lines.flatMap((line, i) => (ruleOf(line) !== null ? [from + i + 1] : []));
+  if (rateable.length === 0) return "";
+  if (rateable.length === lines.length) return ' (rate one with "<number> is noise" or "<number> is right")';
   const n = rateable[0]!;
-  return `\n\nAdvice, not blocking (rate ${rateable.join(", ")} with "${n} is noise" or "${n} is right"):\n${list}`;
+  return ` (rate ${rateable.join(", ")} with "${n} is noise" or "${n} is right")`;
 };
+/** Advice list with its own rating invite. */
+const adviceBlock = (advice: ReadonlyArray<string>, from = 0): string => `\n\nAdvice, not blocking${rateInvite(advice, from)}:\n${numbered(advice, from)}`;
 
 /** Opening of a review-made ExamRedo note: findings follow as top-level `- ` lines. */
 const REVIEW_EXAM_REDO = "a review of the rule changes found:\n";
@@ -252,7 +253,7 @@ export const commentOf = (event: Event, lane: Lane): string => {
         if (event.carried) return `Review carried from ${short(event.carried)} to ${short(event.sha)}: only main moved under it, and the reviewed diff replays to exactly this head.`;
         return `Review passed at ${short(event.sha)}.${gradesOf(event, lane)}${event.advice?.length ? adviceBlock(event.advice) : ""}${reviewTail(event)}`;
       case "ReviewFailed":
-        return `Review failed at ${short(event.sha)} (rate a finding with "<number> is noise" or "<number> is right"):\n${numbered(event.findings)}${gradesOf(event, lane)}${event.advice?.length ? `\n\nAdvice, not blocking:\n${numbered(event.advice, event.findings.length)}` : ""}${event.found?.length ? `\n\nNew done-when lines from findings no line covered:\n${event.found.map((f) => `- ${f}`).join("\n")}` : ""}${reviewTail(event)}`;
+        return `Review failed at ${short(event.sha)}${rateInvite([...event.findings, ...(event.advice ?? [])])}:\n${numbered(event.findings)}${gradesOf(event, lane)}${event.advice?.length ? `\n\nAdvice, not blocking:\n${numbered(event.advice, event.findings.length)}` : ""}${event.found?.length ? `\n\nNew done-when lines from findings no line covered:\n${event.found.map((f) => `- ${f}`).join("\n")}` : ""}${reviewTail(event)}`;
       case "DecisionKept":
         return "The owner keeps their decision. Going on with the review's outcome.";
       case "DecisionChanged":
