@@ -1,7 +1,7 @@
 # çırak's settings for this repo.
 
 # Install a compatible çırak and verify pnpm and gitleaks first.
-# Use the CI switch to enable these settings and the secret scan together.
+# Use the CI switch to enable these settings and the secret scan from .cirak/ci-workflows.toml together.
 # [ci]
 # runner = "local"
 
@@ -16,11 +16,6 @@ run = ["pnpm", "--filter", "@hueypov/cirak", "typecheck"]
 [[checks.run]]
 name = "test"
 run = ["pnpm", "--filter", "@hueypov/cirak", "test"]
-
-# Scan a clean copy of HEAD so installed dependencies stay out.
-# [[checks.run]]
-# name = "secrets"
-# run = ["bash", "-euo", "pipefail", "-c", "dir=$(mktemp -d)\ntrap 'rm -rf \"$dir\"' EXIT\ngit archive HEAD | tar -x -C \"$dir\"\ncd \"$dir\"\ngitleaks dir . --redact --no-banner --exit-code 1"]
 
 [tests]
 run = ["pnpm", "--filter", "@hueypov/cirak", "exec", "vitest", "run", "--reporter=json", "--outputFile={out}"]
