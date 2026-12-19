@@ -1,0 +1,9 @@
+# Only the CI switch uses this inventory.
+# For local-only CI, move these files from .github/workflows to .cirak/workflows unchanged.
+# Restore them when GitHub checks count again.
+managed = ["check.yaml", "text-rules.yaml", "mutation.yaml"]
+
+# Enable this check before parking text-rules.yaml.
+[[checks.run]]
+name = "secrets"
+run = ["gitleaks", "dir", ".", "--redact", "--no-banner", "--exit-code", "1"]
