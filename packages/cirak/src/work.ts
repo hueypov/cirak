@@ -89,6 +89,62 @@ const labelOf = (lane: Lane): string => {
 const short = (sha: string) => sha.slice(0, 7);
 const numbered = (lines: ReadonlyArray<string>, from = 0) => lines.map((line, i) => `${from + i + 1}. ${line}`).join("\n");
 
+/** Opening of a review-made ExamRedo note: findings follow as top-level `- ` lines. */
+const REVIEW_EXAM_REDO = "a review of the rule changes found:\n";
+
+/** The brief a lane carries, including under fixing / from / the reviewed loop. */
+const briefOn = (lane: Lane): { readonly criteria: ReadonlyArray<{ readonly id: string; readonly text: string }> } | null => {
+  if ("brief" in lane) return lane.brief;
+  if (lane._tag === "TestFindings") return lane.fixing.brief;
+  if (lane._tag === "AwaitDecision") return lane.review.brief;
+  if (lane._tag === "Parked") return briefOn(lane.from);
+  return null;
+};
+
+/** The PR on this lane (or under fixing / from / then), or null when the work still has none. */
+const prOn = (lane: Lane): number | null => {
+  if ("pr" in lane && lane.pr !== null && lane.pr !== undefined) return lane.pr;
+  if (lane._tag === "Exam" && lane.redo !== null) return lane.redo.pr;
+  if (lane._tag === "TestFindings") return lane.fixing.pr;
+  if (lane._tag === "AwaitDecision" && "pr" in lane.review) return lane.review.pr ?? null;
+  if (lane._tag === "Parked") return prOn(lane.from);
+  return null;
+};
+
+/**
+ * Criterion words inside a grade bullet: nest continuation lines so a criterion's own `1.` / `2.`
+ * Markdown cannot form a second top-level numbered list beside findings and advice.
+ */
+const gradeCriterion = (text: string): string => `: ${text.replace(/\n/g, "\n  ")}`;
+
+/**
+ * Criterion grades on a review that has a PR. No-PR work keeps today's issue text without a Grades
+ * section. Failed rows always print; passed judged lines need the brief (mutants pin the empty case).
+ */
+const gradesOf = (event: Event, lane: Lane): string => {
+  if (prOn(lane) === null) return "";
+  if (event._tag === "ReviewFailed" && event.rows?.length) {
+    const criteria = briefOn(lane)?.criteria ?? [];
+    return `\n\nGrades:\n${event.rows
+      .map((r) => {
+        const text = criteria.find((c) => c.id === r.id)?.text;
+        return `- ${r.id} v${r.version} ${r.grade}${text ? gradeCriterion(text) : ""}`;
+      })
+      .join("\n")}`;
+  }
+  if (event._tag === "ReviewPassed" && !event.carried && event.judged?.length) {
+    const criteria = briefOn(lane)?.criteria ?? [];
+    if (criteria.length === 0) return "";
+    return `\n\nGrades:\n${event.judged
+      .map((j) => {
+        const text = criteria.find((c) => c.id === j.id)?.text;
+        return `- ${j.id} v${j.version}${text ? gradeCriterion(text) : ""}`;
+      })
+      .join("\n")}`;
+  }
+  return "";
+};
+
 /** What a review's comment ends with: what it questions of the owner's decisions, and what it did not look at. */
 const reviewTail = (event: { readonly disputes?: ReadonlyArray<string>; readonly skipped?: ReadonlyArray<string>; readonly gaps?: ReadonlyArray<string> }) =>
   `${event.disputes?.length ? `\n\nThe review questions a decision you made. Say in your chat which stands:\n${event.disputes.map((d) => `- ${d}`).join("\n")}` : ""}${event.skipped?.length ? `\n\nNot looked at:\n${event.skipped.map((s) => `- ${s}`).join("\n")}` : ""}${event.gaps?.length ? `\n\nLeft unclear to the reviewer:\n${event.gaps.map((g) => `- ${g}`).join("\n")}` : ""}`;
@@ -185,9 +241,9 @@ export const commentOf = (event: Event, lane: Lane): string => {
         return `Checks failed at ${short(event.sha)}.\n\n<details><summary>output</summary>\n\n\`\`\`\n${event.output}\n\`\`\`\n</details>`;
       case "ReviewPassed":
         if (event.carried) return `Review carried from ${short(event.carried)} to ${short(event.sha)}: only main moved under it, and the reviewed diff replays to exactly this head.`;
-        return `Review passed at ${short(event.sha)}.${event.advice?.length ? `\n\nAdvice, not blocking (rate one with "<number> is noise" or "<number> is right"):\n${numbered(event.advice)}` : ""}${reviewTail(event)}`;
+        return `Review passed at ${short(event.sha)}.${gradesOf(event, lane)}${event.advice?.length ? `\n\nAdvice, not blocking (rate one with "<number> is noise" or "<number> is right"):\n${numbered(event.advice)}` : ""}${reviewTail(event)}`;
       case "ReviewFailed":
-        return `Review failed at ${short(event.sha)} (rate a finding with "<number> is noise" or "<number> is right"):\n${numbered(event.findings)}${event.advice?.length ? `\n\nAdvice, not blocking:\n${numbered(event.advice, event.findings.length)}` : ""}${event.found?.length ? `\n\nNew done-when lines from findings no line covered:\n${event.found.map((f) => `- ${f}`).join("\n")}` : ""}${reviewTail(event)}`;
+        return `Review failed at ${short(event.sha)} (rate a finding with "<number> is noise" or "<number> is right"):\n${numbered(event.findings)}${gradesOf(event, lane)}${event.advice?.length ? `\n\nAdvice, not blocking:\n${numbered(event.advice, event.findings.length)}` : ""}${event.found?.length ? `\n\nNew done-when lines from findings no line covered:\n${event.found.map((f) => `- ${f}`).join("\n")}` : ""}${reviewTail(event)}`;
       case "DecisionKept":
         return "The owner keeps their decision. Going on with the review's outcome.";
       case "DecisionChanged":
@@ -216,20 +272,101 @@ export const commentOf = (event: Event, lane: Lane): string => {
         }`;
     }
   })();
+  const parked = lane._tag === "Parked" ? "\n\nNeeds you: say **resume** in your chat when it can go on." : "";
   const round = "round" in lane && lane.round > 0 ? ` (fix round ${lane.round})` : "";
-  return `**çırak** · ${line}${lane._tag === "Parked" ? "\n\nNeeds you: say **resume** in your chat when it can go on." : ""}${round}`;
+  // Reviews on a PR: round on its own last line so numbered findings/advice stay whole. No-PR reviews and
+  // every other event keep the old suffix on the body's last line (c3 / c14).
+  const reviewBody =
+    (event._tag === "ReviewPassed" && !event.carried) || event._tag === "ReviewFailed" || event._tag === "ExamReviewed";
+  const end = round === "" ? "" : reviewBody && prOn(lane) !== null && line.includes("\n") ? `\n${round}` : round;
+  return `**çırak** · ${line}${parked}${end}`;
 };
 
-/** Keeps one event, then leaves its comment and label. GitHub failing to take those never undoes the event. */
+/**
+ * Whether this ExamRedo is a review's findings posted on the exam PR.
+ * Only structured `findings` are reviewer provenance; note wording never decides.
+ */
+const reviewExamRedo = (event: Extract<Event, { _tag: "ExamRedo" }>): boolean =>
+  event.owner !== true && event.findings !== undefined;
+
+/**
+ * The PR a review event's full comment belongs on, or null to keep it on the issue.
+ * Uses the lane the review ran on. A carried ReviewPassed stays on the issue; only a
+ * review-made ExamRedo with structured findings goes to the exam PR.
+ */
+export const reviewPrOf = (event: Event, lane: Lane): number | null => {
+  const pr = prOn(lane);
+  if (pr === null) return null;
+  switch (event._tag) {
+    case "ReviewPassed":
+      return event.carried ? null : pr;
+    case "ReviewFailed":
+    case "ExamReviewed":
+      return pr;
+    case "ExamRedo":
+      return reviewExamRedo(event) ? pr : null;
+    default:
+      return null;
+  }
+};
+
+/** The one short line the issue gets in place of a review comment posted on `pr` at `url`. */
+export const issueLineOf = (event: Event, lane: Lane, pr: number, url: string): string => {
+  const on = `on [#${pr}](${url})`;
+  const line = (() => {
+    switch (event._tag) {
+      case "ReviewPassed":
+        return `Review passed at ${short(event.sha)}${event.advice?.length ? `: ${event.advice.length} advice` : ""}, ${on}.`;
+      case "ReviewFailed":
+        return `Review failed at ${short(event.sha)}: ${event.findings.length} findings, ${on}.`;
+      case "ExamReviewed":
+        return `The checks and a review passed on the rule changes at ${short(event.sha)}, ${on}. Say **ok** in your chat, or ask for **changes**.`;
+      case "ExamRedo":
+        // Count only from stored findings; never invent a number from note Markdown.
+        return `Rule changes sent back to their writer: ${event.findings!.length} findings, ${on}.`;
+      default:
+        return `${event._tag}, ${on}.`;
+    }
+  })();
+  // The full comment, with the questioned decision, is on the PR; the issue still says the lane waits on the owner.
+  const parked =
+    lane._tag === "Parked"
+      ? "\n\nNeeds you: say **resume** in your chat when it can go on."
+      : lane._tag === "AwaitDecision"
+        ? `\n\nNeeds you: the review questions a decision you made (details ${on}). Say in your chat which stands.`
+        : "";
+  const round = "round" in lane && lane.round > 0 ? ` (fix round ${lane.round})` : "";
+  const end = round === "" ? "" : parked !== "" ? `\n${round}` : round;
+  return `**çırak** · ${line}${parked}${end}`;
+};
+
+/**
+ * Keeps one event, then leaves its comment and label. GitHub failing to take those never undoes the event.
+ * If the PR comment fails, the full review text falls back onto the issue. One move awaits its own PR then
+ * issue posts in order; concurrent moves share no queue, so cross-move issue order is best-effort.
+ */
 export const move = (t: Target, kept: Kept, event: Event) =>
   Effect.gen(function* () {
     const store = yield* Store;
     const forge = yield* Forge;
     const next = yield* store.append(t.repo, t.issue, kept, event, rulesOf(t.config));
-    yield* forge.comment(t.repo, t.issue, commentOf(event, next.lane)).pipe(
-      Effect.andThen(forge.setLabel(t.repo, t.issue, labelOf(next.lane), LABEL_PREFIX)),
-      Effect.catch((e) => Effect.logWarning(`kept ${event._tag}, but GitHub did not take the note: ${e.why}`)),
-    );
+    const full = commentOf(event, next.lane);
+    // Route from the lane the review ran on, before the transition hides its PR under fixing / from / then.
+    const pr = reviewPrOf(event, kept.lane);
+    yield* Effect.gen(function* () {
+      if (pr === null) {
+        yield* forge.comment(t.repo, t.issue, full);
+      } else {
+        const onPr = yield* forge.comment(t.repo, pr, full).pipe(Effect.result);
+        if (onPr._tag === "Failure") {
+          yield* Effect.logWarning(`kept ${event._tag}, but GitHub did not take the note: ${onPr.failure.why}`);
+          yield* forge.comment(t.repo, t.issue, full);
+        } else {
+          yield* forge.comment(t.repo, t.issue, issueLineOf(event, next.lane, pr, onPr.success.url));
+        }
+      }
+      yield* forge.setLabel(t.repo, t.issue, labelOf(next.lane), LABEL_PREFIX);
+    }).pipe(Effect.catch((e) => Effect.logWarning(`kept ${event._tag}, but GitHub did not take the note: ${e.why}`)));
     return next;
   });
 
@@ -720,7 +857,11 @@ const reviewExam = (t: Target, lane: Extract<Lane, { _tag: "ExamReview" }>, issu
       case "ReviewPassed":
         return { _tag: "ExamReviewed", sha: lane.sha } satisfies Event;
       case "ReviewFailed":
-        return { _tag: "ExamRedo", note: `a review of the rule changes found:\n${verdict.findings.map((f) => `- ${f}`).join("\n")}` } satisfies Event;
+        return {
+          _tag: "ExamRedo",
+          note: `${REVIEW_EXAM_REDO}${verdict.findings.map((f) => `- ${f.replace(/\n/g, "\n  ")}`).join("\n")}`,
+          findings: verdict.findings,
+        } satisfies Event;
       default:
         return verdict;
     }
@@ -1472,7 +1613,7 @@ const changesAt = (lane: Lane, note: string): Event => {
     case "AwaitDecision":
       return { _tag: "DecisionChanged", note };
     case "AwaitExamOk":
-      return { _tag: "ExamRedo", note };
+      return { _tag: "ExamRedo", note, owner: true };
     case "AwaitTestsOk":
       return { _tag: "TestsRedo", note };
     case "AwaitMutantsOk":
