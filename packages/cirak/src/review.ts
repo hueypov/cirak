@@ -430,14 +430,14 @@ export const readSheet = (form: unknown, brief: Brief): { readonly value: Sheet 
 /**
  * The verdict, worked out from the sheet by code (tea's `verdictOf`, `criteriaOf`, `rowsOf`): a failed row, or a
  * blocking finding not against a decision, sends the work to a fix round. The reviewer's `blocking: false` points
- * become advice (ratings never soften this). Each blocking finding no line covers becomes a line of its own. With
- * none, a row nobody could see stops for the owner. Otherwise it passes, at each line's current version. Findings
- * against a decision go to the owner either way. Pure.
+ * become advice, including a non-blocking note on an owner decision (ratings never soften this). A blocking point
+ * against a decision goes to the owner as a dispute. Each blocking finding no line covers becomes a line of its own.
+ * With none, a row nobody could see stops for the owner. Otherwise it passes, at each line's current version. Pure.
  */
 export const verdictOf = (sheet: Sheet, sha: string, brief: Pick<Brief, "criteria" | "decisions">): Event => {
-  const against = sheet.findings.filter((f) => f.from.source === "decision");
+  const against = sheet.findings.filter((f) => f.from.source === "decision" && f.blocking);
   const blocking = sheet.findings.filter((f) => f.from.source !== "decision" && f.blocking);
-  const advice = sheet.findings.filter((f) => f.from.source !== "decision" && !f.blocking).map(findingText);
+  const advice = sheet.findings.filter((f) => !f.blocking).map(findingText);
   const disputes = against.map((f) => disputeOf(f, brief.decisions));
   const skipped = sheet.skipped.map((s) => `${s.what} — ${s.why}`);
   const gaps = sheet.gaps ?? [];

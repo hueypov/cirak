@@ -119,14 +119,14 @@ describe("rate picks the review to rate", () => {
     expect(noise).toEqual([B]);
   });
 
-  it("a carried review whose original is not kept is rated on itself", async () => {
-    const noise = await run(
+  it("a carried review whose original is not kept is refused", async () => {
+    const error = await run(
       Effect.gen(function* () {
         yield* append([...start, { _tag: "ReviewPassed", sha: SHA, base: BASE, judged, advice: [A], carried: GONE } as Event]);
-        yield* rate(t, 1, "noise");
-        return yield* noiseNow;
+        return yield* rate(t, 1, "noise").pipe(Effect.flip);
       }),
     );
-    expect(noise).toEqual([A]);
+    expect((error as { _tag: string })._tag).toBe("StoreError");
+    expect(String((error as { why?: string }).why ?? error)).toMatch(/original|copy/i);
   });
 });

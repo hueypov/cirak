@@ -19,7 +19,7 @@ const config = {
   checks: [],
 } as unknown as Config;
 const rules = rulesOf(config);
-const lines = ["the parser keeps every line", "the label follows the step"];
+const lines = ["the parser keeps every line", "the label follows the step"] as const;
 const start: ReadonlyArray<Event> = [
   { _tag: "Triaged", doneWhen: lines },
   { _tag: "Planned", plan: "the plan" },

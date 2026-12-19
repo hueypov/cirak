@@ -1,5 +1,5 @@
 import * as MemoryLedger from "@kalfa/ledger/memory";
-import { Effect, Either, Layer } from "effect";
+import { Effect, Layer, Result } from "effect";
 import { describe, expect, it } from "vitest";
 import type { Config } from "./config.ts";
 import { rulesOf } from "./config.ts";
@@ -98,7 +98,7 @@ describe("the passed comment invites only ratings rate accepts", () => {
           const kept = yield* append([...start, event]);
           const text = commentOf(event, kept.lane);
           const results: Array<{ n: number; ok: boolean }> = [];
-          for (const n of offeredOf(text)) results.push({ n, ok: Either.isRight(yield* Effect.either(rate(t, n, "noise"))) });
+          for (const n of offeredOf(text)) results.push({ n, ok: Result.isSuccess(yield* Effect.result(rate(t, n, "noise"))) });
           return { text, results };
         }),
       );

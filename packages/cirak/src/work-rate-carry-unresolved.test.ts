@@ -1,5 +1,5 @@
 import * as MemoryLedger from "@kalfa/ledger/memory";
-import { Effect, Either, Layer } from "effect";
+import { Effect, Layer, Result } from "effect";
 import { describe, expect, it } from "vitest";
 import type { Config } from "./config.ts";
 import { rulesOf } from "./config.ts";
@@ -75,15 +75,15 @@ describe("rating a carried review with no original", () => {
     const { result, saved } = await run(
       Effect.gen(function* () {
         yield* append([...start, { _tag: "ReviewPassed", sha: SHA, base: BASE, judged, advice: [A], carried: GONE } as Event]);
-        const result = yield* Effect.either(rate(t, 1, "noise"));
+        const result = yield* Effect.result(rate(t, 1, "noise"));
         const store = yield* Store;
         const saved = yield* store.ratings(repo);
         return { result, saved };
       }),
     );
-    expect(Either.isLeft(result)).toBe(true);
-    if (Either.isLeft(result)) {
-      const why = (result.left as { why?: string; message?: string }).why ?? (result.left as { message?: string }).message ?? "";
+    expect(Result.isFailure(result)).toBe(true);
+    if (Result.isFailure(result)) {
+      const why = (result.failure as { why?: string; message?: string }).why ?? (result.failure as { message?: string }).message ?? "";
       expect(why.trim().length).toBeGreaterThan(0);
     }
     expect(saved).toHaveLength(0);
