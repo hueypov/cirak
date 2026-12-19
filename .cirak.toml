@@ -1,9 +1,11 @@
 # çırak's settings for this repo.
 
-[checks]
 # Install a compatible çırak and verify pnpm and gitleaks first.
 # Use the CI switch to enable these settings and the secret scan together.
-# local = true
+# [ci]
+# runner = "local"
+
+[checks]
 # github = "none"
 install = ["pnpm", "install", "--frozen-lockfile"]
 

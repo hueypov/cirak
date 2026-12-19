@@ -136,7 +136,7 @@ jobs:
       # Stryker, its vitest runner and its instrumenter at tea's version, added to this throwaway checkout only.
       - name: add Stryker
         id: add
-        if: steps.add.outcome != 'skipped' && steps.lines.outcome == 'success' && steps.lines.outputs.count != '0'
+        if: steps.lines.outcome == 'success' && steps.lines.outputs.count != '0'
         continue-on-error: true
         timeout-minutes: 10
         run: >-
