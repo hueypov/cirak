@@ -722,6 +722,8 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
         return apply(from, from.task === buildsOf(from.brief) - 1 ? { _tag: "Built" } : { _tag: "TaskBuilt" }, rules);
       if (event._tag !== "Resumed") return refuse();
       if (event.recheck !== true) return from;
+      // Parked from TestFindings has no top-level round; the fix round under it does (tea-style recheck).
+      if (from._tag === "TestFindings") return checkAgain(from.fixing);
       return "round" in from ? checkAgain({ pr: null, task: null, ...from }) : refuse();
     }
     case "Done":
