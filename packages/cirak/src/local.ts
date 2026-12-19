@@ -69,6 +69,16 @@ export const saveLane = (root: string, home: LaneHome, sha: string): void => {
   must(root, "update-ref", laneRef(home.issue), sha);
 };
 
+/**
+ * Parks a broken writer draft on the local lane ref so redo (and prune-safe resume) can read it.
+ * When published, also tries to push; a refused push still leaves the local ref and never throws — the writer's
+ * own crash must still reach the reducer as TestsBroke.
+ */
+export const keepBrokenDraft = (root: string, home: LaneHome, sha: string): void => {
+  must(root, "update-ref", laneRef(home.issue), sha);
+  if (home.published) git(root, "push", "--quiet", "origin", `${sha}:refs/heads/${home.branch}`);
+};
+
 /** Puts `sha` on origin's `branch`. Never forced: a branch that moved elsewhere is refused. */
 export const pushTo = (root: string, branch: string, sha: string): void => {
   must(root, "push", "--quiet", "origin", `${sha}:refs/heads/${branch}`);

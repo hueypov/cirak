@@ -122,6 +122,11 @@ export const Event = Schema.Union([
   Schema.TaggedStruct("TestsOk", {}),
   /** The owner sends the tests back to the writer, with what to change. */
   Schema.TaggedStruct("TestsRedo", { note: Text }),
+  /**
+   * The writer's tests, committed at `sha`, crashed or failed to load for another reason than missing code.
+   * `output`: the run's text.
+   */
+  Schema.TaggedStruct("TestsBroke", { sha: Sha, files: Schema.Array(Text), output: Text }),
   /** The mutation step at `sha`: what Stryker made and ran, and each mutant that lived and is not answered yet. */
   Schema.TaggedStruct("Mutated", {
     sha: Sha,
@@ -271,6 +276,9 @@ export const EXAM_TRIES = 3;
 /** Times a writer's tests may miss their mutants before a person looks. */
 export const MUTANT_TRIES = 2;
 
+/** Times a writer's tests that did not run may go back to the writer before a person looks (tea: routes.ts:271, once). */
+export const TESTS_TRIES = 1;
+
 /** The brief with a build's or fix's deviations and notes added, each to its own list. Pure. */
 const noted = (brief: Brief, said: { readonly deviations?: ReadonlyArray<string>; readonly notes?: ReadonlyArray<string> }): Brief => ({
   ...brief,
@@ -339,8 +347,8 @@ export type Lane =
   | ({ readonly _tag: "AwaitExamOk"; readonly pr: number; readonly sha: string; readonly files: ReadonlyArray<string> } & Examining)
   /** The owner said yes: code checks the rule changes' PR, waits on its CI, and merges it. */
   | ({ readonly _tag: "ExamMerge"; readonly pr: number; readonly sha: string; readonly files: ReadonlyArray<string> } & Examining)
-  /** `redo`: the owner sent the last tests back, with why. */
-  | { readonly _tag: "Tests"; readonly brief: Brief; readonly redo: { readonly note: string; readonly sha: string; readonly files: ReadonlyArray<string> } | null }
+  /** `redo`: the owner sent the last tests back, with why. `tries`: broken-run send-backs so far (missing reads as 0). */
+  | { readonly _tag: "Tests"; readonly brief: Brief; readonly redo: { readonly note: string; readonly sha: string; readonly files: ReadonlyArray<string> } | null; readonly tries?: number }
   /**
    * The tests at `sha` surprised: the owner takes them or sends them back. `fixing`: the fix round they were written for,
    * when they test a review's findings; null for the tests written first.
@@ -356,11 +364,13 @@ export type Lane =
   /**
    * A review failed, and the builder cannot add a test (tea, routes.ts:332): the test writer writes one per finding on
    * the lane's head first, then `fixing` runs. `redo`: the owner sent its last tests back, with why.
+   * `tries`: broken-run send-backs so far (missing reads as 0).
    */
   | {
       readonly _tag: "TestFindings";
       readonly fixing: Fixing;
       readonly redo: { readonly note: string; readonly sha: string; readonly files: ReadonlyArray<string> } | null;
+      readonly tries?: number;
     }
   /** `task`: which build this is, from 0, below `buildsOf(brief)`. */
   | { readonly _tag: "Build"; readonly brief: Brief; readonly task: number }
@@ -499,6 +509,32 @@ const withTests = (fixing: Fixing, tests: { readonly sha: string; readonly files
   problem: { ...fixing.problem, tests },
 });
 
+/**
+ * A writer's tests crashed or failed to load: send them back with the run's text, up to TESTS_TRIES, then park.
+ * Resume returns `from` as parked (tries still past the limit), so one more broken run parks again.
+ */
+const testsBroke = (
+  lane: Extract<Lane, { _tag: "Tests" | "TestFindings" }>,
+  event: Extract<Event, { _tag: "TestsBroke" }>,
+): Lane => {
+  const again = {
+    ...lane,
+    tries: (lane.tries ?? 0) + 1,
+    redo: {
+      note: `Your tests did not run and must be fixed.\n\n${event.output}`,
+      sha: event.sha,
+      files: [...event.files],
+    },
+  };
+  return again.tries > TESTS_TRIES
+    ? {
+        _tag: "Parked",
+        reason: `the writer's tests failed to run ${again.tries} times: ${event.output}. Resume for one more try.`,
+        from: again,
+      }
+    : again;
+};
+
 /** A review's findings no line covers, as lines of their own; under the task under review, when there is one (tea). Pure. */
 const withFoundIn = (brief: Brief, found: ReadonlyArray<string>, task: number | null): Brief => {
   const criteria = withFound(brief.criteria, found);
@@ -582,6 +618,7 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
       if (event._tag === "ExamMerged") return toWork(lane.brief, rules);
       return refuse();
     case "Tests": {
+      if (event._tag === "TestsBroke") return testsBroke(lane, event);
       if (event._tag !== "TestsWritten") return refuse();
       const tests = { sha: event.sha, files: event.files };
       return event.found
@@ -593,14 +630,16 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
       const redo = event._tag === "TestsRedo" ? { note: event.note, ...tests } : null;
       if (lane.fixing !== null) {
         if (event._tag === "TestsOk") return withTests(lane.fixing, tests);
-        if (redo !== null) return { _tag: "TestFindings", fixing: lane.fixing, redo };
+        // Owner redo starts the try count again from 0.
+        if (redo !== null) return { _tag: "TestFindings", fixing: lane.fixing, redo, tries: 0 };
         return refuse();
       }
       if (event._tag === "TestsOk") return { _tag: "Build", brief: { ...lane.brief, tests }, task: 0 };
-      if (redo !== null) return { _tag: "Tests", brief: lane.brief, redo };
+      if (redo !== null) return { _tag: "Tests", brief: lane.brief, redo, tries: 0 };
       return refuse();
     }
     case "TestFindings": {
+      if (event._tag === "TestsBroke") return testsBroke(lane, event);
       if (event._tag !== "TestsWritten") return refuse();
       const tests = { sha: event.sha, files: event.files };
       return event.found

@@ -10,7 +10,7 @@ import { checkAt, testsAt, testsIn, withCopy } from "./check.ts";
 import { silentTestChanges } from "./tests.ts";
 import { mutantsForm, mutantsPrompt, mutateIn, readAnswered, spansOf } from "./mutation.ts";
 import { mutantText, placeIn } from "./mutant.ts";
-import { fileProblems, findingProperties, includedBy, readRun, readWritten, resultsOf, saidOf, SURPRISE_WORDS, writerForm, writerPrompt } from "./testwriter.ts";
+import { diagnosticOf, fileProblems, findingProperties, includedBy, loadBroke, readRun, readWritten, resultsOf, saidOf, SURPRISE_WORDS, writerForm, writerPrompt } from "./testwriter.ts";
 import { overviewOf } from "./overview.ts";
 import { addedLines } from "./exam.ts";
 import { type Ci, ciOf, redText } from "./ci.ts";
@@ -43,6 +43,7 @@ import {
   baseTip,
   replays,
   testedOn,
+  keepBrokenDraft,
   publishLane,
   pushTo,
   saveLane,
@@ -215,6 +216,10 @@ export const commentOf = (event: Event, lane: Lane): string => {
         return `The owner takes the tests as they are. ${lane._tag === "Fix" ? "Fixing." : "Building."}`;
       case "TestsRedo":
         return `Tests sent back to the writer: ${event.note}`;
+      case "TestsBroke":
+        return lane._tag === "Parked"
+          ? `The writer's tests did not run again (crashed or failed to load), so the lane parked. Resume gives the writer one more try.\n\n${event.output}`
+          : `The writer's tests did not run (crashed or failed to load); back to the writer:\n\n${event.output}`;
       case "Mutated":
         return `Mutation at ${short(event.sha)}: ${event.found} mutants on the added lines, ${event.ran} run, ${event.killed} killed, ${event.compileErrors} rejected by the typecheck.${event.known ? ` ${event.known} lived that were already answered.` : ""}${
           event.survived.length ? `\n\n${event.survived.length} lived, so a bug like them would pass too. The test writer answers each:\n${event.survived.map((m) => `- ${mutantText(m)}`).join("\n")}` : ""
@@ -988,18 +993,40 @@ const writeTests = (t: Target, lane: Extract<Lane, { _tag: "Tests" }>, issue: Ti
     const ran = yield* leanRead(t, "Tests", "tests", { cwd, tools: READ_TOOLS, prompt, form: writerForm }, (form) => readWritten(form, lane.brief.properties, box), WRITER_ASKS);
     if ("stuck" in ran) return ran.stuck;
     const drafted = ran.value;
-    const sha = yield* tryOr(() => commitFiles(t.root, base, drafted.files, `Tests for #${t.issue}, written first\n\nOne test per property of the plan, by çırak's test writer.${saidOf(drafted)}`));
+    // A commit on the default branch starts from a clean tip: re-attach every owner-redo file the draft did not
+    // rewrite, so a later broken sha still holds their text for the writer's prompt.
+    const carried =
+      redo === null
+        ? drafted.files
+        : [
+            ...redo.files.flatMap((path) => {
+              if (drafted.files.some((f) => f.path === path)) return [];
+              const text = textAt(t.root, redo.sha, path);
+              return text === null ? [] : [{ path, text }];
+            }),
+            ...drafted.files,
+          ];
+    const sha = yield* tryOr(() => commitFiles(t.root, base, carried, `Tests for #${t.issue}, written first\n\nOne test per property of the plan, by çırak's test writer.${saidOf(drafted)}`));
     const tested = testsAt(t.root, sha, t.config);
     if (tested._tag === "Broken") return { _tag: "Stuck", reason: `could not run the tests on the default branch: ${tested.why}` } satisfies Event;
     const read = readRun(lane.brief.properties, drafted, resultsOf(tested.report, drafted.tests));
-    if ("missing" in read)
-      return { _tag: "Stuck", reason: `the run on the default branch said nothing for the test of ${read.missing.join(", ")}: it did not run, or its file failed to load for another reason than missing code.\n\n${tested.output}` } satisfies Event;
+    // Carry forward every file from an owner redo, so a broken retry still shows their text on the next prompt.
+    const files = [...new Set([...(redo?.files ?? []), ...drafted.files.map((f) => f.path)])];
+    // A carried redo file is in the commit too, so it must load, as on the findings path (loadBroke).
+    const crashed = loadBroke(tested.report, files);
+    // Keep the broken draft on the lane ref so a long park + git prune still has its files for the writer's redo.
+    if ("missing" in read || crashed.length > 0) {
+      yield* tryOr(() => keepBrokenDraft(t.root, homeOf(t, null), sha));
+      const focus = [...new Set([...drafted.files.map((f) => f.path), ...crashed])];
+      return { _tag: "TestsBroke", sha, files, output: diagnosticOf(tested.report, tested.output, focus) } satisfies Event;
+    }
     yield* tryOr(() => saveLane(t.root, homeOf(t, null), sha));
     const [first, ...rest] = read.found;
     return {
       _tag: "TestsWritten",
       sha,
-      files: drafted.files.map((f) => f.path),
+      // Every file in the commit, carried redo files included, so the builder's change guard covers them all.
+      files,
       checked: read.checked,
       ...(first ? { found: [first, ...rest] } : {}),
     } satisfies Event;
@@ -1018,14 +1045,21 @@ const testFindings = (t: Target, lane: Extract<Lane, { _tag: "TestFindings" }>, 
     const base = yield* tryOr(() => tipOf(t.root, home));
     const redo = lane.redo;
     const box = yield* tryOr(() => boxAt(t, base));
-    const open = redo === null ? box : { ...box, taken: box.taken.filter((path) => !redo.files.includes(path)) };
+    // Owner-redo files, plus any tests committed on the tip since that redo (an interrupted broken draft that was
+    // pushed before TestsBroke was recorded): the writer may rewrite each, and the prompt shows their last text.
+    const since =
+      redo === null
+        ? []
+        : yield* tryOr(() => changedBetween(t.root, redo.sha, base).filter(includedBy(box.includes)));
+    const rewrite = redo === null ? [] : [...new Set([...redo.files, ...since])];
+    const open = redo === null ? box : { ...box, taken: box.taken.filter((path) => !rewrite.includes(path)) };
     const earlier =
       redo === null
         ? null
         : {
             note: redo.note,
-            files: redo.files.flatMap((path) => {
-              const text = textAt(t.root, redo.sha, path);
+            files: rewrite.flatMap((path) => {
+              const text = textAt(t.root, base, path) ?? textAt(t.root, redo.sha, path);
               return text === null ? [] : [{ path, text }];
             }),
           };
@@ -1053,14 +1087,20 @@ const testFindings = (t: Target, lane: Extract<Lane, { _tag: "TestFindings" }>, 
     const tested = testsAt(t.root, sha, t.config);
     if (tested._tag === "Broken") return { _tag: "Stuck", reason: `could not run the tests on the lane: ${tested.why}` } satisfies Event;
     const read = readRun(properties, drafted, resultsOf(tested.report, drafted.tests));
-    if ("missing" in read)
-      return { _tag: "Stuck", reason: `the run on the lane said nothing for the test of ${read.missing.join(", ")}: it did not run, or its file failed to load.\n\n${tested.output}` } satisfies Event;
+    // Carry forward every findings file already on the lane (as TestsWritten does), so a broken retry cannot drop one.
+    const files = [...new Set([...rewrite, ...drafted.files.map((f) => f.path)])];
+    const crashed = loadBroke(tested.report, files);
+    if ("missing" in read || crashed.length > 0) {
+      yield* tryOr(() => keepBrokenDraft(t.root, home, sha));
+      const focus = [...new Set([...drafted.files.map((f) => f.path), ...crashed])];
+      return { _tag: "TestsBroke", sha, files, output: diagnosticOf(tested.report, tested.output, focus) } satisfies Event;
+    }
     yield* tryOr(() => saveLane(t.root, home, sha));
     const [first, ...rest] = read.found;
     return {
       _tag: "TestsWritten",
       sha,
-      files: [...new Set([...(redo?.files ?? []), ...drafted.files.map((f) => f.path)])],
+      files,
       checked: read.checked,
       ...(first ? { found: [first, ...rest] } : {}),
     } satisfies Event;
