@@ -50,6 +50,8 @@ export type ReviewPack = {
   readonly rules: ReadonlyArray<{ readonly file: string; readonly text: string }>;
   /** One rubric for each kind of file the change touches. */
   readonly rubrics: ReadonlyArray<Rubric>;
+  /** This lane's points the owner rated noise, as their text. */
+  readonly noise: ReadonlyArray<string>;
 };
 
 export const RULE_FILES = ["AGENTS.md", "CLAUDE.md", ".kalfa/kalfa.toml"];
@@ -150,6 +152,7 @@ export const reviewPrompt = (pack: ReviewPack): string =>
     note: "",
     plan: fenced(pack.plan),
     kinds: pack.rubrics.map((r) => r.kind).join(", "),
+    noise: pack.noise.length ? pack.noise.map((n, i) => `${i + 1}. ${n}`).join("\n") : "None.",
   });
 
 // ---------------------------------------------------------------- the form, as the reviewer writes it
@@ -178,6 +181,7 @@ const Found = Schema.Struct({
   proof: Schema.String,
   wants: Schema.String,
   seen: Schema.NullOr(Schema.Literals(["ran", "read"])),
+  blocking: Schema.Boolean,
 });
 
 const Skipped = Schema.Struct({ what: Schema.String, why: Schema.String });
@@ -232,8 +236,9 @@ export const reviewForm = {
           proof: { type: "string" },
           wants: { type: "string" },
           seen: { anyOf: [{ type: "string", enum: ["ran", "read"] }, { type: "null" }] },
+          blocking: { type: "boolean" },
         },
-        required: ["kind", "source", "ref", "file", "fault", "at", "proof", "wants", "seen"],
+        required: ["kind", "source", "ref", "file", "fault", "at", "proof", "wants", "seen", "blocking"],
         additionalProperties: false,
       },
     },
@@ -270,6 +275,7 @@ export type Finding = {
   readonly proof: string;
   readonly wants: string;
   readonly seen: "ran" | "read" | null;
+  readonly blocking: boolean;
 };
 
 /** A row, checked: a pass that got here is a whole pass. */
@@ -321,7 +327,7 @@ export const formProblems = (form: Form, brief: Brief): ReadonlyArray<string> =>
     const count = form.rows.filter((r) => r.id === id).length;
     if (count !== 1) problems.push(count === 0 ? `${id} has no row.` : `${id} has ${count} rows.`);
   }
-  const fromLine = (id: string) => form.findings.filter((f) => f.source === "criterion" && f.ref.trim() === id).length;
+  const fromLine = (id: string) => form.findings.filter((f) => f.source === "criterion" && f.ref.trim() === id && f.blocking).length;
   for (const row of form.rows) {
     if (!ids.includes(row.id)) problems.push(`row ${row.id} is not a done-when id (${ids.join(", ")}).`);
     if (row.where.some(badPlace)) problems.push(`the row for ${row.id} names lines that are not lines.`);
@@ -329,7 +335,7 @@ export const formProblems = (form: Form, brief: Brief): ReadonlyArray<string> =>
     if (row.grade === "pass" && row.where.length === 0) problems.push(`${row.id} passes with nothing in where: point to the lines that meet it.`);
     if (row.grade === "pass" && row.limit !== null)
       problems.push(`${row.id} passes with a limit (${JSON.stringify(row.limit)}). A limit is never a pass: grade it fail, with a finding for what is not met, or unseen.`);
-    if (row.grade === "fail" && fromLine(row.id) === 0) problems.push(`${row.id} is graded fail, and no finding from it says what has to change.`);
+    if (row.grade === "fail" && fromLine(row.id) === 0) problems.push(`${row.id} is graded fail, and needs a finding that blocks saying what has to change.`);
     if (row.grade === "pass" && fromLine(row.id) > 0) problems.push(`${row.id} is graded pass, and a finding comes from it.`);
   }
   const owed = brief.rubrics.map((r) => r.kind);
@@ -360,7 +366,8 @@ export const findingText = (f: Finding): string => {
   const head = (() => {
     switch (f.from.source) {
       case "criterion":
-        return `${f.from.id} not met`;
+        // Advice may name a met line; only a blocking point claims it was not met.
+        return f.blocking ? `${f.from.id} not met` : f.from.id;
       case "check":
         return `[${f.from.name}]`;
       case "deviation":
@@ -395,9 +402,20 @@ export const readSheet = (form: unknown, brief: Brief): { readonly value: Sheet 
   if (problems.length) return { refused: `fix each of these:\n${problems.map((p) => `- ${p}`).join("\n")}\n` };
   const findings = new Map<string, Finding>();
   for (const f of read.findings) {
-    const finding: Finding = { kind: f.kind, from: fromOf(f), fault: f.fault.trim(), at: f.at, proof: f.proof.trim(), wants: f.wants.trim(), seen: f.seen };
+    const finding: Finding = {
+      kind: f.kind,
+      from: fromOf(f),
+      fault: f.fault.trim(),
+      at: f.at,
+      proof: f.proof.trim(),
+      wants: f.wants.trim(),
+      seen: f.seen,
+      blocking: f.blocking,
+    };
     const key = JSON.stringify([finding.kind, finding.from, finding.at?.file ?? null, finding.fault.toLowerCase().replace(/\s+/g, " ")]);
-    if (!findings.has(key)) findings.set(key, finding);
+    const kept = findings.get(key);
+    // A duplicate advice entry must never cancel a blocking finding for the same point.
+    if (kept === undefined || (finding.blocking && !kept.blocking)) findings.set(key, finding);
   }
   return {
     value: {
@@ -410,21 +428,23 @@ export const readSheet = (form: unknown, brief: Brief): { readonly value: Sheet 
 };
 
 /**
- * The verdict, worked out from the sheet by code (tea's `verdictOf`, `criteriaOf`, `rowsOf`): a failed row, or an open
- * finding not against a decision, sends the work to a fix round (ratings never soften this: tea's review blocks on
- * every open finding), and each such finding no line covers becomes a line of its own. With none, a row nobody could see stops for
- * the owner. Otherwise it passes, at each line's current version. Findings against a decision go to the owner either
- * way. Pure.
+ * The verdict, worked out from the sheet by code (tea's `verdictOf`, `criteriaOf`, `rowsOf`): a failed row, or a
+ * blocking finding not against a decision, sends the work to a fix round. The reviewer's `blocking: false` points
+ * become advice, including a non-blocking note on an owner decision (ratings never soften this). A blocking point
+ * against a decision goes to the owner as a dispute. Each blocking finding no line covers becomes a line of its own.
+ * With none, a row nobody could see stops for the owner. Otherwise it passes, at each line's current version. Pure.
  */
 export const verdictOf = (sheet: Sheet, sha: string, brief: Pick<Brief, "criteria" | "decisions">): Event => {
-  const against = sheet.findings.filter((f) => f.from.source === "decision");
-  const blocking = sheet.findings.filter((f) => f.from.source !== "decision");
+  const against = sheet.findings.filter((f) => f.from.source === "decision" && f.blocking);
+  const blocking = sheet.findings.filter((f) => f.from.source !== "decision" && f.blocking);
+  const advice = sheet.findings.filter((f) => !f.blocking).map(findingText);
   const disputes = against.map((f) => disputeOf(f, brief.decisions));
   const skipped = sheet.skipped.map((s) => `${s.what} — ${s.why}`);
   const gaps = sheet.gaps ?? [];
   const [d0, ...dRest] = disputes;
   const extra = {
     ...(d0 !== undefined ? { disputes: [d0, ...dRest] as const } : {}),
+    ...(advice.length ? { advice } : {}),
     ...(skipped.length ? { skipped } : {}),
     ...(gaps.length ? { gaps } : {}),
   };

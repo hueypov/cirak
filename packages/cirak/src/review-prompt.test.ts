@@ -24,6 +24,7 @@ const pack: ReviewPack = {
     { file: "CLAUDE.md", text: "C" },
   ],
   rubrics: [{ kind: "code", text: "- **x**: y", ids: ["x"], own: null }],
+  noise: [],
 };
 
 describe("reviewPrompt slots", () => {

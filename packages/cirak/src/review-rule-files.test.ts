@@ -15,6 +15,7 @@ const pack: ReviewPack = {
   diff: "diff --git a/a.ts b/a.ts",
   rules: RULE_FILES.map((file) => ({ file, text: `rules in ${file}` })),
   rubrics: [{ kind: "code", text: "- **x**: y", ids: ["x"], own: null }],
+  noise: [],
 };
 
 describe("review prompt rule files", () => {

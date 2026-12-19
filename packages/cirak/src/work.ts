@@ -54,7 +54,7 @@ import {
 import { deviationsText, prBodyOf, type Report } from "./report.ts";
 import { eventOfPlan, eventOfTriage, MAX_OTHERS, packIntake, planForm, planPrompt, triageForm, triagePrompt } from "./intake.ts";
 import { briefOf as reviewBriefOf, decisionsOf, gateReview, packReview, readSheet, reviewForm, reviewPrompt, ruleOf, type Ticket, verdictOf } from "./review.ts";
-import { foundOf, type Found, mergedOf, modeOf, NONE, type RatingWord, talliesOf } from "./ratings.ts";
+import { foundOf, type Found, mergedOf, modeOf, noiseOf, NONE, type RatingWord, talliesOf } from "./ratings.ts";
 import { KINDS, rubricFor } from "./rubric.ts";
 import { type AgentStep, type Config, rulesOf, type Target as T3Target, targetOf } from "./config.ts";
 import { Forge, ForgeError, type Repo } from "./forge.ts";
@@ -88,6 +88,16 @@ const labelOf = (lane: Lane): string => {
 
 const short = (sha: string) => sha.slice(0, 7);
 const numbered = (lines: ReadonlyArray<string>, from = 0) => lines.map((line, i) => `${from + i + 1}. ${line}`).join("\n");
+/** The rating invite for a numbered list: it names only the numbers `rate` accepts (bracketed rubric checks), or is empty. */
+const rateInvite = (lines: ReadonlyArray<string>, from = 0): string => {
+  const rateable = lines.flatMap((line, i) => (ruleOf(line) !== null ? [from + i + 1] : []));
+  if (rateable.length === 0) return "";
+  if (rateable.length === lines.length) return ' (rate one with "<number> is noise" or "<number> is right")';
+  const n = rateable[0]!;
+  return ` (rate ${rateable.join(", ")} with "${n} is noise" or "${n} is right")`;
+};
+/** Advice list with its own rating invite. */
+const adviceBlock = (advice: ReadonlyArray<string>, from = 0): string => `\n\nAdvice, not blocking${rateInvite(advice, from)}:\n${numbered(advice, from)}`;
 
 /** Opening of a review-made ExamRedo note: findings follow as top-level `- ` lines. */
 const REVIEW_EXAM_REDO = "a review of the rule changes found:\n";
@@ -180,11 +190,11 @@ export const commentOf = (event: Event, lane: Lane): string => {
       case "ExamLanded":
         return `Rule changes written and opened as #${event.pr}:\n${event.files.map((f) => `- ${f}`).join("\n")}\n\nThey merge first, before any test or code. Checking and reviewing them before you read them.`;
       case "ExamReviewed":
-        return `The checks and a review passed on the rule changes at ${short(event.sha)}. Read #${lane._tag === "AwaitExamOk" ? lane.pr : "?"}, then say **ok** in your chat, or ask for **changes**.`;
+        return `The checks and a review passed on the rule changes at ${short(event.sha)}.${event.advice?.length ? `\n\nAdvice, not blocking:\n${numbered(event.advice)}` : ""}\n\nRead #${lane._tag === "AwaitExamOk" ? lane.pr : "?"}, then say **ok** in your chat, or ask for **changes**.`;
       case "ExamApproved":
         return "Rule changes approved. Checking and merging them.";
       case "ExamRedo":
-        return `Rule changes sent back to their writer: ${event.note}`;
+        return `Rule changes sent back to their writer: ${event.note}${event.advice?.length ? `\n\nAdvice, not blocking:\n${numbered(event.advice, event.findings?.length ?? 0)}` : ""}`;
       case "ExamCaughtUp":
         return `Took main into the rule changes at ${short(event.sha)}; the files you said yes to are unchanged.`;
       case "ExamMerged":
@@ -241,9 +251,9 @@ export const commentOf = (event: Event, lane: Lane): string => {
         return `Checks failed at ${short(event.sha)}.\n\n<details><summary>output</summary>\n\n\`\`\`\n${event.output}\n\`\`\`\n</details>`;
       case "ReviewPassed":
         if (event.carried) return `Review carried from ${short(event.carried)} to ${short(event.sha)}: only main moved under it, and the reviewed diff replays to exactly this head.`;
-        return `Review passed at ${short(event.sha)}.${gradesOf(event, lane)}${event.advice?.length ? `\n\nAdvice, not blocking (rate one with "<number> is noise" or "<number> is right"):\n${numbered(event.advice)}` : ""}${reviewTail(event)}`;
+        return `Review passed at ${short(event.sha)}.${gradesOf(event, lane)}${event.advice?.length ? adviceBlock(event.advice) : ""}${reviewTail(event)}`;
       case "ReviewFailed":
-        return `Review failed at ${short(event.sha)} (rate a finding with "<number> is noise" or "<number> is right"):\n${numbered(event.findings)}${gradesOf(event, lane)}${event.advice?.length ? `\n\nAdvice, not blocking:\n${numbered(event.advice, event.findings.length)}` : ""}${event.found?.length ? `\n\nNew done-when lines from findings no line covered:\n${event.found.map((f) => `- ${f}`).join("\n")}` : ""}${reviewTail(event)}`;
+        return `Review failed at ${short(event.sha)}${rateInvite([...event.findings, ...(event.advice ?? [])])}:\n${numbered(event.findings)}${gradesOf(event, lane)}${event.advice?.length ? `\n\nAdvice, not blocking:\n${numbered(event.advice, event.findings.length)}` : ""}${event.found?.length ? `\n\nNew done-when lines from findings no line covered:\n${event.found.map((f) => `- ${f}`).join("\n")}` : ""}${reviewTail(event)}`;
       case "DecisionKept":
         return "The owner keeps their decision. Going on with the review's outcome.";
       case "DecisionChanged":
@@ -320,10 +330,10 @@ export const issueLineOf = (event: Event, lane: Lane, pr: number, url: string): 
       case "ReviewFailed":
         return `Review failed at ${short(event.sha)}: ${event.findings.length} findings, ${on}.`;
       case "ExamReviewed":
-        return `The checks and a review passed on the rule changes at ${short(event.sha)}, ${on}. Say **ok** in your chat, or ask for **changes**.`;
+        return `The checks and a review passed on the rule changes at ${short(event.sha)}${event.advice?.length ? `: ${event.advice.length} advice` : ""}, ${on}. Say **ok** in your chat, or ask for **changes**.`;
       case "ExamRedo":
         // Count only from stored findings; never invent a number from note Markdown.
-        return `Rule changes sent back to their writer: ${event.findings!.length} findings, ${on}.`;
+        return `Rule changes sent back to their writer: ${event.findings!.length} findings${event.advice?.length ? `, ${event.advice.length} advice` : ""}, ${on}.`;
       default:
         return `${event._tag}, ${on}.`;
     }
@@ -459,6 +469,8 @@ const tryOr = <A>(f: () => A) => Effect.try({ try: f, catch: (e) => (e instanceo
 /** The review, run lean: pack, gate, one reviewer (tea runs one; a focus is only an option there), its form as the lane's event. */
 const review = (t: Target, lane: Extract<Lane, { _tag: "Review" }>, issue: { title: string; body: string }, events: ReadonlyArray<Event>) =>
   Effect.gen(function* () {
+    const store = yield* Store;
+    const noise = noiseOf(t.issue, events, yield* store.ratings(t.repo).pipe(Effect.mapError((e) => e.why)));
     const pack = yield* tryOr(() =>
       packReview(t.root, {
         issue: { number: t.issue, title: issue.title, body: issue.body },
@@ -471,6 +483,7 @@ const review = (t: Target, lane: Extract<Lane, { _tag: "Review" }>, issue: { tit
         deviations: [...lane.brief.deviations, ...(lane.brief.notes ?? [])],
         decisions: decisionsOf(events),
         checks: t.config.checks.map((c) => c.name),
+        noise,
       }),
     );
     const stop = gateReview(pack);
@@ -827,6 +840,8 @@ const reviewExam = (t: Target, lane: Extract<Lane, { _tag: "ExamReview" }>, issu
     if (checked._tag === "Red") return { _tag: "ExamRedo", note: `the checks failed on the rule changes:\n${checked.output}` } satisfies Event;
     if (checked._tag === "MainRed") return { _tag: "Stuck", reason: `main is already red: ${checked.name} fails on the default branch too.\n\n${checked.output}` } satisfies Event;
     if (checked._tag === "Broken") return { _tag: "Stuck", reason: checked.why } satisfies Event;
+    const store = yield* Store;
+    const noise = noiseOf(t.issue, events, yield* store.ratings(t.repo).pipe(Effect.mapError((e) => e.why)));
     const pack = yield* tryOr(() =>
       packReview(t.root, {
         issue: { number: t.issue, title: issue.title, body: issue.body },
@@ -837,6 +852,7 @@ const reviewExam = (t: Target, lane: Extract<Lane, { _tag: "ExamReview" }>, issu
         deviations: [],
         decisions: decisionsOf(events),
         checks: t.config.checks.map((c) => c.name),
+        noise,
       }),
     );
     const stop = gateReview(pack);
@@ -855,12 +871,17 @@ const reviewExam = (t: Target, lane: Extract<Lane, { _tag: "ExamReview" }>, issu
     const verdict = verdictOf(ran.value, lane.sha, brief);
     switch (verdict._tag) {
       case "ReviewPassed":
-        return { _tag: "ExamReviewed", sha: lane.sha } satisfies Event;
+        return {
+          _tag: "ExamReviewed",
+          sha: lane.sha,
+          ...(verdict.advice?.length ? { advice: verdict.advice } : {}),
+        } satisfies Event;
       case "ReviewFailed":
         return {
           _tag: "ExamRedo",
           note: `${REVIEW_EXAM_REDO}${verdict.findings.map((f) => `- ${f.replace(/\n/g, "\n  ")}`).join("\n")}`,
           findings: verdict.findings,
+          ...(verdict.advice?.length ? { advice: verdict.advice } : {}),
         } satisfies Event;
       default:
         return verdict;
@@ -1533,16 +1554,48 @@ export const fixed = (t: Target, at: string, report: Report) =>
   });
 
 /**
+ * The event index of the review a rating should bind to: for a carried ReviewPassed, walk each `carried` SHA back to
+ * the non-carried original, matching advice and judged so two reviews that shared a commit stay distinct. Null when the
+ * origin cannot be found — never the copy itself. Pure.
+ */
+const ratingAt = (events: ReadonlyArray<Event>, from: number): number | null => {
+  let at = from;
+  const seen = new Set<number>();
+  while (!seen.has(at)) {
+    seen.add(at);
+    const review = events[at];
+    if (review?._tag !== "ReviewPassed" || review.carried === undefined) return at;
+    const carried = review.carried;
+    const advice = JSON.stringify(review.advice ?? []);
+    const judged = JSON.stringify(review.judged ?? []);
+    const prev = events.findLastIndex(
+      (e, i) =>
+        i < at &&
+        e._tag === "ReviewPassed" &&
+        e.sha === carried &&
+        JSON.stringify(e.advice ?? []) === advice &&
+        JSON.stringify(e.judged ?? []) === judged,
+    );
+    if (prev < 0) return null;
+    at = prev;
+  }
+  return null;
+};
+
+/**
  * The owner's rating of finding `finding` (from 1) of the lane's last review: "fix" or "noise". A done-when row that was
- * not met is not a rule's finding, and is not rated.
+ * not met is not a rule's finding, and is not rated. A carried review keeps the original event's rating identity, so a
+ * corrected rating replaces the prior one for that point after any number of carries. An unresolved origin is refused.
  */
 export const rate = (t: Target, finding: number, as: RatingWord) =>
   Effect.gen(function* () {
     const store = yield* Store;
     const kept = yield* store.read(t.repo, t.issue, rulesOf(t.config));
-    const at = kept.events.findLastIndex((e) => e._tag === "ReviewFailed" || (e._tag === "ReviewPassed" && (e.advice?.length ?? 0) > 0));
-    const review = kept.events[at];
-    if (!review) return yield* refuse(`issue #${t.issue} has no review finding to rate`);
+    const last = kept.events.findLastIndex((e) => e._tag === "ReviewFailed" || (e._tag === "ReviewPassed" && (e.advice?.length ?? 0) > 0));
+    if (last < 0) return yield* refuse(`issue #${t.issue} has no review finding to rate`);
+    const at = ratingAt(kept.events, last);
+    if (at === null) return yield* refuse(`the carried review's original is not on this lane; cannot rate a copy`);
+    const review = kept.events[at]!;
     const findings =
       review._tag === "ReviewFailed" ? [...review.findings, ...(review.advice ?? [])] : review._tag === "ReviewPassed" ? (review.advice ?? []) : [];
     const text = findings[finding - 1];

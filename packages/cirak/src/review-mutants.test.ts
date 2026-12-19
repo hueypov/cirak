@@ -21,6 +21,7 @@ const pack: ReviewPack = {
     { kind: "code", text: "- **x**: y", ids: ["x"], own: null },
     { kind: "doc", text: "- **z**: w", ids: ["z"], own: null },
   ],
+  noise: [],
 };
 
 describe("reviewPrompt, as the mutants found it", () => {

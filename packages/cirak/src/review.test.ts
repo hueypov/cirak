@@ -18,6 +18,7 @@ const pack: ReviewPack = {
   diff: "+let x = 1\n",
   rules: [{ file: "AGENTS.md", text: "Use ``` fences ```" }],
   rubrics: [rubricFor("code", none)],
+  noise: [],
 };
 
 describe("gateReview", () => {
@@ -66,6 +67,7 @@ describe("eventOfReview", () => {
     proof: "ran it on E160B",
     wants: "E160B keeps its B",
     seen: "ran",
+    blocking: true,
     ...more,
   });
   const review = (form: object) => eventOfReview(form, sha, brief);
@@ -121,7 +123,7 @@ describe("eventOfReview", () => {
     expect(refused({ rows: [pass("c1"), pass("c1"), pass("c2")] })).toContain("c1 has 2 rows");
     expect(refused({ rows: [pass("c1"), { ...pass("c2"), where: [] }] })).toContain("nothing in where");
     expect(refused({ rows: [pass("c1"), { ...pass("c2"), limit: "except iPad" }] })).toContain("A limit is never a pass");
-    expect(refused({ rows: [pass("c1"), { ...pass("c2"), grade: "fail" }] })).toContain("no finding from it says what has to change");
+    expect(refused({ rows: [pass("c1"), { ...pass("c2"), grade: "fail" }] })).toContain("needs a finding that blocks");
     expect(refused({ rows: [pass("c1"), pass("c2")], findings: [found("criterion", "c2")] })).toContain("graded pass, and a finding comes from it");
     expect(refused({ rows: [pass("c1"), pass("c2")], findings: [found("check", "style")] })).toContain('check "style"');
     expect(refused({ rows: [pass("c1"), pass("c2")], findings: [found("check", "plain-words", { kind: "doc" })] })).toContain("owes only code");

@@ -63,6 +63,8 @@ export const talliesOf = (found: ReadonlyArray<Found>, ratings: ReadonlyArray<Ra
 /** A lane's review findings under a rubric check, each by its key. Pure. */
 export const foundOf = (issue: number, events: ReadonlyArray<Event>): ReadonlyArray<Found> =>
   events.flatMap((e, i) => {
+    // A carried review keeps the original event's rating identity: do not count its copy again.
+    if (e._tag === "ReviewPassed" && e.carried !== undefined) return [];
     const lines = e._tag === "ReviewFailed" ? [...e.findings, ...(e.advice ?? [])] : e._tag === "ReviewPassed" ? (e.advice ?? []) : [];
     return lines.flatMap((line, n) => {
       const rule = ruleOf(line);
@@ -75,3 +77,25 @@ export const mergedOf = (events: ReadonlyArray<Event>): boolean => events.some((
 
 /** Whether a check has earned blocking: `enough` counted findings and no noise. Pure. */
 export const modeOf = (t: Tally, enough = ENOUGH): Mode => (t.fix + t.noise >= enough && t.noise === 0 ? "block" : "advise");
+
+/**
+ * The texts of this issue's review points (findings then advice, numbered as `rate` numbers them) whose last rating is
+ * noise. Pure.
+ */
+export const noiseOf = (issue: number, events: ReadonlyArray<Event>, ratings: ReadonlyArray<Rating>): ReadonlyArray<string> => {
+  const last = new Map<string, Rating>();
+  for (const r of ratings) {
+    if (r.issue !== issue) continue;
+    last.set(keyOf(r), r);
+  }
+  const out: Array<string> = [];
+  for (const r of last.values()) {
+    if (r.as !== "noise") continue;
+    const e = events[r.at - 1];
+    if (e === undefined) continue;
+    const lines = e._tag === "ReviewFailed" ? [...e.findings, ...(e.advice ?? [])] : e._tag === "ReviewPassed" ? (e.advice ?? []) : [];
+    const text = lines[r.finding - 1];
+    if (text !== undefined) out.push(text);
+  }
+  return out;
+};

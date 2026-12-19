@@ -19,6 +19,7 @@ const pack: ReviewPack = {
   diff: "diff --git a/a.ts b/a.ts",
   rules: [{ file: "AGENTS.md", text: "A" }],
   rubrics: [{ kind: "code", text: "- **x**: y", ids: ["x"], own: null }],
+  noise: [],
 };
 
 describe("reviewPrompt slots, each built in its test", () => {

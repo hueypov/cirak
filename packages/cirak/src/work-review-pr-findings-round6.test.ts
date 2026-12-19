@@ -112,7 +112,7 @@ describe("review on the PR: round 6 findings", () => {
     expect((value.lane as { readonly round?: number }).round).toBe(1);
     expect(posted.map((p) => p.n)).toEqual([ISSUE]);
     expect(posted[0]!.body).toBe(
-      '**çırak** · Review failed at aaaaaaa (rate a finding with "<number> is noise" or "<number> is right"):\n' +
+      '**çırak** · Review failed at aaaaaaa:\n' +
         "1. the parser drops a line\n2. the label is stale\n3. the test is flaky\n\n" +
         "Advice, not blocking:\n4. name the helper better (fix round 1)",
     );

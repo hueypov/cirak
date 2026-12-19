@@ -34,6 +34,7 @@ const pack: ReviewPack = {
   diff: "diff --git a/a.ts b/a.ts",
   rules: [],
   rubrics: [{ kind: "code", text: "- **x**: y", ids: ["x"], own: null }],
+  noise: [],
 };
 
 describe("slots that say None. or join parts", () => {
@@ -68,5 +69,9 @@ describe("slots that say None. or join parts", () => {
 
   it("reviewPrompt says the checks below ran at this head", () => {
     expect(reviewPrompt(pack)).toContain("# Properties, as the tools found them\n\nThe checks below ran at this head.\n\nThese are results from code");
+  });
+
+  it("reviewPrompt says None. under Noise from this lane when there is none", () => {
+    expect(reviewPrompt(pack)).toContain("# Noise from this lane\n\nNone.\n\nDo not raise these again.");
   });
 });

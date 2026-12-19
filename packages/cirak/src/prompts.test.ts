@@ -105,6 +105,7 @@ describe("prompt functions", () => {
     diff: "+let x = 1\n",
     rules: [{ file: "AGENTS.md", text: "Swift only." }],
     rubrics: [rubricFor("code", () => null)],
+    noise: [],
   };
   const property = {
     id: "p1",

@@ -20,6 +20,7 @@ slots:
   note: on another try, the form code refused and why
   plan: the plan the builder followed, fenced
   kinds: the kinds of review this change has, one per rubric
+  noise: this lane's review points the owner rated noise, or None.
 ---
 
 <!-- why: çırak's `plan` and `kinds` slots are new. çırak's reviewer reads the plan the builder followed (review.ts reviewPrompt), and a finding's `kind` must be one of this change's rubrics (review.ts Found). -->
@@ -55,6 +56,9 @@ If you think a decision is wrong, you may say so: write a finding whose `source`
 
 Read and think freely first. Read the diff, open the files around it, follow what calls what, and read the tests. Do not fill the form as you go. Fill it once, at the very end, when you know what you think.
 
+<!-- why: tea's review brief says each finding blocks and to leave out what does not (programs/pipeline/briefs/review.md:112), and counts a test that does not check its Property as a finding (:72). çırak goes past that: a point is a finding only when the code is wrong or a done-when line is not met by behavior; a stricter test while the behavior is right is advice (`blocking: false`). Owner decision 2026-12-19 on issue #62. -->
+A point is a finding only when the code is wrong, or a done-when line is not met by behavior. A test that could be stricter while the behavior is right is advice, not a finding. So are wording, notes, nits, out-of-scope points, and edge cases the real inputs never produce. Mark those `blocking: false`.
+
 The rows are not the whole job. A change can meet every criterion and still be wrong. So look for these in every change:
 
 <!-- why: çırak's rubrics add a `bug` check that tea's do not have; a finding for a bug no row names goes under it (ADR 0003). -->
@@ -79,7 +83,7 @@ From {ticket}. A box shows the ticket today. It is not proof.
 
 {checked}
 
-These are results from code, not yours to grade. If a test does not check what its Property says, that is a finding.
+These are results from code, not yours to grade. If a test does not check what its Property says while the behavior and its done-when line are met, that is advice (`blocking: false`), not a finding.
 
 # The changed files
 
@@ -107,6 +111,13 @@ Code read these. You may rely on them for what they cover.
 
 Use the judgment each asks for. Leave out its steps about posting and labels. Where it asks for what you cannot do here, list it under `skipped`.
 
+<!-- why: tea never shows noise ratings to the reviewer (programs/pipeline/briefs/review.md). çırak does, from the owner's explicit noise ratings on this issue only (issue #62, owner decision 2026-12-19). -->
+# Noise from this lane
+
+{noise}
+
+Do not raise these again. The owner already rated them noise.
+
 # The diff
 
 {diff}
@@ -116,10 +127,10 @@ Use the judgment each asks for. Leave out its steps about posting and labels. Wh
 `rows`: one for every criterion, by its id.
 
 - `pass`: the whole criterion is met. `where`: the lines. `says`: how you know. `limit`: null. If part is not met, it is a `fail`. If you could not see part, it is `unseen`.
-- `fail`: it is not met. `where`: the lines, or empty when what it asks for is not there. It needs a finding.
+- `fail`: it is not met. `where`: the lines, or empty when what it asks for is not there. It needs a blocking finding.
 - `unseen`: you could not see what you needed. Never fail a row because you could not look.
 
-`findings`: what must change before this can land. Each blocks, so leave out what does not. The one exception is a finding against a decision, which goes to the person and blocks nothing.
+`findings`: what must change before this can land, and advice that does not. A finding against a decision goes to the person and blocks nothing.
 
 - `kind`: the one review it belongs to, one of {kinds}.
 <!-- why: tea's `from` is one field; çırak's form splits it into `source`, `ref` and `file` (review.ts Found). -->
@@ -131,6 +142,9 @@ Use the judgment each asks for. Leave out its steps about posting and labels. Wh
 - `proof`: what shows it: the input and what came out.
 - `seen`: `ran` if you ran it and saw it, `read` if you worked it out by reading. A `read` finding also says what run would settle it.
 - `wants`: what must be true for it to close, not how to write the fix.
+<!-- why: tea's brief says each finding blocks (programs/pipeline/briefs/review.md:112) and has no `blocking` field; tea's SOFT list is only in an unused study path (frozen/packages/pipeline/src/verdict.ts:220-256). çırak requires an explicit `blocking` boolean and does not guess from soft words (issue #62, owner decision 2026-12-19). -->
+- `blocking`: `true` when the point must be fixed before this can land; `false` for advice (stricter tests while behavior is right, wording, nits, out-of-scope, edge cases the real inputs never produce).
+- A finding against a decision (`source: "decision"`) is `blocking: true`: it goes to the person, who keeps the decision or changes it. A remark about a decision that needs no answer is `blocking: false`.
 
 `skipped`: what you did not look at, and why.
 

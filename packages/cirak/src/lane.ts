@@ -85,7 +85,11 @@ export const Event = Schema.Union([
   /** The rule changes are written and their PR is open at `sha`. */
   Schema.TaggedStruct("ExamLanded", { pr: Pr, sha: Sha, files: Schema.NonEmptyArray(Text) }),
   /** The checks passed on the rule changes at `sha`, and a review of them against the plan's changes did too. */
-  Schema.TaggedStruct("ExamReviewed", { sha: Sha }),
+  Schema.TaggedStruct("ExamReviewed", {
+    sha: Sha,
+    /** Points the reviewer marked `blocking: false`: shown, never failing the exam review. */
+    advice: Schema.optionalKey(Schema.Array(Text)),
+  }),
   /** The owner says yes to the rule changes. */
   Schema.TaggedStruct("ExamApproved", {}),
   /**
@@ -96,6 +100,8 @@ export const Event = Schema.Union([
   Schema.TaggedStruct("ExamRedo", {
     note: Text,
     findings: Schema.optionalKey(Schema.NonEmptyArray(Text)),
+    /** Points marked `blocking: false` on a failed exam review: shown with the findings. */
+    advice: Schema.optionalKey(Schema.Array(Text)),
     owner: Schema.optionalKey(Schema.Literal(true)),
   }),
   /** Code took main into the rule changes' PR, cleanly, as `sha`: the files the owner said yes to are unchanged. */
@@ -177,7 +183,7 @@ export const Event = Schema.Union([
     /** Set when no reviewer ran: the review at this head, carried here because only main moved (tea's carry). */
     carried: Schema.optionalKey(Sha),
     judged: Schema.optionalKey(Schema.Array(Schema.Struct({ id: CriterionId, version: Schema.Int }))),
-    /** Findings under rules the owner's ratings made advice only: shown, never blocking. */
+    /** Points the reviewer marked `blocking: false`: shown, never failing the review, never new done-when lines. */
     advice: Schema.optionalKey(Schema.Array(Text)),
     /** Findings that say one of the owner's decisions is wrong, both sides: the owner says which stands. */
     disputes: Schema.optionalKey(Schema.NonEmptyArray(Text)),
@@ -195,6 +201,7 @@ export const Event = Schema.Union([
     findings: Schema.NonEmptyArray(Text),
     rows: Schema.optionalKey(Schema.Array(Schema.Struct({ id: CriterionId, version: Schema.Int, grade: Schema.Literals(["pass", "fail"]) }))),
     found: Schema.optionalKey(Schema.Array(Text)),
+    /** Points marked `blocking: false`: shown with the findings, never new done-when lines. */
     advice: Schema.optionalKey(Schema.Array(Text)),
     disputes: Schema.optionalKey(Schema.NonEmptyArray(Text)),
     skipped: Schema.optionalKey(Schema.Array(Text)),
