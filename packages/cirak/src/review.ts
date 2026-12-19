@@ -366,7 +366,8 @@ export const findingText = (f: Finding): string => {
   const head = (() => {
     switch (f.from.source) {
       case "criterion":
-        return `${f.from.id} not met`;
+        // Advice may name a met line; only a blocking point claims it was not met.
+        return f.blocking ? `${f.from.id} not met` : f.from.id;
       case "check":
         return `[${f.from.name}]`;
       case "deviation":
@@ -412,7 +413,9 @@ export const readSheet = (form: unknown, brief: Brief): { readonly value: Sheet 
       blocking: f.blocking,
     };
     const key = JSON.stringify([finding.kind, finding.from, finding.at?.file ?? null, finding.fault.toLowerCase().replace(/\s+/g, " ")]);
-    if (!findings.has(key)) findings.set(key, finding);
+    const kept = findings.get(key);
+    // A duplicate advice entry must never cancel a blocking finding for the same point.
+    if (kept === undefined || (finding.blocking && !kept.blocking)) findings.set(key, finding);
   }
   return {
     value: {

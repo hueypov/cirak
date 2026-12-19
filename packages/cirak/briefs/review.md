@@ -83,7 +83,7 @@ From {ticket}. A box shows the ticket today. It is not proof.
 
 {checked}
 
-These are results from code, not yours to grade. If a test does not check what its Property says, that is a finding.
+These are results from code, not yours to grade. If a test does not check what its Property says while the behavior and its done-when line are met, that is advice (`blocking: false`), not a finding.
 
 # The changed files
 

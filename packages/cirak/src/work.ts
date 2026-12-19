@@ -180,11 +180,11 @@ export const commentOf = (event: Event, lane: Lane): string => {
       case "ExamLanded":
         return `Rule changes written and opened as #${event.pr}:\n${event.files.map((f) => `- ${f}`).join("\n")}\n\nThey merge first, before any test or code. Checking and reviewing them before you read them.`;
       case "ExamReviewed":
-        return `The checks and a review passed on the rule changes at ${short(event.sha)}. Read #${lane._tag === "AwaitExamOk" ? lane.pr : "?"}, then say **ok** in your chat, or ask for **changes**.`;
+        return `The checks and a review passed on the rule changes at ${short(event.sha)}.${event.advice?.length ? `\n\nAdvice, not blocking:\n${numbered(event.advice)}` : ""} Read #${lane._tag === "AwaitExamOk" ? lane.pr : "?"}, then say **ok** in your chat, or ask for **changes**.`;
       case "ExamApproved":
         return "Rule changes approved. Checking and merging them.";
       case "ExamRedo":
-        return `Rule changes sent back to their writer: ${event.note}`;
+        return `Rule changes sent back to their writer: ${event.note}${event.advice?.length ? `\n\nAdvice, not blocking:\n${numbered(event.advice, event.findings?.length ?? 0)}` : ""}`;
       case "ExamCaughtUp":
         return `Took main into the rule changes at ${short(event.sha)}; the files you said yes to are unchanged.`;
       case "ExamMerged":
@@ -320,10 +320,10 @@ export const issueLineOf = (event: Event, lane: Lane, pr: number, url: string): 
       case "ReviewFailed":
         return `Review failed at ${short(event.sha)}: ${event.findings.length} findings, ${on}.`;
       case "ExamReviewed":
-        return `The checks and a review passed on the rule changes at ${short(event.sha)}, ${on}. Say **ok** in your chat, or ask for **changes**.`;
+        return `The checks and a review passed on the rule changes at ${short(event.sha)}${event.advice?.length ? `: ${event.advice.length} advice` : ""}, ${on}. Say **ok** in your chat, or ask for **changes**.`;
       case "ExamRedo":
         // Count only from stored findings; never invent a number from note Markdown.
-        return `Rule changes sent back to their writer: ${event.findings!.length} findings, ${on}.`;
+        return `Rule changes sent back to their writer: ${event.findings!.length} findings${event.advice?.length ? `, ${event.advice.length} advice` : ""}, ${on}.`;
       default:
         return `${event._tag}, ${on}.`;
     }
@@ -861,12 +861,17 @@ const reviewExam = (t: Target, lane: Extract<Lane, { _tag: "ExamReview" }>, issu
     const verdict = verdictOf(ran.value, lane.sha, brief);
     switch (verdict._tag) {
       case "ReviewPassed":
-        return { _tag: "ExamReviewed", sha: lane.sha } satisfies Event;
+        return {
+          _tag: "ExamReviewed",
+          sha: lane.sha,
+          ...(verdict.advice?.length ? { advice: verdict.advice } : {}),
+        } satisfies Event;
       case "ReviewFailed":
         return {
           _tag: "ExamRedo",
           note: `${REVIEW_EXAM_REDO}${verdict.findings.map((f) => `- ${f.replace(/\n/g, "\n  ")}`).join("\n")}`,
           findings: verdict.findings,
+          ...(verdict.advice?.length ? { advice: verdict.advice } : {}),
         } satisfies Event;
       default:
         return verdict;
@@ -1540,15 +1545,24 @@ export const fixed = (t: Target, at: string, report: Report) =>
 
 /**
  * The owner's rating of finding `finding` (from 1) of the lane's last review: "fix" or "noise". A done-when row that was
- * not met is not a rule's finding, and is not rated.
+ * not met is not a rule's finding, and is not rated. A carried review keeps the original event's rating identity, so a
+ * corrected rating replaces the prior one for that point.
  */
 export const rate = (t: Target, finding: number, as: RatingWord) =>
   Effect.gen(function* () {
     const store = yield* Store;
     const kept = yield* store.read(t.repo, t.issue, rulesOf(t.config));
-    const at = kept.events.findLastIndex((e) => e._tag === "ReviewFailed" || (e._tag === "ReviewPassed" && (e.advice?.length ?? 0) > 0));
-    const review = kept.events[at];
+    let at = kept.events.findLastIndex((e) => e._tag === "ReviewFailed" || (e._tag === "ReviewPassed" && (e.advice?.length ?? 0) > 0));
+    let review = kept.events[at];
     if (!review) return yield* refuse(`issue #${t.issue} has no review finding to rate`);
+    if (review._tag === "ReviewPassed" && review.carried !== undefined) {
+      const carried = review.carried;
+      const origin = kept.events.findIndex((e) => e._tag === "ReviewPassed" && e.sha === carried && e.carried === undefined);
+      if (origin >= 0) {
+        at = origin;
+        review = kept.events[at]!;
+      }
+    }
     const findings =
       review._tag === "ReviewFailed" ? [...review.findings, ...(review.advice ?? [])] : review._tag === "ReviewPassed" ? (review.advice ?? []) : [];
     const text = findings[finding - 1];

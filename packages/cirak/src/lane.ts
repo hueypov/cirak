@@ -85,7 +85,11 @@ export const Event = Schema.Union([
   /** The rule changes are written and their PR is open at `sha`. */
   Schema.TaggedStruct("ExamLanded", { pr: Pr, sha: Sha, files: Schema.NonEmptyArray(Text) }),
   /** The checks passed on the rule changes at `sha`, and a review of them against the plan's changes did too. */
-  Schema.TaggedStruct("ExamReviewed", { sha: Sha }),
+  Schema.TaggedStruct("ExamReviewed", {
+    sha: Sha,
+    /** Points the reviewer marked `blocking: false`: shown, never failing the exam review. */
+    advice: Schema.optionalKey(Schema.Array(Text)),
+  }),
   /** The owner says yes to the rule changes. */
   Schema.TaggedStruct("ExamApproved", {}),
   /**
@@ -96,6 +100,8 @@ export const Event = Schema.Union([
   Schema.TaggedStruct("ExamRedo", {
     note: Text,
     findings: Schema.optionalKey(Schema.NonEmptyArray(Text)),
+    /** Points marked `blocking: false` on a failed exam review: shown with the findings. */
+    advice: Schema.optionalKey(Schema.Array(Text)),
     owner: Schema.optionalKey(Schema.Literal(true)),
   }),
   /** Code took main into the rule changes' PR, cleanly, as `sha`: the files the owner said yes to are unchanged. */

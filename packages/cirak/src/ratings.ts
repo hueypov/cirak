@@ -63,6 +63,8 @@ export const talliesOf = (found: ReadonlyArray<Found>, ratings: ReadonlyArray<Ra
 /** A lane's review findings under a rubric check, each by its key. Pure. */
 export const foundOf = (issue: number, events: ReadonlyArray<Event>): ReadonlyArray<Found> =>
   events.flatMap((e, i) => {
+    // A carried review keeps the original event's rating identity: do not count its copy again.
+    if (e._tag === "ReviewPassed" && e.carried !== undefined) return [];
     const lines = e._tag === "ReviewFailed" ? [...e.findings, ...(e.advice ?? [])] : e._tag === "ReviewPassed" ? (e.advice ?? []) : [];
     return lines.flatMap((line, n) => {
       const rule = ruleOf(line);
