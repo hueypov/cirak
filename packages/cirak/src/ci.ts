@@ -5,6 +5,32 @@
  */
 import { spawnSync } from "node:child_process";
 import { type Repo, repoText } from "./forge.ts";
+import type { Verdict } from "./local-checks.ts";
+
+export type GithubContext = {
+  readonly name: string;
+  readonly kind: "check" | "status";
+  readonly required: boolean;
+  readonly state: "green" | "red" | "pending";
+};
+export type GithubEvidence = { readonly contexts: ReadonlyArray<GithubContext>; readonly complete: boolean };
+
+export const githubVerdict = (evidence: GithubEvidence | null, mode: "every" | "required"): Verdict => {
+  if (!evidence) return "stuck";
+  const counted = evidence.contexts.filter((c) =>
+    !(c.kind === "status" && c.name === "cirak/checks") && (mode === "every" || c.required),
+  );
+  if (counted.some((c) => c.state === "red")) return "red";
+  if (!evidence.complete) return "stuck";
+  return counted.length && counted.every((c) => c.state === "green") ? "green" : "pending";
+};
+
+export const joinedVerdict = (local: Verdict, github: Verdict | null): Verdict => {
+  if (local === "red" || github === "red") return "red";
+  if (local === "stuck" || github === "stuck") return "stuck";
+  if (local === "pending" || github === "pending") return "pending";
+  return "green";
+};
 
 export type CheckRun = {
   readonly id: number;
