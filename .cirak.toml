@@ -15,6 +15,10 @@ run = ["pnpm", "--filter", "@hueypov/cirak", "test"]
 run = ["pnpm", "--filter", "@hueypov/cirak", "exec", "vitest", "run", "--reporter=json", "--outputFile={out}"]
 
 [mutation]
+# Off (owner, 2026-12-19): the lane's mutation step and its writer turns were about 40% of each PR's Claude spend
+# (#58 48%, #62 35%, #64 38%), and most rounds ended with no-op mutants let live. This goes past tea, which runs
+# mutation after every build. The PR's mutation workflow still writes its advice report. Set `on = true` to bring it back.
+on = false
 typecheck = ["pnpm", "--filter", "@hueypov/cirak", "typecheck"]
 # The tea-parity tests read source files as text, and Stryker rewrites the files it mutates, so they would fail its
 # first run. They check docs, not behaviour, so they could not kill a mutant anyway.
