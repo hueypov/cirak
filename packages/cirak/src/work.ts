@@ -10,7 +10,7 @@ import { checkAt, testsAt, testsIn, withCopy } from "./check.ts";
 import { silentTestChanges } from "./tests.ts";
 import { mutantsForm, mutantsPrompt, mutateIn, readAnswered, spansOf } from "./mutation.ts";
 import { mutantText, placeIn } from "./mutant.ts";
-import { fileProblems, findingProperties, includedBy, readRun, readWritten, resultsOf, saidOf, SURPRISE_WORDS, writerForm, writerPrompt } from "./testwriter.ts";
+import { diagnosticOf, fileProblems, findingProperties, includedBy, readRun, readWritten, resultsOf, saidOf, SURPRISE_WORDS, writerForm, writerPrompt } from "./testwriter.ts";
 import { overviewOf } from "./overview.ts";
 import { addedLines } from "./exam.ts";
 import { type Ci, ciOf, redText } from "./ci.ts";
@@ -994,8 +994,16 @@ const writeTests = (t: Target, lane: Extract<Lane, { _tag: "Tests" }>, issue: Ti
     const tested = testsAt(t.root, sha, t.config);
     if (tested._tag === "Broken") return { _tag: "Stuck", reason: `could not run the tests on the default branch: ${tested.why}` } satisfies Event;
     const read = readRun(lane.brief.properties, drafted, resultsOf(tested.report, drafted.tests));
-    if ("missing" in read)
-      return { _tag: "TestsBroke", sha, files: drafted.files.map((f) => f.path), output: tested.output } satisfies Event;
+    // Keep the broken draft on the lane ref so a long park + git prune still has its files for the writer's redo.
+    if ("missing" in read) {
+      yield* tryOr(() => saveLane(t.root, homeOf(t, null), sha));
+      return {
+        _tag: "TestsBroke",
+        sha,
+        files: drafted.files.map((f) => f.path),
+        output: diagnosticOf(tested.report, tested.output),
+      } satisfies Event;
+    }
     yield* tryOr(() => saveLane(t.root, homeOf(t, null), sha));
     const [first, ...rest] = read.found;
     return {
@@ -1055,14 +1063,18 @@ const testFindings = (t: Target, lane: Extract<Lane, { _tag: "TestFindings" }>, 
     const tested = testsAt(t.root, sha, t.config);
     if (tested._tag === "Broken") return { _tag: "Stuck", reason: `could not run the tests on the lane: ${tested.why}` } satisfies Event;
     const read = readRun(properties, drafted, resultsOf(tested.report, drafted.tests));
-    if ("missing" in read)
-      return { _tag: "TestsBroke", sha, files: drafted.files.map((f) => f.path), output: tested.output } satisfies Event;
+    // Carry forward every findings file already on the lane (as TestsWritten does), so a broken retry cannot drop one.
+    const files = [...new Set([...(redo?.files ?? []), ...drafted.files.map((f) => f.path)])];
+    if ("missing" in read) {
+      yield* tryOr(() => saveLane(t.root, home, sha));
+      return { _tag: "TestsBroke", sha, files, output: diagnosticOf(tested.report, tested.output) } satisfies Event;
+    }
     yield* tryOr(() => saveLane(t.root, home, sha));
     const [first, ...rest] = read.found;
     return {
       _tag: "TestsWritten",
       sha,
-      files: [...new Set([...(redo?.files ?? []), ...drafted.files.map((f) => f.path)])],
+      files,
       checked: read.checked,
       ...(first ? { found: [first, ...rest] } : {}),
     } satisfies Event;

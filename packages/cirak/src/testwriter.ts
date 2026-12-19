@@ -324,8 +324,21 @@ export type Result = typeof Result.Type;
 const WAITS_ON_CODE = /Cannot find module|Failed to (resolve|load)|does not provide an export|is not exported|ERR_MODULE_NOT_FOUND/;
 
 /**
- * Each named test's result in a report: red when it failed, or its file did not load for want of code; green when it
- * passed. A test the report does not hold, or a file that failed to load for another reason, gets none. Pure.
+ * A runtime error thrown inside a named test (TDZ, TypeError, …): the writer's own bug, not the intended assertion red.
+ * Those get no result so the lane sends the draft back with the diagnostic.
+ */
+const WRITER_CRASH = /^(ReferenceError|TypeError|SyntaxError|RangeError|EvalError|URIError)\b/;
+
+/** Whether a named test's failure messages are a writer crash rather than an assertion failure. Pure. */
+const isWriterCrash = (messages: ReadonlyArray<string> | null | undefined): boolean => {
+  const text = (messages ?? []).join("\n").trim();
+  return text.length > 0 && WRITER_CRASH.test(text);
+};
+
+/**
+ * Each named test's result in a report: red when it failed an assertion, or its file did not load for want of code;
+ * green when it passed. A test the report does not hold, a file that failed to load for another reason, or a named test
+ * that threw a runtime error (the writer's own crash) gets none. Pure.
  */
 export const resultsOf = (report: Report, tests: ReadonlyArray<Named>): ReadonlyArray<{ readonly property: string; readonly result: Result }> =>
   tests.flatMap((test): ReadonlyArray<{ readonly property: string; readonly result: Result }> => {
@@ -339,11 +352,32 @@ export const resultsOf = (report: Report, tests: ReadonlyArray<Named>): Readonly
     });
     if (found !== undefined) {
       if (found.status === "passed") return [{ property: test.property, result: "green" }];
-      if (found.status === "failed") return [{ property: test.property, result: "red" }];
+      if (found.status === "failed") {
+        // A ReferenceError (or similar) inside the test body is not the red a `new` property is meant to show.
+        if (isWriterCrash(found.failureMessages)) return [];
+        return [{ property: test.property, result: "red" }];
+      }
       return [];
     }
     return file.assertionResults.length === 0 && WAITS_ON_CODE.test(file.message ?? "") ? [{ property: test.property, result: "red" }] : [];
   });
+
+/**
+ * The runner's diagnostic from a vitest JSON report (file messages and assertion failures), or the terminal output when
+ * the report holds none. Vitest's JSON-only command often prints only `JSON report written to …`. Pure.
+ */
+export const diagnosticOf = (report: Report, output: string): string => {
+  const parts: string[] = [];
+  for (const file of report.testResults) {
+    if ((file.message ?? "").trim()) parts.push(file.message!.trim());
+    for (const a of file.assertionResults) {
+      for (const m of a.failureMessages ?? []) {
+        if (m.trim()) parts.push(m.trim());
+      }
+    }
+  }
+  return parts.join("\n\n") || output;
+};
 
 /** The surprises, in the order the first is named: a bug today, a test too weak, no test. */
 export const SURPRISES = ["fails_on_base", "already_passes", "cannot_test"] as const;
