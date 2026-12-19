@@ -355,3 +355,43 @@ describe("review round 2: the comment when the writer's try is used up", () => {
     expect(text).toMatch(/resume/i);
   });
 });
+
+// Review round 3 of #64 (Opus): the tests-first retry carries earlier redo files into its commit, so they must load and
+// be listed for the builder's change guard, as on the findings path.
+describe("review round 3: carried redo files on the tests-first path", () => {
+  it("p7: a carried file that still fails to load does not advance to the build", async () => {
+    const w = world();
+    const t: Target = { repo, issue: ISSUE, root: w.root, config: configOf(w.runner) };
+    const kept = await withStore(t, (h) =>
+      Effect.gen(function* () {
+        yield* h.keep(toTests);
+        yield* h.runWith([draft("src/x.test.ts", body("@crash")), draft("src/y.test.ts", body("@asserts"))]);
+        return yield* h.read();
+      }),
+    );
+    const events = kept.events.map((e) => e._tag);
+    expect(events.filter((e) => e === "TestsBroke").length).toBe(2);
+    expect(events).not.toContain("TestsWritten");
+    expect(kept.lane._tag).toBe("Parked");
+  });
+
+  it("p8: a carried redo file that loads is listed in TestsWritten's files with the new draft", async () => {
+    const w = world();
+    const t: Target = { repo, issue: ISSUE, root: w.root, config: configOf(w.runner) };
+    const aSha = sideCommit(w, { "src/a.test.ts": OLD_A("kept from the owner's redo") });
+    const toRedo: ReadonlyArray<Event> = [
+      ...toTests,
+      { _tag: "TestsWritten", sha: aSha, files: ["src/a.test.ts"], checked: [{ property: "p1", result: "green" }], found: [{ property: "p1", for: "already_passes" }] } as Event,
+      { _tag: "TestsRedo", note: "make the test see the second post" } as Event,
+    ];
+    const kept = await withStore(t, (h) =>
+      Effect.gen(function* () {
+        yield* h.keep(toRedo);
+        yield* h.runWith([draft("src/b.test.ts", body("@asserts"))]);
+        return yield* h.read();
+      }),
+    );
+    const written = kept.events.filter((e) => e._tag === "TestsWritten").at(-1) as Extract<Event, { _tag: "TestsWritten" }>;
+    expect([...written.files].sort()).toEqual(["src/a.test.ts", "src/b.test.ts"]);
+  });
+});

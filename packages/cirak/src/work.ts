@@ -1012,22 +1012,21 @@ const writeTests = (t: Target, lane: Extract<Lane, { _tag: "Tests" }>, issue: Ti
     const read = readRun(lane.brief.properties, drafted, resultsOf(tested.report, drafted.tests));
     // Carry forward every file from an owner redo, so a broken retry still shows their text on the next prompt.
     const files = [...new Set([...(redo?.files ?? []), ...drafted.files.map((f) => f.path)])];
+    // A carried redo file is in the commit too, so it must load, as on the findings path (loadBroke).
+    const crashed = loadBroke(tested.report, files);
     // Keep the broken draft on the lane ref so a long park + git prune still has its files for the writer's redo.
-    if ("missing" in read) {
+    if ("missing" in read || crashed.length > 0) {
       yield* tryOr(() => keepBrokenDraft(t.root, homeOf(t, null), sha));
-      return {
-        _tag: "TestsBroke",
-        sha,
-        files,
-        output: diagnosticOf(tested.report, tested.output, drafted.files.map((f) => f.path)),
-      } satisfies Event;
+      const focus = [...new Set([...drafted.files.map((f) => f.path), ...crashed])];
+      return { _tag: "TestsBroke", sha, files, output: diagnosticOf(tested.report, tested.output, focus) } satisfies Event;
     }
     yield* tryOr(() => saveLane(t.root, homeOf(t, null), sha));
     const [first, ...rest] = read.found;
     return {
       _tag: "TestsWritten",
       sha,
-      files: drafted.files.map((f) => f.path),
+      // Every file in the commit, carried redo files included, so the builder's change guard covers them all.
+      files,
       checked: read.checked,
       ...(first ? { found: [first, ...rest] } : {}),
     } satisfies Event;
