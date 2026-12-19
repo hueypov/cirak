@@ -209,9 +209,10 @@ jobs:
             count[m.status] = (count[m.status] ?? 0) + 1;
             if (m.status === "Survived" || m.status === "NoCoverage") lived.push(`| ${file}:${m.location.start.line} | ${m.mutatorName} | ${m.status} |`);
           }
-          const killed = (count.Killed ?? 0) + (count.Timeout ?? 0);
-          const graded = killed + (count.Survived ?? 0) + (count.NoCoverage ?? 0);
-          out(`Killed ${killed} of ${graded}` + (graded > 0 ? ` (${Math.round((100 * killed) / graded)}%)` : "") + ".");
+          const killed = count.Killed ?? 0;
+          const timeout = count.Timeout ?? 0;
+          const graded = killed + timeout + (count.Survived ?? 0) + (count.NoCoverage ?? 0);
+          out(`Killed ${killed + timeout} of ${graded}` + (graded > 0 ? ` (${Math.round((100 * (killed + timeout)) / graded)}%)` : "") + ".");
           out("");
           out("| status | mutants |");
           out("| --- | --- |");
@@ -219,6 +220,7 @@ jobs:
           if (lived.length > 0) {
             out("");
             out("### Lived");
+            out("");
             out("| where | mutator | status |");
             out("| --- | --- | --- |");
             for (const row of lived) out(row);

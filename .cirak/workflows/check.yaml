@@ -1,0 +1,50 @@
+# The repo's own checks, as .cirak.toml names them: install, then typecheck and test.
+# Nothing merges without this check green (D9).
+name: check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# A pull request's newer push cancels its older run. A push to main is grouped by its own sha and never
+# cancelled, so every commit on main gets a result.
+concurrency:
+  group: check-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
+        with:
+          version: 10
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 26
+          cache: pnpm
+
+      - name: install
+        run: pnpm install --frozen-lockfile
+
+      - name: typecheck
+        run: pnpm --filter @hueypov/cirak typecheck
+
+      # Some tests make git commits (git commit-tree), and the runner has no git identity of its own.
+      - name: git identity
+        run: |
+          git config --global user.name "cirak check"
+          git config --global user.email "cirak-check@users.noreply.github.com"
+
+      - name: test
+        run: pnpm --filter @hueypov/cirak test

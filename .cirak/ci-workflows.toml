@@ -1,9 +1,11 @@
 # Only the CI switch uses this inventory.
 # For local-only CI, move these files from .github/workflows to .cirak/workflows unchanged.
+# If both copies exist, check that they match byte for byte before removing the active copy.
 # Restore them when GitHub checks count again.
 managed = ["check.yaml", "text-rules.yaml", "mutation.yaml"]
 
 # Enable this check before parking text-rules.yaml.
+# Scan a clean copy of HEAD so installed dependencies stay out.
 [[checks.run]]
 name = "secrets"
-run = ["gitleaks", "dir", ".", "--redact", "--no-banner", "--exit-code", "1"]
+run = ["bash", "-euo", "pipefail", "-c", "dir=$(mktemp -d)\ntrap 'rm -rf \"$dir\"' EXIT\ngit archive HEAD | tar -x -C \"$dir\"\ncd \"$dir\"\ngitleaks dir . --redact --no-banner --exit-code 1"]
