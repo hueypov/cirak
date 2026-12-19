@@ -39,9 +39,19 @@ export class ForgeError extends Schema.TaggedError<ForgeError>()("ForgeError", {
   }
 }
 
+export type CheckStatus = {
+  readonly context: "cirak/checks";
+  readonly state: "success" | "failure";
+  readonly description: string;
+};
+
+export interface LocalCiForge {
+  readonly postStatus: (repo: Repo, sha: string, status: CheckStatus) => Effect.Effect<void, ForgeError>;
+}
+
 export class Forge extends Context.Service<
   Forge,
-  {
+  Partial<LocalCiForge> & {
     /** The repo's name as GitHub has it now, so a renamed or moved repo keeps one lane key. */
     readonly canonical: (repo: Repo) => Effect.Effect<Repo, ForgeError>;
     readonly defaultBranch: (repo: Repo) => Effect.Effect<string, ForgeError>;
@@ -155,6 +165,10 @@ const GetPull = GitHub.route("GET /repos/{owner}/{repo}/pulls/{pull_number}", {
     head: Schema.Struct({ sha: Schema.String, ref: Schema.String }),
   }),
 });
+const PostStatus = GitHub.route("POST /repos/{owner}/{repo}/statuses/{sha}", {
+  payload: Schema.Struct({ context: Schema.Literal("cirak/checks"), state: Schema.Literals(["success", "failure"]), description: Schema.String }),
+  success: Schema.Unknown,
+});
 const MergePull = GitHub.route("PUT /repos/{owner}/{repo}/pulls/{pull_number}/merge", {
   payload: Schema.Struct({ sha: Schema.String, merge_method: Schema.Literals(["merge", "squash", "rebase"]) }),
   success: Schema.Struct({ sha: Schema.String, merged: Schema.Boolean }),
@@ -195,6 +209,8 @@ const make = Effect.gen(function* () {
       run(GitHub.call(ListReviews, { params: { ...params(repo), pull_number: pr }, query: { per_page: 100 } })).pipe(
         Effect.map((got) => got.map((r) => ({ login: r.user?.login ?? null, state: r.state, commit: r.commit_id }))),
       ),
+    postStatus: (repo, sha, payload) =>
+      run(GitHub.call(PostStatus, { params: { ...params(repo), sha }, payload })).pipe(Effect.asVoid),
     checkRuns: (repo, sha) =>
       run(GitHub.call(ListCheckRuns, { params: { ...params(repo), ref: sha }, query: { per_page: 100 } })).pipe(
         Effect.map((got) => got.check_runs.map((r) => ({ id: r.id, name: r.name, status: r.status, conclusion: r.conclusion, app: r.app?.slug ?? null }))),

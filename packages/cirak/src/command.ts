@@ -26,6 +26,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { Console, Effect, Layer, Option, Schema } from "effect";
 import { Command, Flag } from "effect/cli";
+import { checkHead, localAt } from "./local-checks.ts";
 import { checkPr } from "./check.ts";
 import { guard, handedOn, newerCopy } from "./guard.ts";
 import { stopLeftIn } from "./strays.ts";
@@ -271,7 +272,9 @@ const check = Command.make(
       const t = yield* target(repo, 0);
       const forge = yield* Forge;
       const info = yield* forge.pr(t.repo, pr);
-      yield* json(checkPr(t.root, pr, info.head, t.config));
+      if (t.config.github === null) return yield* json(checkPr(t.root, pr, info.head, t.config));
+      const run = yield* checkHead(t.root, t.repo, pr, info.head, t.config);
+      yield* json({ ...run, verdict: localAt([run], info.head) });
     }).pipe(Effect.provide(ForgeLive.layer)),
 );
 

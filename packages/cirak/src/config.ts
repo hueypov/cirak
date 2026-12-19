@@ -31,6 +31,9 @@ const Agent = Schema.Struct({
   effort: Schema.optionalKey(Schema.Literals(EFFORTS)),
 });
 
+const GithubChecks = Schema.Literals(["every", "required", "none"]);
+export type GithubChecks = typeof GithubChecks.Type;
+
 /** One file's shape: every key optional, none unknown. */
 const File = Schema.Struct({
   git: Schema.optionalKey(Schema.Struct({ prefix: Schema.optionalKey(Schema.String) })),
@@ -41,6 +44,7 @@ const File = Schema.Struct({
   ),
   checks: Schema.optionalKey(
     Schema.Struct({
+      github: Schema.optionalKey(GithubChecks),
       install: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
       within: Schema.optionalKey(Schema.Int.pipe(Schema.check(Schema.isGreaterThan(0)))),
       run: Schema.optionalKey(Schema.Array(Schema.Struct({ name: Schema.NonEmptyString, run: Command }))),
@@ -96,6 +100,7 @@ export type Config = {
   readonly prefix: string;
   readonly agents: Readonly<Record<AgentStep, Model>>;
   readonly install: ReadonlyArray<string>;
+  readonly github: GithubChecks | null;
   readonly checks: ReadonlyArray<{ readonly name: string; readonly run: ReadonlyArray<string> }>;
   /** Seconds each check may run. */
   readonly within: number;
@@ -141,6 +146,7 @@ export const defaults: Config = {
     review: { model: OPUS, backup: OPUS, budget: 1, effort: "high" },
   },
   install: [],
+  github: null,
   checks: [],
   within: 1200,
   ship: { ask: false, method: "squash" },
@@ -178,6 +184,7 @@ export const layer = (config: Config, file: File, path: string): Config => ({
     AGENT_STEPS.map((step) => [step, { ...config.agents[step], ...file.agents?.[step] }]),
   ) as Config["agents"],
   install: file.checks?.install ?? config.install,
+  github: file.checks?.github ?? null,
   checks: file.checks?.run ?? config.checks,
   within: file.checks?.within ?? config.within,
   ship: { ask: file.ship?.ask ?? config.ship.ask, method: file.ship?.method ?? config.ship.method },
@@ -195,7 +202,7 @@ export const layer = (config: Config, file: File, path: string): Config => ({
 
 const withUser = (): Config => {
   const user = readFile(userFile());
-  return user === null ? defaults : layer(defaults, user, userFile());
+  return user === null ? defaults : { ...layer(defaults, user, userFile()), github: null };
 };
 
 /** The settings for a checkout on disk: the user file, then its `.cirak.toml` as it is now. */
