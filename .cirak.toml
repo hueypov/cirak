@@ -1,6 +1,7 @@
 # çırak's settings for this repo.
 
 [checks]
+github = "none"
 install = ["pnpm", "install", "--frozen-lockfile"]
 
 [[checks.run]]
