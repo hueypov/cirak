@@ -17,6 +17,7 @@
  */
 import { spawnSync } from "node:child_process";
 import { Schema } from "effect";
+import { fromMarkdown } from "mdast-util-from-markdown";
 import { type Criteria, listOf } from "./criteria.ts";
 import type { Event } from "./lane.ts";
 import { fetchBase } from "./local.ts";
@@ -126,22 +127,14 @@ export const decidedWords = (decisions: ReadonlyArray<Decision>): string =>
 export const ownerWords = (ticket?: Ticket, decisions: ReadonlyArray<Decision> = []): string => {
   const sections: string[] = [];
   let start: number | undefined;
-  let fence = "";
   const body = ticket?.body ?? "";
-  for (const match of body.matchAll(/^.*$/gm)) {
-    const line = match[0];
-    if (fence) {
-      if (/^ {0,3}(`{3,}|~{3,})[ \t]*$/.test(line) && line.trim().startsWith(fence)) fence = "";
-      continue;
-    }
-    const opening = /^ {0,3}(`{3,}|~{3,})/.exec(line);
-    if (opening) {
-      fence = opening[1]!;
-      continue;
-    }
-    if (!/^ {0,3}#{1,2}(?:[ \t]|$)/.test(line)) continue;
-    if (start !== undefined) sections.push(body.slice(start, match.index).trimEnd());
-    start = /^ {0,3}##[ \t]+Owner decision/.test(line) ? match.index : undefined;
+  // Only document headings delimit sections. Keep the original Markdown, including nested notes.
+  for (const node of fromMarkdown(body).children) {
+    if (node.type !== "heading" || node.depth > 2) continue;
+    const offset = node.position!.start.offset!;
+    if (start !== undefined) sections.push(body.slice(start, offset).trimEnd());
+    const heading = body.slice(offset, node.position!.end.offset);
+    start = /^##[ \t]+Owner decision/.test(heading) ? offset : undefined;
   }
   if (start !== undefined) sections.push(body.slice(start).trimEnd());
   const rulings = sections.length ? fenced(sections.join("\n\n"), "markdown") : "";
