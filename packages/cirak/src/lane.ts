@@ -156,13 +156,14 @@ export const Event = Schema.Union([
   /** The owner wants tests for them after all: back to the writer with the note. */
   Schema.TaggedStruct("MutantsRedo", { note: Text }),
   Schema.TaggedStruct("PlanChangesAsked", { note: Text }),
-  /** One task of a split plan is built and pushed to the lane's branch; the next task's builder starts from it. */
-  Schema.TaggedStruct("TaskBuilt", { deviations: Schema.optionalKey(Schema.Array(Text)), notes: Schema.optionalKey(Schema.Array(Text)) }),
+  /** Child completions keep the accepted commit for recovery. Older lanes have no sha. */
+  Schema.TaggedStruct("TaskBuilt", { sha: Schema.optionalKey(Sha), deviations: Schema.optionalKey(Schema.Array(Text)), notes: Schema.optionalKey(Schema.Array(Text)) }),
   /**
    * The last build is saved on the lane. `summary`: the builder's, for the PR's text. `pr`: only on lanes from before
    * Publish, which opened the PR here.
    */
   Schema.TaggedStruct("Built", {
+    sha: Schema.optionalKey(Sha),
     pr: Schema.optionalKey(Pr),
     summary: Schema.optionalKey(Text),
     deviations: Schema.optionalKey(Schema.Array(Text)),
@@ -219,6 +220,7 @@ export const Event = Schema.Union([
   /** The owner sided with the review against a decision: `note` is the new decision, and the work is fixed to it. */
   Schema.TaggedStruct("DecisionChanged", { note: Text }),
   Schema.TaggedStruct("Fixed", {
+    sha: Schema.optionalKey(Sha),
     summary: Schema.optionalKey(Text),
     deviations: Schema.optionalKey(Schema.Array(Text)),
     notes: Schema.optionalKey(Schema.Array(Text)),

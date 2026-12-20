@@ -5,7 +5,7 @@
  * An append names the revision it read, so two writers that read the same lane cannot both move it: the second is
  * refused and must read again.
  */
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -33,7 +33,7 @@ export const Spend = Schema.Struct({
 export type Spend = typeof Spend.Type;
 
 const legacy = Symbol("rules for the unsaved prefix");
-export type Kept = { readonly [legacy]?: Rules; readonly lane: Lane; readonly events: ReadonlyArray<Event>; readonly revision: number };
+export type Kept = { readonly [legacy]?: Rules; readonly assigned?: true; readonly lane: Lane; readonly events: ReadonlyArray<Event>; readonly revision: number };
 
 export class StoreError extends Schema.TaggedError<StoreError>()("StoreError", { why: Schema.String }) {
   override get message() {
@@ -45,6 +45,8 @@ export class Store extends Context.Service<
   Store,
   {
     readonly read: (repo: Repo, issue: number, rules: Rules) => Effect.Effect<Kept, StoreError>;
+    /** Supersede the previous child without counting an assignment as a completed step. */
+    readonly assign: (repo: Repo, issue: number, kept: Kept) => Effect.Effect<number, StoreError>;
     /** Applies `event` to the lane as it was read, and keeps it. Refused if the lane moved since. */
     readonly append: (repo: Repo, issue: number, kept: Kept, event: Event, rules: Rules) => Effect.Effect<Kept, StoreError>;
     /** Keeps what one run spent. */
@@ -157,14 +159,15 @@ const make = Effect.gen(function* () {
       Effect.flatMap((entries) =>
         Effect.try({
           try: () => {
-            const rows = [...entries];
+            const last = entries.at(-1);
+            const position = { revision: last?.revision ?? 0, ...(last?.type === "ChildAssigned" && { assigned: true as const }) };
+            const rows = entries.filter((entry) => entry.type !== "ChildAssigned");
             const events = rows.map((entry) => decodeEvent({ _tag: entry.type, ...(entry.body as object) }));
-            const revision = rows.at(-1)?.revision ?? 0;
             const settings = rows.map((entry) => decodeSettings(entry.body));
             const first = settings.findIndex((entry) => entry.rules !== undefined);
             if (first === -1 && events.length > 0) {
               const recovered = recover(events, rules);
-              return { lane: recovered.lane, events, revision, [legacy]: recovered.rules };
+              return { lane: recovered.lane, events, ...position, [legacy]: recovered.rules };
             }
             const prefix = settings[first]?.prefixRules;
             const lane = events.reduce<Lane>((at, event, index) => {
@@ -172,11 +175,20 @@ const make = Effect.gen(function* () {
               if (!saved) throw new Error("missing recorded lane rules");
               return replay(at, event, saved);
             }, start);
-            return { lane, events, revision };
+            return { lane, events, ...position };
           },
           catch: (e) => new StoreError({ why: `the lane on the ledger does not fold: ${e instanceof Error ? e.message : e}` }),
         }),
       ),
+    );
+
+  // Share the event stream's revision check so issuance and completion cannot both win a race.
+  const assign: Store["Service"]["assign"] = (repo, issue, kept) =>
+    ledger.append(streamOf(repo, issue), EntryId.make(randomUUID()), { type: "ChildAssigned", body: {} }, {
+      expectedRevision: Revision.make(kept.revision),
+    }).pipe(
+      Effect.map((placed) => placed.revision),
+      Effect.mapError((e) => new StoreError({ why: `could not assign the child: ${e._tag}` })),
     );
 
   const append: Store["Service"]["append"] = (repo, issue, kept, event, rules) =>
@@ -271,7 +283,7 @@ const make = Effect.gen(function* () {
       Effect.mapError((e) => new StoreError({ why: `could not read the lane: ${e._tag}` })),
       Effect.flatMap((entries) =>
         Effect.try({
-          try: () => [...entries].map((entry) => decodeEvent({ _tag: entry.type, ...(entry.body as object) })),
+          try: () => entries.filter((entry) => entry.type !== "ChildAssigned").map((entry) => decodeEvent({ _tag: entry.type, ...(entry.body as object) })),
           catch: (e) => new StoreError({ why: `a lane event does not decode: ${e instanceof Error ? e.message : e}` }),
         }),
       ),
@@ -308,7 +320,7 @@ const make = Effect.gen(function* () {
         Effect.mapError((e) => new StoreError({ why: e._tag === "RevisionConflict" || e._tag === "IdReused" ? "another operator took the lane at the same moment" : `could not keep the lock: ${e._tag}` })),
       );
 
-  return Store.of({ read, append, spend, spent, rate, ratings, lanes, history, writes, wrote, lease, hold });
+  return Store.of({ read, assign, append, spend, spent, rate, ratings, lanes, history, writes, wrote, lease, hold });
 });
 
 /** The store over whatever Ledger is given: the memory ledger in tests. */

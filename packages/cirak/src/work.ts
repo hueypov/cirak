@@ -372,6 +372,7 @@ export const move = (t: Target, kept: Kept, event: Event) =>
     const store = yield* Store;
     const forge = yield* Forge;
     const next = yield* store.append(t.repo, t.issue, kept, event, rulesOf(t.config));
+    yield* deliverChild(t, next, Effect.void);
     const full = commentOf(event, next.lane);
     // Route from the lane the review ran on, before the transition hides its PR under fixing / from / then.
     const pr = reviewPrOf(event, kept.lane);
@@ -695,6 +696,7 @@ const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, S
     const forge = yield* Forge;
     const lane = kept.lane;
     if (lane._tag === "Check") {
+      yield* deliverChild(t, kept, guard);
       const closed = yield* stillOpen(t, lane.pr);
       if (closed !== null) return yield* move(t, kept, { _tag: "Stuck", reason: closed });
       const caught = yield* tryOr(() => catchUp(t.root, homeOf(t, lane.pr))).pipe(
@@ -1370,8 +1372,8 @@ const stepModel: Record<AgentLane["_tag"], AgentStep> = {
   Fix: "fix",
 };
 
-const position = (t: Target, kept: Kept) =>
-  digest(JSON.stringify([t.repo.owner, t.repo.name, t.issue, kept.lane._tag, kept.revision]));
+const position = (t: Target, step: Step, revision: number) =>
+  digest(JSON.stringify([t.repo.owner, t.repo.name, t.issue, step, revision]));
 
 const answer = (t: Target, kept: Kept) =>
   Effect.gen(function* () {
@@ -1383,7 +1385,9 @@ const answer = (t: Target, kept: Kept) =>
       case "Fix": {
         const info = yield* forge.issue(t.repo, t.issue);
         const { titleHash, bodyHash } = fingerprint(info);
-        const attempt = `${position(t, kept)}.${titleHash}.${bodyHash}`;
+        const store = yield* Store;
+        const revision = yield* store.assign(t.repo, t.issue, kept);
+        const attempt = `${position(t, lane._tag, revision)}.${titleHash}.${bodyHash}`;
         // A discarded follow-up may have left changes in the builder's copy, even across a park and resume.
         const lastBuilderUse = kept.events.findLast((e) => e._tag === "Built" || e._tag === "TaskBuilt" || (e._tag === "IssueChanged" && e.step === "Fix"));
         const model = t.config.agents[stepModel[lane._tag]];
@@ -1395,7 +1399,7 @@ const answer = (t: Target, kept: Kept) =>
           target: targetOf(model.model),
           backup: targetOf(model.backup),
           brief: briefOf(lane, t.repo, t.issue, info, t.config, decisionsOf(kept.events), attempt),
-          ...(lastBuilderUse?._tag === "IssueChanged" ? {} : followUpOf(lane, t.repo, t.issue, t.config, decisionsOf(kept.events), info, attempt)),
+          ...(kept.assigned || lastBuilderUse?._tag === "IssueChanged" ? {} : followUpOf(lane, t.repo, t.issue, t.config, decisionsOf(kept.events), info, attempt)),
         } satisfies Next;
       }
       case "AwaitPlanOk":
@@ -1585,15 +1589,10 @@ const verifyChild = (t: Target, kept: Kept, attempt: string) =>
   Effect.gen(function* () {
     const step = kept.lane._tag;
     const [at, titleHash, bodyHash] = attempt.split(".");
-    if ((step !== "Build" && step !== "Fix") || at !== position(t, kept) || !/^[a-f0-9]{64}(?:\.[a-f0-9]{64}){2}$/.test(attempt))
+    if ((step !== "Build" && step !== "Fix") || at !== position(t, step, kept.revision) || !/^[a-f0-9]{64}(?:\.[a-f0-9]{64}){2}$/.test(attempt))
       return yield* refuse("invalid or superseded attempt: request a fresh assignment");
     const drop = yield* verifyIssue(t, kept, step, { titleHash, bodyHash });
-    if (drop) return (yield* move(t, kept, drop)).lane;
-    // The lane may have moved during the forge read. Check before saving commits, ahead of the append's revision check.
-    const store = yield* Store;
-    const current = yield* store.read(t.repo, t.issue, rulesOf(t.config));
-    if (current.revision !== kept.revision) return yield* refuse("superseded attempt: request a fresh assignment");
-    return null;
+    return drop ? (yield* move(t, kept, drop)).lane : null;
   });
 
 /** An agent's result for the step it ran. Refused unless the lane is at that step and the event is one it takes. */
@@ -1614,13 +1613,33 @@ const gitOr = <A>(f: () => A) => Effect.try({ try: f, catch: (e) => new StoreErr
 /** The lane's branch on origin: Publish pushes the reviewed work here, and opens the PR from it. */
 export const branchOf = (t: Target): string => `${t.config.prefix}cirak-${t.issue}`;
 
-/** Saves the copy's HEAD on the lane. Refused for a copy that is not the project's own worktree: its commits are elsewhere. */
-const saveFrom = (t: Target, at: string, pr: number | null) =>
+// The append accepts the commit before Git sees it. If interrupted, Check finishes the same
+// delivery before reading the lane tip. A later push containing the commit must never be rewound.
+const deliverChild = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, Store>) =>
+  Effect.gen(function* () {
+    const event = kept.events.at(-1);
+    if (kept.lane._tag !== "Check" || (event?._tag !== "Built" && event?._tag !== "TaskBuilt" && event?._tag !== "Fixed") || !event.sha) return;
+    const sha = event.sha;
+    const home = homeOf(t, kept.lane.pr);
+    yield* once(t.repo, t.issue, {
+      key: `child:${kept.revision}:${sha}`,
+      look: tryOr(() => {
+        // A first build interrupted before update-ref has no local tip yet.
+        const ref = home.published ? tipOf(t.root, home) : laneRef(t.issue);
+        return contains(t.root, sha, ref) ? sha : null;
+      }),
+      send: tryOr(() => saveLane(t.root, home, sha)).pipe(Effect.as(sha)),
+      encode: String,
+      decode: String,
+    }, guard).pipe(Effect.mapError((why) => new StoreError({ why })));
+  });
+
+const childHead = (t: Target, at: string) =>
   Effect.gen(function* () {
     const head = yield* gitOr(() => headOf(at));
     if (!(yield* gitOr(() => inProject(t.root, head))))
       return yield* refuse(`your copy's commit ${short(head)} is not in the project's git: work in the copy \`cirak workspace\` gives`);
-    yield* gitOr(() => saveLane(t.root, homeOf(t, pr), head));
+    return head;
   });
 
 /**
@@ -1656,13 +1675,13 @@ export const built = (t: Target, at: string, report: Report, attempt: string) =>
           `you changed the tests written first: ${silent.join(", ")}. Undo that, or, if it is truly needed, add a deviation that names each file and says why.`,
         );
     }
+    const sha = yield* childHead(t, at);
     const dropped = yield* verifyChild(t, kept, attempt);
     if (dropped) return dropped;
     if (nothing !== null) return (yield* move(t, kept, { _tag: "BuiltNothing", says: nothing })).lane;
-    yield* saveFrom(t, at, null);
     const deviations = said(report);
-    if (lane.task < buildsOf(lane.brief) - 1) return (yield* move(t, kept, { _tag: "TaskBuilt", ...deviations })).lane;
-    return (yield* move(t, kept, { _tag: "Built", summary: report.summary, ...deviations })).lane;
+    if (lane.task < buildsOf(lane.brief) - 1) return (yield* move(t, kept, { _tag: "TaskBuilt", sha, ...deviations })).lane;
+    return (yield* move(t, kept, { _tag: "Built", sha, summary: report.summary, ...deviations })).lane;
   });
 
 /** The fixer is done: code saves its copy on the lane (and pushes it, once the PR is open) and keeps Fixed. Refused if the copy is behind the lane. */
@@ -1675,7 +1694,7 @@ export const fixed = (t: Target, at: string, report: Report, attempt = "") =>
     const dirty = yield* gitOr(() => uncommitted(at));
     if (dirty.length > 0) return yield* refuse(`commit your changes first:\n${dirty.join("\n")}`);
     const tip = yield* gitOr(() => tipOf(t.root, homeOf(t, lane.pr)));
-    const head = yield* gitOr(() => headOf(at));
+    const head = yield* childHead(t, at);
     if (head === tip) return yield* refuse("nothing new is committed on top of the lane");
     if (!(yield* gitOr(() => contains(at, tip))))
       return yield* refuse(
@@ -1695,8 +1714,7 @@ export const fixed = (t: Target, at: string, report: Report, attempt = "") =>
     }
     const dropped = yield* verifyChild(t, kept, attempt);
     if (dropped) return dropped;
-    yield* saveFrom(t, at, lane.pr);
-    return (yield* move(t, kept, { _tag: "Fixed", summary: report.summary, ...said(report) })).lane;
+    return (yield* move(t, kept, { _tag: "Fixed", sha: head, summary: report.summary, ...said(report) })).lane;
   });
 
 /**

@@ -166,8 +166,8 @@ export const headOf = (at: string): string => must(at, "rev-parse", "HEAD");
 /** How many commits `at`'s HEAD has that the default branch's tip does not. Fetches first. */
 export const aheadOfBase = (at: string): number => Number(must(at, "rev-list", "--count", `${fetchBase(at)}..HEAD`));
 
-/** Is `older` in `at`'s HEAD's history. */
-export const contains = (at: string, older: string): boolean => git(at, "merge-base", "--is-ancestor", older, "HEAD").status === 0;
+/** Is `older` in the history of `head` in this repository? */
+export const contains = (at: string, older: string, head = "HEAD"): boolean => git(at, "merge-base", "--is-ancestor", older, head).status === 0;
 
 /** Is the default branch's tip on origin in PR `pr`'s head. Fetches both. */
 export const prHasMain = (root: string, pr: number): boolean =>
