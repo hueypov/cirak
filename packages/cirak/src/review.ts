@@ -122,6 +122,32 @@ export const fenced = (text: string, lang = "") => {
 export const decidedWords = (decisions: ReadonlyArray<Decision>): string =>
   decisions.length ? fenced(decisions.map((d) => `${d.id}: ${d.ask}\n  answer: ${d.answer}`).join("\n")) : "None.";
 
+/** Only level-two owner decisions outside Markdown examples bind the writers. */
+export const ownerWords = (ticket?: Ticket, decisions: ReadonlyArray<Decision> = []): string => {
+  const sections: string[] = [];
+  let start: number | undefined;
+  let fence = "";
+  const body = ticket?.body ?? "";
+  for (const match of body.matchAll(/^.*$/gm)) {
+    const line = match[0];
+    if (fence) {
+      if (/^ {0,3}(`{3,}|~{3,})[ \t]*$/.test(line) && line.trim().startsWith(fence)) fence = "";
+      continue;
+    }
+    const opening = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+    if (opening) {
+      fence = opening[1]!;
+      continue;
+    }
+    if (!/^ {0,3}#{1,2}(?:[ \t]|$)/.test(line)) continue;
+    if (start !== undefined) sections.push(body.slice(start, match.index).trimEnd());
+    start = /^ {0,3}##[ \t]+Owner decision/.test(line) ? match.index : undefined;
+  }
+  if (start !== undefined) sections.push(body.slice(start).trimEnd());
+  const rulings = sections.length ? fenced(sections.join("\n\n"), "markdown") : "";
+  return decisions.length ? [rulings, decidedWords(decisions)].filter(Boolean).join("\n\n") : rulings || "None.";
+};
+
 /** What the reviewer is sent: briefs/review.md. Pure: the same pack gives the same text. */
 export const reviewPrompt = (pack: ReviewPack): string =>
   // tea program.ts:1542 (and :1164 for the rule changes' own PR) tells the review body, tools, checked and decided;

@@ -11,7 +11,7 @@ import { buildsOf, type Lane } from "./lane.ts";
 import { EXAM_PATHS } from "./exam.ts";
 import { REPORT_SHAPE } from "./report.ts";
 import { fillBrief, loadBrief } from "./prompts.ts";
-import { decidedWords, type Decision, fenced } from "./review.ts";
+import { ownerWords, type Ticket, type Decision, fenced } from "./review.ts";
 
 export type AgentLane = Extract<Lane, { _tag: "Build" | "Fix" }>;
 
@@ -65,13 +65,12 @@ const listed = (lines: ReadonlyArray<string>) => (lines.length ? list(lines) : "
 /**
  * build.md filled for one Build or Fix lane. tea program.ts:1372 tells the build step summary, properties, tests,
  * interface, pointers, exam, checks, quick and decided; ticket, round and open come from `buildToTheEnd`'s ask
- * (program.ts:1385). tea's branch slot is left out: çırak's copy is detached (build.md says why). `start` and `finish` are çırak's own lines. `info` is null in
- * a follow-up: the build's chat already holds the ticket.
+ * (program.ts:1385). tea's branch slot is left out: çırak's copy is detached (build.md says why). `start` and `finish` are çırak's own lines.
  */
 const buildBrief = (
   lane: AgentLane,
   issue: number,
-  info: IssueInfo | null,
+  info: Ticket | null,
   config: Config,
   start: string,
   finish: string,
@@ -81,7 +80,7 @@ const buildBrief = (
     start,
     // tea: at.url, the ticket. çırak names it by number and title.
     ticket: info === null ? `#${issue}` : `#${issue} ${info.title}`,
-    body: info === null ? "As in your build's brief, above in this chat." : fenced(info.body || "(no body)", "markdown"),
+    body: fenced(info?.body || "(no body)", "markdown"),
     // tea counts build rounds: the build is round 1, and each fix one more.
     round: String(lane._tag === "Build" ? 1 : lane.round + 1),
     // tea: the plan's summary. çırak's plan is one Markdown text.
@@ -108,7 +107,7 @@ const buildBrief = (
     open: lane._tag === "Fix" ? problemOf(lane) : "None.",
     how_to_close: closeOf(lane),
     // tea: decidedWords(carry).
-    decided: decidedWords(decisions),
+    decided: ownerWords(info ?? undefined, decisions),
     finish,
   });
 
@@ -191,6 +190,7 @@ export const followUpOf = (
   issue: number,
   config: Config,
   decisions: ReadonlyArray<Decision>,
+  ticket?: Ticket,
 ): { readonly followUp?: { readonly chatOf: "Build"; readonly message: string } } => {
   if (lane._tag !== "Fix" || config.agents.fix.model !== config.agents.build.model) return {};
   // tea tells build.md again each round (program.ts:1372), so the follow-up is the whole brief, in the build's chat.
@@ -198,7 +198,7 @@ export const followUpOf = (
   return {
     followUp: {
       chatOf: "Build",
-      message: buildBrief(lane, issue, null, config, start, `${fixedLine(repo, issue)}\n\nIf you cannot finish, instead: ${record(repo, issue, "Fix", [STUCK])}`, decisions),
+      message: buildBrief(lane, issue, ticket ?? null, config, start, `${fixedLine(repo, issue)}\n\nIf you cannot finish, instead: ${record(repo, issue, "Fix", [STUCK])}`, decisions),
     },
   };
 };

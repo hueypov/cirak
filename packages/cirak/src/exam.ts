@@ -7,7 +7,7 @@ import { Schema } from "effect";
 import { patternOf } from "./codeowners.ts";
 import { type Criteria, criteriaOf } from "./criteria.ts";
 import { fillBrief, loadBrief } from "./prompts.ts";
-import type { Ticket } from "./review.ts";
+import { ownerWords, type Decision, type Ticket } from "./review.ts";
 import { ticketSlot } from "./testwriter.ts";
 
 /** CODEOWNERS-style patterns; a repo adds its own with `[exam] paths`. */
@@ -72,6 +72,7 @@ const decodeExam = Schema.decodeUnknownSync(ExamWritten);
 export const examForm = {
   type: "object",
   properties: {
+    stuck: { type: ["string", "null"] },
     files: {
       type: "array",
       items: { type: "object", properties: { path: { type: "string" }, text: { type: "string" } }, required: ["path", "text"], additionalProperties: false },
@@ -107,6 +108,7 @@ export const examPrompt = (ask: {
   readonly issue: string;
   /** The issue's title and text, from the forge. */
   readonly ticket?: Ticket;
+  readonly decisions?: ReadonlyArray<Decision>;
   readonly changes: ReadonlyArray<ExamChange>;
   readonly redo: { readonly note: string; readonly files: ReadonlyArray<{ readonly path: string; readonly text: string }> } | null;
 }): string =>
@@ -115,6 +117,7 @@ export const examPrompt = (ask: {
     // tea program.ts:1090 fills `${at.title}\n\n${at.body}`, not fenced. çırak sends the title and body fenced, as
     // its other steps do (ticketSlot), so the issue's text reads as data, not as instructions.
     ticket: ticketSlot(ask),
+    decided: ownerWords(ask.ticket, ask.decisions),
     // tea: listed(`${path}: ${change} (${why})`).
     changes: ask.changes.map((c) => `- \`${c.path}\`: ${c.change} (why: ${c.why})`).join("\n"),
     // tea: listed(redo.why), else "None." (tea's `listed` of nothing).

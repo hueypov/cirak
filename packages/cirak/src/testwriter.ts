@@ -13,7 +13,7 @@ import { Schema } from "effect";
 import { patternOf } from "./codeowners.ts";
 import { type Job, jobsWords, type Pointer, pointersWords } from "./guides.ts";
 import { fillBrief, loadBrief } from "./prompts.ts";
-import { decidedWords, type Decision, fenced, type Ticket, ticketWords } from "./review.ts";
+import { ownerWords, type Decision, fenced, type Ticket, ticketWords } from "./review.ts";
 
 /** A property's id, `p<n>`, given by code in the plan's order. */
 export const PropertyId = Schema.String.pipe(Schema.check(Schema.isPattern(/^p[1-9][0-9]*$/)));
@@ -69,6 +69,7 @@ const fileForm = {
 export const writerForm = {
   type: "object",
   properties: {
+    stuck: { type: ["string", "null"] },
     files: fileForm,
     answers: {
       type: "array",
@@ -272,7 +273,7 @@ export const writerPrompt = (ask: {
     // tea: jobsList(plan).
     jobs: jobsWords(ask.jobs ?? []),
     // tea: decidedWords(carry).
-    decided: decidedWords(ask.decisions),
+    decided: ownerWords(ask.ticket, ask.decisions),
     base: ask.base,
     where:
       ask.on === "default"
