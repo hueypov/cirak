@@ -387,7 +387,7 @@ export type Lane =
   /** `task`: which build this is, from 0, below `buildsOf(brief)`. */
   | { readonly _tag: "Build"; readonly brief: Brief; readonly task: number }
   /** `pr`: null until Publish opens it. `task`: the task whose review this loop works toward, or null for the last review over every line. */
-  | ({ readonly _tag: "Check"; readonly delivery?: { readonly sha: string; readonly problem: Problem } } & Looping)
+  | ({ readonly _tag: "Check" } & Looping)
   | ({ readonly _tag: "Mutate"; readonly sha: string } & Looping)
   /** `note`: why the writer's last answers were sent back, if they were. */
   | ({ readonly _tag: "AnswerMutants"; readonly sha: string; readonly survived: ReadonlyArray<Survived>; readonly tries: number; readonly note: string | null } & Looping)
@@ -434,8 +434,12 @@ const examAgain = (lane: Examining & { readonly pr: number; readonly sha: string
   return again.tries >= EXAM_TRIES ? { _tag: "Parked", reason: `the rule changes went back to their writer ${again.tries} times: ${note}`, from: again } : again;
 };
 
+/** A published fix must survive every return to Check until a newer fix replaces it or the lane merges. */
+type Delivery = { readonly delivery?: { readonly sha: string; readonly problem: Problem } };
+const carryDelivery = ({ delivery }: Delivery): Delivery => (delivery ? { delivery } : {});
+
 /** What a lane carries from a passing review to the merge. */
-type Shipping = {
+type Shipping = Delivery & {
   readonly brief: Brief;
   readonly pr: number;
   readonly round: number;
@@ -446,7 +450,7 @@ type Shipping = {
 
 /** To the merge: straight to Ship, or through the owner's yes when the repo asks before every merge. */
 const toShip = (s: Shipping, rules: Rules): Lane => {
-  const shipping: Shipping = { brief: s.brief, pr: s.pr, round: s.round, opens: s.opens, sha: s.sha, judged: s.judged };
+  const shipping: Shipping = { ...carryDelivery(s), brief: s.brief, pr: s.pr, round: s.round, opens: s.opens, sha: s.sha, judged: s.judged };
   return rules.askBeforeShip ? { _tag: "AwaitShipOk", ...shipping, reasons: [] } : { _tag: "Ship", ...shipping, approved: false };
 };
 
@@ -478,7 +482,7 @@ export class Refused extends Error {
   }
 }
 
-type Looping = { readonly brief: Brief; readonly pr: number | null; readonly round: number; readonly opens: Opens; readonly task: number | null };
+type Looping = Delivery & { readonly brief: Brief; readonly pr: number | null; readonly round: number; readonly opens: Opens; readonly task: number | null };
 
 /** A loop as a step hands it on: after Publish there is no task left (`task` missing means null). */
 type LoopFrom = Omit<Looping, "task"> & { readonly task?: number | null };
@@ -486,6 +490,7 @@ type LoopFrom = Omit<Looping, "task"> & { readonly task?: number | null };
 /** Back to the checks, keeping the loop's count and history. */
 const checkAgain = (lane: LoopFrom, brief: Brief = lane.brief): Extract<Lane, { _tag: "Check" }> => ({
   _tag: "Check",
+  ...carryDelivery(lane),
   brief,
   pr: lane.pr,
   round: lane.round,
@@ -499,7 +504,7 @@ export const judgedIds = (brief: Brief, task: number | null): ReadonlyArray<stri
 
 const fix = (lane: LoopFrom, problem: Problem, rules: Rules): Lane => {
   const opens = [...lane.opens, { from: problem.from, open: openOf(problem) }];
-  const fixing: Resumable = { _tag: "Fix", brief: lane.brief, pr: lane.pr, round: lane.round + 1, opens, task: lane.task ?? null, problem };
+  const fixing: Resumable = { _tag: "Fix", ...carryDelivery(lane), brief: lane.brief, pr: lane.pr, round: lane.round + 1, opens, task: lane.task ?? null, problem };
   const next: Resumable =
     rules.testsFirst && fixing.problem.from === "review" ? { _tag: "TestFindings", fixing: { ...fixing, problem: fixing.problem }, tries: 0, redo: null } : fixing;
   if (fixing.round > rules.rounds) return { _tag: "Parked", reason: `rounds spent: the build and ${rules.rounds} fixes, and it still fails. Resume for one more round, or close it.`, from: next };
@@ -695,10 +700,10 @@ const transition = (lane: Lane, event: Event, rules: Rules, legacyFoundIds: bool
       return refuse();
     }
     case "Check": {
-      const { delivery, ...checking } = lane;
+      const { delivery } = lane;
       if (event._tag === "FixDiverged" && delivery?.sha === event.sha)
-        return { ...checking, _tag: "Fix", problem: delivery.problem, reconcile: event.sha };
-      if (event._tag === "ChecksPassed") return { ...checking, _tag: rules.mutation ? "Mutate" : "Review", sha: event.sha };
+        return { ...lane, _tag: "Fix", problem: delivery.problem, reconcile: event.sha };
+      if (event._tag === "ChecksPassed") return { ...lane, _tag: rules.mutation ? "Mutate" : "Review", sha: event.sha };
       if (event._tag === "ChecksFailed") return fix(lane, { from: "checks", output: event.output }, rules);
       if (event._tag === "CaughtUp") return lane;
       if (event._tag === "MainConflicts") return fix(lane, { from: "main", files: event.files }, rules);

@@ -370,13 +370,15 @@ export const issueLineOf = (event: Event, lane: Lane, pr: number, url: string): 
  * If the PR comment fails, the full review text falls back onto the issue. One move awaits its own PR then
  * issue posts in order; concurrent moves share no queue, so cross-move issue order is best-effort.
  */
-export const move = (t: Target, kept: Kept, event: Event): Effect.Effect<Kept, StoreError, Store | Forge> =>
+export const move = (t: Target, kept: Kept, event: Event): Effect.Effect<Kept, StoreError | ForgeError, Store | Forge> =>
   Effect.gen(function* () {
     const store = yield* Store;
     const forge = yield* Forge;
     const next = yield* store.append(t.repo, t.issue, kept, event, rulesOf(t.config));
-    const conflict = yield* deliverChild(t, next, Effect.void);
-    if (conflict) return yield* move(t, next, conflict);
+    if ((event._tag === "Built" || event._tag === "TaskBuilt" || event._tag === "Fixed") && event.sha) {
+      const stop = yield* deliverChild(t, next, Effect.void);
+      if (stop) return yield* move(t, next, stop);
+    }
     const full = commentOf(event, next.lane);
     // Route from the lane the review ran on, before the transition hides its PR under fixing / from / then.
     const pr = reviewPrOf(event, kept.lane);
@@ -700,10 +702,8 @@ const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, S
     const forge = yield* Forge;
     const lane = kept.lane;
     if (lane._tag === "Check") {
-      const closed = yield* stillOpen(t, lane.pr);
-      if (closed !== null) return yield* move(t, kept, { _tag: "Stuck", reason: closed });
-      const conflict = yield* deliverChild(t, kept, guard);
-      if (conflict) return yield* move(t, kept, conflict);
+      const stop = yield* deliverChild(t, kept, guard);
+      if (stop) return yield* move(t, kept, stop);
       const caught = yield* tryOr(() => catchUp(t.root, homeOf(t, lane.pr), lane.delivery?.sha)).pipe(
         Effect.catch((why: string) => Effect.succeed({ _tag: "Failed", why } as const)),
       );
@@ -1630,8 +1630,12 @@ export const branchOf = (t: Target): string => `${t.config.prefix}cirak-${t.issu
 // delivery before reading the lane tip. A later push containing the commit must never be rewound.
 const deliverChild = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, Store>) =>
   Effect.gen(function* () {
+    if (kept.lane._tag !== "Check") return;
+    // Both initial delivery and recovery must respect a PR closed during the child's last issue read.
+    const closed = yield* stillOpen(t, kept.lane.pr);
+    if (closed !== null) return { _tag: "Stuck", reason: closed } satisfies Event;
     const event = kept.events.at(-1);
-    if (kept.lane._tag !== "Check" || (event?._tag !== "Built" && event?._tag !== "TaskBuilt" && event?._tag !== "Fixed") || !event.sha) return;
+    if ((event?._tag !== "Built" && event?._tag !== "TaskBuilt" && event?._tag !== "Fixed") || !event.sha) return;
     const sha = event.sha;
     const home = homeOf(t, kept.lane.pr);
     // A descendant already includes the fix. Only an ancestor can take a fast-forward.
@@ -1714,7 +1718,15 @@ export const fixed = (t: Target, at: string, report: Report, attempt = "") =>
     if (lane._tag !== "Fix") return yield* refuse(`the lane is at ${lane._tag}, not Fix`);
     const dirty = yield* gitOr(() => uncommitted(at));
     if (dirty.length > 0) return yield* refuse(`commit your changes first:\n${dirty.join("\n")}`);
-    const tip = yield* gitOr(() => tipOf(t.root, homeOf(t, lane.pr)));
+    const fetched = yield* gitOr(() => tipOf(t.root, homeOf(t, lane.pr))).pipe(Effect.result);
+    if (fetched._tag === "Failure") {
+      yield* checkAttempt(t, kept, attempt);
+      // The PR may have closed and lost its branch before the child even reported.
+      const closed = yield* stillOpen(t, lane.pr);
+      if (closed === null) return yield* Effect.fail(fetched.failure);
+      return (yield* move(t, kept, { _tag: "Stuck", reason: closed })).lane;
+    }
+    const tip = fetched.success;
     const head = yield* childHead(t, at);
     if (head === tip) return yield* refuse("nothing new is committed on top of the lane");
     if (!(yield* gitOr(() => contains(at, tip))))

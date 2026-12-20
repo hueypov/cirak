@@ -235,9 +235,13 @@ export type CatchUp =
  */
 export const catchUp = (root: string, home: LaneHome, accepted?: string): CatchUp => {
   const base = fetchBase(root);
-  const head = tipOf(root, home);
-  // A delivery receipt proves a past push. Check the exact commit we are about to merge or test.
-  if (accepted && !contains(root, accepted, head)) return { _tag: "FixDiverged", sha: accepted, head };
+  let head = tipOf(root, home);
+  // A receipt proves a past push. After a resume or rewrite the live branch may still be its parent.
+  if (accepted && !contains(root, accepted, head)) {
+    if (!contains(root, head, accepted)) return { _tag: "FixDiverged", sha: accepted, head };
+    saveLane(root, home, accepted);
+    head = accepted;
+  }
   if (contains(root, base, head)) return { _tag: "Current", head };
   mkdirSync(workRoot(), { recursive: true });
   const at = join(workRoot(), `catchup-${home.issue}-${process.pid}-${Date.now()}`);
