@@ -25,6 +25,13 @@ const must = (cwd: string, ...args: ReadonlyArray<string>): string => {
   return done.stdout.trim();
 };
 
+/** The first entry is Git's main worktree. Only it uses the project's push settings for child delivery. */
+export const projectRoot = (at: string): string => {
+  const first = must(at, "worktree", "list", "--porcelain", "-z").split("\0")[0];
+  if (!first?.startsWith("worktree ")) throw new GitError("git did not identify the project worktree");
+  return first.slice("worktree ".length);
+};
+
 /** Fetches one remote ref into çırak's own ref and answers its sha. Lanes run side by side, so a lost ref lock is retried. */
 const fetchInto = (root: string, from: string, into: string): string => {
   let done = git(root, "fetch", "--quiet", "--no-tags", "origin", `+${from}:${into}`);
@@ -167,7 +174,19 @@ export const headOf = (at: string): string => must(at, "rev-parse", "HEAD");
 export const aheadOfBase = (at: string): number => Number(must(at, "rev-list", "--count", `${fetchBase(at)}..HEAD`));
 
 /** Is `older` in the history of `head` in this repository? */
-export const contains = (at: string, older: string, head = "HEAD"): boolean => git(at, "merge-base", "--is-ancestor", older, head).status === 0;
+export const contains = (at: string, older: string, head = "HEAD"): boolean => {
+  const result = git(at, "merge-base", "--is-ancestor", older, head);
+  if (result.status === 0) return true;
+  if (result.status === 1) return false;
+  throw new GitError(`git merge-base failed for ${older} and ${head}: ${result.error?.message ?? lastLine(result.stderr || result.stdout || "unknown error")}`);
+};
+
+/** An interrupted first build may have recorded its intent before creating the lane ref. */
+export const savedLocally = (root: string, issue: number, sha: string): boolean => {
+  const ref = laneRef(issue);
+  if (git(root, "show-ref", "--verify", "--quiet", ref).status === 1) return false;
+  return contains(root, sha, ref);
+};
 
 /** Is the default branch's tip on origin in PR `pr`'s head. Fetches both. */
 export const prHasMain = (root: string, pr: number): boolean =>
@@ -202,6 +221,7 @@ export const hasFetchedMain = (at: string): boolean => contains(at, "refs/cirak/
 
 /** Where a lane stands against the default branch, after `catchUp`. */
 export type CatchUp =
+  | { readonly _tag: "FixDiverged"; readonly sha: string; readonly head: string }
   /** The default branch is already in the lane. */
   | { readonly _tag: "Current"; readonly head: string }
   /** It was not; a clean merge of it was saved to the lane (and pushed, once published) as `sha`. */
@@ -213,10 +233,12 @@ export type CatchUp =
  * Takes the default branch into the lane by a merge, never a rebase: the commits checks and review judged stay those
  * commits, and the lane only moves forward. Merges in a throwaway worktree, so nothing of the owner's moves.
  */
-export const catchUp = (root: string, home: LaneHome): CatchUp => {
+export const catchUp = (root: string, home: LaneHome, accepted?: string): CatchUp => {
   const base = fetchBase(root);
   const head = tipOf(root, home);
-  if (git(root, "merge-base", "--is-ancestor", base, head).status === 0) return { _tag: "Current", head };
+  // A delivery receipt proves a past push. Check the exact commit we are about to merge or test.
+  if (accepted && !contains(root, accepted, head)) return { _tag: "FixDiverged", sha: accepted, head };
+  if (contains(root, base, head)) return { _tag: "Current", head };
   mkdirSync(workRoot(), { recursive: true });
   const at = join(workRoot(), `catchup-${home.issue}-${process.pid}-${Date.now()}`);
   must(root, "worktree", "add", "--detach", "--quiet", at, head);

@@ -31,7 +31,7 @@ import { checkHead, localAt } from "./local-checks.ts";
 import { checkPr } from "./check.ts";
 import { guard, handedOn, newerCopy } from "./guard.ts";
 import { stopLeftIn } from "./strays.ts";
-import { committed, type Place, workspace } from "./local.ts";
+import { committed, type Place, projectRoot, workspace } from "./local.ts";
 import { load, loadCommitted, targetOf } from "./config.ts";
 import { githubPath, readFacts } from "./facts.ts";
 import * as ForgeLive from "./forge.ts";
@@ -70,9 +70,8 @@ const repoFlag = Flag.String("repo").pipe(
 );
 const issueFlag = Flag.Int("issue").pipe(Flag.withDescription("the issue number"));
 
-const target = (repo: Option.Option<string>, issue: number) =>
+const target = (repo: Option.Option<string>, issue: number, root = here()) =>
   Effect.gen(function* () {
-    const root = here();
     const origin = readFacts(root).git.origin;
     const [owner, name] = ((origin && githubPath(origin)) ?? "").split("/");
     if (!owner || !name)
@@ -180,9 +179,15 @@ const built = Command.make("built", { repo: repoFlag, issue: issueFlag, report: 
 const fixed = Command.make("fixed", { repo: repoFlag, issue: issueFlag, report: reportFlag, attempt: attemptFlag }, ({ repo, issue, report, attempt }) =>
   Effect.gen(function* () {
     yield* ownStep;
-    const t = yield* target(repo, issue);
-    const lane = yield* Work.fixed(t, here(), yield* readReport(report), attempt);
-    stopLeftIn([here()]);
+    const copy = here();
+    // Validate the child's work in its guarded copy, but publish through the project's own origin.
+    const root = yield* Effect.try({
+      try: () => projectRoot(copy),
+      catch: (e) => new UsageError({ why: e instanceof Error ? e.message : String(e) }),
+    });
+    const t = yield* target(repo, issue, root);
+    const lane = yield* Work.fixed(t, copy, yield* readReport(report), attempt);
+    stopLeftIn([copy]);
     yield* Console.log(`the lane is at ${lane._tag}`);
   }).pipe(Effect.provide(live)),
 );

@@ -700,7 +700,7 @@ const transition = (lane: Lane, event: Event, rules: Rules, legacyFoundIds: bool
         return { ...checking, _tag: "Fix", problem: delivery.problem, reconcile: event.sha };
       if (event._tag === "ChecksPassed") return { ...checking, _tag: rules.mutation ? "Mutate" : "Review", sha: event.sha };
       if (event._tag === "ChecksFailed") return fix(lane, { from: "checks", output: event.output }, rules);
-      if (event._tag === "CaughtUp") return checking;
+      if (event._tag === "CaughtUp") return lane;
       if (event._tag === "MainConflicts") return fix(lane, { from: "main", files: event.files }, rules);
       return refuse();
     }

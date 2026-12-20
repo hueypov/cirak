@@ -49,6 +49,7 @@ import {
   publishLane,
   pushTo,
   saveLane,
+  savedLocally,
   sweep,
   tipOf,
   uncommitted,
@@ -699,14 +700,16 @@ const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, S
     const forge = yield* Forge;
     const lane = kept.lane;
     if (lane._tag === "Check") {
-      const conflict = yield* deliverChild(t, kept, guard);
-      if (conflict) return yield* move(t, kept, conflict);
       const closed = yield* stillOpen(t, lane.pr);
       if (closed !== null) return yield* move(t, kept, { _tag: "Stuck", reason: closed });
-      const caught = yield* tryOr(() => catchUp(t.root, homeOf(t, lane.pr))).pipe(
+      const conflict = yield* deliverChild(t, kept, guard);
+      if (conflict) return yield* move(t, kept, conflict);
+      const caught = yield* tryOr(() => catchUp(t.root, homeOf(t, lane.pr), lane.delivery?.sha)).pipe(
         Effect.catch((why: string) => Effect.succeed({ _tag: "Failed", why } as const)),
       );
       switch (caught._tag) {
+        case "FixDiverged":
+          return yield* move(t, kept, caught);
         case "Failed":
           return yield* move(t, kept, { _tag: "Stuck", reason: `could not take the default branch into the work: ${caught.why}` });
         case "Conflicts": {
@@ -1634,9 +1637,10 @@ const deliverChild = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreErr
     // A descendant already includes the fix. Only an ancestor can take a fast-forward.
     // Remember a competing tip as the delivery outcome so a restart can reassign the fix.
     const inspect = tryOr(() => {
-      const ref = home.published ? tipOf(t.root, home) : laneRef(t.issue);
+      if (!home.published) return savedLocally(t.root, t.issue, sha) ? sha : null;
+      const ref = tipOf(t.root, home);
       if (contains(t.root, sha, ref)) return sha;
-      return home.published && event._tag === "Fixed" && !contains(t.root, ref, sha) ? ref : null;
+      return event._tag === "Fixed" && !contains(t.root, ref, sha) ? ref : null;
     });
     const result = yield* once(t.repo, t.issue, {
       key: `child:${kept.revision}:${sha}`,
