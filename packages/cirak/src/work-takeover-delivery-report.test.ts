@@ -18,7 +18,7 @@ import { branchOf, claim, fixed, next, say, status, type Target } from './work.t
 
 const control = vi.hoisted(() => ({
   onIssue: undefined as (() => void) | undefined,
-  head: () => '',
+  head: (): string => '',
   branch: '',
   stop: vi.fn((_copies: readonly string[]) => 0),
 }));

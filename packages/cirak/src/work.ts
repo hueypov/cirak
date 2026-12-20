@@ -270,6 +270,8 @@ export const commentOf = (event: Event, lane: Lane): string => {
         return "The owner keeps their decision. Going on with the review's outcome.";
       case "DecisionChanged":
         return `The owner changed a decision the review questioned: ${event.note}`;
+      case "FixDiverged":
+        return `The PR moved to ${short(event.head)}. Retrying this fix from the new branch head with the previous fix at ${event.sha}.`;
       case "Fixed":
         return `Fix saved. Checking again.${event.summary ? `\n\n${event.summary}` : ""}${leftPlan(event)}`;
       case "HeadMoved":
@@ -367,12 +369,13 @@ export const issueLineOf = (event: Event, lane: Lane, pr: number, url: string): 
  * If the PR comment fails, the full review text falls back onto the issue. One move awaits its own PR then
  * issue posts in order; concurrent moves share no queue, so cross-move issue order is best-effort.
  */
-export const move = (t: Target, kept: Kept, event: Event) =>
+export const move = (t: Target, kept: Kept, event: Event): Effect.Effect<Kept, StoreError, Store | Forge> =>
   Effect.gen(function* () {
     const store = yield* Store;
     const forge = yield* Forge;
     const next = yield* store.append(t.repo, t.issue, kept, event, rulesOf(t.config));
-    yield* deliverChild(t, next, Effect.void);
+    const conflict = yield* deliverChild(t, next, Effect.void);
+    if (conflict) return yield* move(t, next, conflict);
     const full = commentOf(event, next.lane);
     // Route from the lane the review ran on, before the transition hides its PR under fixing / from / then.
     const pr = reviewPrOf(event, kept.lane);
@@ -696,7 +699,8 @@ const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, S
     const forge = yield* Forge;
     const lane = kept.lane;
     if (lane._tag === "Check") {
-      yield* deliverChild(t, kept, guard);
+      const conflict = yield* deliverChild(t, kept, guard);
+      if (conflict) return yield* move(t, kept, conflict);
       const closed = yield* stillOpen(t, lane.pr);
       if (closed !== null) return yield* move(t, kept, { _tag: "Stuck", reason: closed });
       const caught = yield* tryOr(() => catchUp(t.root, homeOf(t, lane.pr))).pipe(
@@ -1585,12 +1589,18 @@ export const next = (t: Target, operator: string | null = null) =>
 
 const refuse = (why: string) => Effect.fail(new StoreError({ why }));
 
+/** Validate ownership before creating a copy or consuming a result. */
+export const checkAttempt = (t: Target, kept: Kept, attempt: string) => {
+  const step = kept.lane._tag;
+  const [at, titleHash, bodyHash] = attempt.split(".");
+  if (!kept.assigned || (step !== "Build" && step !== "Fix") || at !== position(t, step, kept.revision) || !/^[a-f0-9]{64}(?:\.[a-f0-9]{64}){2}$/.test(attempt))
+    return refuse("invalid or superseded attempt: request a fresh assignment");
+  return Effect.succeed({ step, titleHash, bodyHash });
+};
+
 const verifyChild = (t: Target, kept: Kept, attempt: string) =>
   Effect.gen(function* () {
-    const step = kept.lane._tag;
-    const [at, titleHash, bodyHash] = attempt.split(".");
-    if ((step !== "Build" && step !== "Fix") || at !== position(t, step, kept.revision) || !/^[a-f0-9]{64}(?:\.[a-f0-9]{64}){2}$/.test(attempt))
-      return yield* refuse("invalid or superseded attempt: request a fresh assignment");
+    const { step, titleHash, bodyHash } = yield* checkAttempt(t, kept, attempt);
     const drop = yield* verifyIssue(t, kept, step, { titleHash, bodyHash });
     return drop ? (yield* move(t, kept, drop)).lane : null;
   });
@@ -1621,17 +1631,24 @@ const deliverChild = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreErr
     if (kept.lane._tag !== "Check" || (event?._tag !== "Built" && event?._tag !== "TaskBuilt" && event?._tag !== "Fixed") || !event.sha) return;
     const sha = event.sha;
     const home = homeOf(t, kept.lane.pr);
-    yield* once(t.repo, t.issue, {
+    // A descendant already includes the fix. Only an ancestor can take a fast-forward.
+    // Remember a competing tip as the delivery outcome so a restart can reassign the fix.
+    const inspect = tryOr(() => {
+      const ref = home.published ? tipOf(t.root, home) : laneRef(t.issue);
+      if (contains(t.root, sha, ref)) return sha;
+      return home.published && event._tag === "Fixed" && !contains(t.root, ref, sha) ? ref : null;
+    });
+    const result = yield* once(t.repo, t.issue, {
       key: `child:${kept.revision}:${sha}`,
-      look: tryOr(() => {
-        // A first build interrupted before update-ref has no local tip yet.
-        const ref = home.published ? tipOf(t.root, home) : laneRef(t.issue);
-        return contains(t.root, sha, ref) ? sha : null;
-      }),
-      send: tryOr(() => saveLane(t.root, home, sha)).pipe(Effect.as(sha)),
+      look: inspect,
+      send: tryOr(() => saveLane(t.root, home, sha)).pipe(
+        Effect.as(sha),
+        Effect.catch((why) => inspect.pipe(Effect.flatMap((head) => head === null ? Effect.fail(why) : Effect.succeed(head)))),
+      ),
       encode: String,
       decode: String,
     }, guard).pipe(Effect.mapError((why) => new StoreError({ why })));
+    if (result !== sha) return { _tag: "FixDiverged", sha, head: result } satisfies Event;
   });
 
 const childHead = (t: Target, at: string) =>

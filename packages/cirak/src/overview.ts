@@ -2,7 +2,7 @@
  * `cirak report`: every lane on the ledger at a glance, for the chat to sum up. Read from the events and spends, not
  * from folded lanes, since each repo folds with its own settings. Pure: the store hands it what it kept.
  */
-import type { Event } from "./lane.ts";
+import { editParkReason, type Event } from "./lane.ts";
 import { foundOf, mergedOf, modeOf, type Mode, NONE, type Rating, talliesOf } from "./ratings.ts";
 import type { Spend } from "./store.ts";
 
@@ -18,11 +18,13 @@ export type Outcome = "merged" | "closed" | "parked" | "open";
 
 const ROUND_STARTS: ReadonlySet<Event["_tag"]> = new Set(["ChecksFailed", "ReviewFailed", "MainConflicts", "CiFailed"]);
 
+const parkReason = (event: Event) => event._tag === "Stuck" ? event.reason : editParkReason(event);
+
 const outcomeOf = (events: ReadonlyArray<Event>): Outcome => {
-  const last = events.findLast((e) => e._tag === "Merged" || e._tag === "NotActionable" || e._tag === "Stuck" || e._tag === "Resumed");
+  const last = events.findLast((e) => e._tag === "Merged" || e._tag === "NotActionable" || parkReason(e) !== null || e._tag === "Resumed");
   if (last?._tag === "Merged") return "merged";
   if (last?._tag === "NotActionable") return "closed";
-  if (last?._tag === "Stuck" && events.at(-1)?._tag === "Stuck") return "parked";
+  if (last && last === events.at(-1) && parkReason(last) !== null) return "parked";
   return "open";
 };
 
@@ -88,7 +90,7 @@ export const overviewOf = (
 ): Overview => {
   const rows = lanes.map((l) => {
     const usd = l.spends.reduce((sum, s) => sum + (s.usd ?? 0), 0);
-    const parks = l.events.flatMap((e) => (e._tag === "Stuck" ? [e.reason] : []));
+    const parks = l.events.flatMap((e) => parkReason(e) ?? []);
     return {
       lane: `${l.repo}#${l.issue}`,
       outcome: outcomeOf(l.events),

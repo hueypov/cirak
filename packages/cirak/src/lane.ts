@@ -219,6 +219,7 @@ export const Event = Schema.Union([
   Schema.TaggedStruct("DecisionKept", {}),
   /** The owner sided with the review against a decision: `note` is the new decision, and the work is fixed to it. */
   Schema.TaggedStruct("DecisionChanged", { note: Text }),
+  Schema.TaggedStruct("FixDiverged", { sha: Sha, head: Sha }),
   Schema.TaggedStruct("Fixed", {
     sha: Schema.optionalKey(Sha),
     summary: Schema.optionalKey(Text),
@@ -386,14 +387,14 @@ export type Lane =
   /** `task`: which build this is, from 0, below `buildsOf(brief)`. */
   | { readonly _tag: "Build"; readonly brief: Brief; readonly task: number }
   /** `pr`: null until Publish opens it. `task`: the task whose review this loop works toward, or null for the last review over every line. */
-  | ({ readonly _tag: "Check" } & Looping)
+  | ({ readonly _tag: "Check"; readonly delivery?: { readonly sha: string; readonly problem: Problem } } & Looping)
   | ({ readonly _tag: "Mutate"; readonly sha: string } & Looping)
   /** `note`: why the writer's last answers were sent back, if they were. */
   | ({ readonly _tag: "AnswerMutants"; readonly sha: string; readonly survived: ReadonlyArray<Survived>; readonly tries: number; readonly note: string | null } & Looping)
   /** The writer says no test can tell these apart, at `sha`: the owner lets them live, or asks for tests. */
   | ({ readonly _tag: "AwaitMutantsOk"; readonly sha: string; readonly moved: boolean; readonly cannot: ReadonlyArray<Lives>; readonly survived: ReadonlyArray<Survived> } & Looping)
   | ({ readonly _tag: "Review"; readonly sha: string } & Looping)
-  | ({ readonly _tag: "Fix"; readonly problem: Problem } & Looping)
+  | ({ readonly _tag: "Fix"; readonly problem: Problem; readonly reconcile?: string } & Looping)
   /** Checks and review passed at `sha`, on this machine: code pushes it and opens the PR. */
   | { readonly _tag: "Publish"; readonly brief: Brief; readonly round: number; readonly opens: Opens; readonly sha: string; readonly judged: ReadonlyArray<Judged> }
   /** `judged`: what the passing review graded, at `sha`. `approved`: the owner said yes to merging this head. */
@@ -483,7 +484,7 @@ type Looping = { readonly brief: Brief; readonly pr: number | null; readonly rou
 type LoopFrom = Omit<Looping, "task"> & { readonly task?: number | null };
 
 /** Back to the checks, keeping the loop's count and history. */
-const checkAgain = (lane: LoopFrom, brief: Brief = lane.brief): Lane => ({
+const checkAgain = (lane: LoopFrom, brief: Brief = lane.brief): Extract<Lane, { _tag: "Check" }> => ({
   _tag: "Check",
   brief,
   pr: lane.pr,
@@ -565,6 +566,9 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => transitio
 export const replay = (lane: Lane, event: Event, rules: Rules): Lane =>
   transition(lane, event, rules, event._tag === "ReviewFailed" && event.foundIds === undefined);
 
+export const editParkReason = (event: Event): string | null =>
+  event._tag === "IssueChanged" && event.retry > 2 ? `${event.step} exhausted both retries after repeated issue edits.` : null;
+
 const transition = (lane: Lane, event: Event, rules: Rules, legacyFoundIds: boolean): Lane => {
   const refuse = (): never => {
     throw new Refused(lane._tag, event._tag);
@@ -572,11 +576,8 @@ const transition = (lane: Lane, event: Event, rules: Rules, legacyFoundIds: bool
 
   if (event._tag === "IssueChanged") {
     if (lane._tag !== event.step || !isResumable(lane)) return refuse();
-    return event.retry <= 2 ? lane : {
-      _tag: "Parked",
-      from: lane,
-      reason: `${event.step} exhausted both retries after repeated issue edits.`,
-    };
+    const reason = editParkReason(event);
+    return reason === null ? lane : { _tag: "Parked", from: lane, reason };
   }
   if (event._tag === "Stuck") {
     return isResumable(lane) ? { _tag: "Parked", reason: event.reason, from: lane } : refuse();
@@ -693,12 +694,16 @@ const transition = (lane: Lane, event: Event, rules: Rules, legacyFoundIds: bool
       if (event._tag === "Built" && last) return { _tag: "Check", brief, pr: event.pr ?? null, round: 0, opens: [], task: split ? lane.task : null };
       return refuse();
     }
-    case "Check":
-      if (event._tag === "ChecksPassed") return { ...lane, _tag: rules.mutation ? "Mutate" : "Review", sha: event.sha };
+    case "Check": {
+      const { delivery, ...checking } = lane;
+      if (event._tag === "FixDiverged" && delivery?.sha === event.sha)
+        return { ...checking, _tag: "Fix", problem: delivery.problem, reconcile: event.sha };
+      if (event._tag === "ChecksPassed") return { ...checking, _tag: rules.mutation ? "Mutate" : "Review", sha: event.sha };
       if (event._tag === "ChecksFailed") return fix(lane, { from: "checks", output: event.output }, rules);
-      if (event._tag === "CaughtUp") return lane;
+      if (event._tag === "CaughtUp") return checking;
       if (event._tag === "MainConflicts") return fix(lane, { from: "main", files: event.files }, rules);
       return refuse();
+    }
     case "Mutate":
       if (event._tag === "HeadMoved") return checkAgain(lane);
       if (event._tag !== "Mutated") return refuse();
@@ -758,10 +763,11 @@ const transition = (lane: Lane, event: Event, rules: Rules, legacyFoundIds: bool
       if (event._tag === "DecisionChanged")
         return fix(lane.review, { from: "review", findings: [...lane.findings, `The owner changed a decision the review questioned: ${event.note}`] }, rules);
       return refuse();
-    case "Fix":
-      return event._tag === "Fixed"
-        ? checkAgain(lane, noted(lane.brief, event))
-        : refuse();
+    case "Fix": {
+      if (event._tag !== "Fixed") return refuse();
+      const checking = checkAgain(lane, noted(lane.brief, event));
+      return lane.pr !== null && event.sha ? { ...checking, delivery: { sha: event.sha, problem: lane.problem } } : checking;
+    }
     case "Publish":
       return event._tag === "Published" ? toShip({ ...lane, pr: event.pr }, rules) : refuse();
     case "AwaitShipOk":

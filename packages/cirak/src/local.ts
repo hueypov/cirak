@@ -245,16 +245,18 @@ export type Place =
 const stemOf = (repo: Repo, issue: number) => `${repo.owner}-${repo.name}-${issue}-`;
 
 /** A fresh worktree for one agent step, detached at the default branch's tip, the lane's head, or one commit. Answers its path. */
-export const workspace = (root: string, repo: Repo, issue: number, step: string, place: Place): string => {
+export const workspace = (root: string, repo: Repo, issue: number, step: string, place: Place, revision?: number): string => {
   mkdirSync(workRoot(), { recursive: true });
   const stem = `${stemOf(repo, issue)}${step.toLowerCase()}-`;
-  const n = readdirSync(workRoot()).filter((name) => name.startsWith(stem)).length + 1;
+  // Order child copies by assignment, even if an older command was paused after validation.
+  const copies = readdirSync(workRoot()).filter((name) => name.startsWith(stem));
+  const n = revision ?? copies.length + 1;
   const at = join(workRoot(), `${stem}${n}`);
   const commit = place._tag === "Lane" ? tipOf(root, place.home) : place._tag === "At" ? place.sha : fetchBase(root);
   must(root, "worktree", "add", "--detach", "--quiet", at, commit);
   guard(root, at);
   // The step is this copy's now: what still runs in its older copies is a child that was handed on.
-  stopLeftIn(Array.from({ length: n - 1 }, (_, i) => join(workRoot(), `${stem}${i + 1}`)));
+  stopLeftIn(copies.filter((name) => Number(name.slice(stem.length)) < n).map((name) => join(workRoot(), name)));
   return at;
 };
 

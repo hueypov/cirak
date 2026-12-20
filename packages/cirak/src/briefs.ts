@@ -108,7 +108,10 @@ const buildBrief = (
     // tea: the mutation step's test command. çırak's is `tests.run`.
     quick: config.tests.run === null ? "the repo's tests" : config.tests.run.join(" "),
     // tea: carry.open, what the last review left open. çırak's Fix lane carries its problem.
-    open: lane._tag === "Fix" ? problemOf(lane) : "None.",
+    open: lane._tag === "Fix" ? [
+      ...(lane.reconcile ? [`The PR branch diverged. Merge the previous fix with git merge ${lane.reconcile} into this fresh copy. Resolve conflicts preserving both changes and rerun checks.`] : []),
+      problemOf(lane),
+    ].join("\n\n") : "None.",
     how_to_close: closeOf(lane),
     // tea: decidedWords(carry).
     decided: ownerWords(info ?? undefined, decisions),
@@ -117,7 +120,7 @@ const buildBrief = (
 
 /** `decisions`: what the owner decided before the plan (review.ts decisionsOf). */
 export const briefOf = (lane: AgentLane, repo: Repo, issue: number, info: IssueInfo, config: Config, decisions: ReadonlyArray<Decision>, attempt = "<attempt>"): string => {
-  const head = `You are one step of çırak's lane for ${info.url}\nIssue: ${info.title}\n\nFirst run \`cirak workspace --repo ${repoText(repo)} --issue ${issue} --step ${lane._tag}\` and \`cd\` into the folder it prints. It is your own fresh copy of the repo.`;
+  const head = `You are one step of çırak's lane for ${info.url}\nIssue: ${info.title}\n\nFirst run \`cirak workspace --repo ${repoText(repo)} --issue ${issue} --step ${lane._tag} --attempt ${attempt}\` and \`cd\` into the folder it prints. It is your own fresh copy of the repo.`;
   const r = (events: ReadonlyArray<string>) => record(repo, issue, lane._tag, [...events, STUCK], attempt);
 
   switch (lane._tag) {
@@ -197,7 +200,7 @@ export const followUpOf = (
   ticket?: Ticket,
   attempt = "<attempt>",
 ): { readonly followUp?: { readonly chatOf: "Build"; readonly message: string } } => {
-  if (lane._tag !== "Fix" || config.agents.fix.model !== config.agents.build.model) return {};
+  if (lane._tag !== "Fix" || lane.reconcile || config.agents.fix.model !== config.agents.build.model) return {};
   // tea tells build.md again each round (program.ts:1372), so the follow-up is the whole brief, in the build's chat.
   const start = `Step: FIX, round ${lane.round} of ${config.rounds}${lane.pr === null ? "" : `, on PR #${lane.pr}`}, from your build. Go back to the folder you built in (\`cd\` into it). Fix the problem under "What the last review left open" at its root, make the checks pass, and commit.`;
   return {

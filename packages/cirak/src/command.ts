@@ -9,7 +9,7 @@
  *   cirak status --issue N                   the lane and its history (JSON)
  *   cirak check --pr N                       run the repo's checks at a PR's head, no lane
  *   cirak config                             the settings in force here, and the files they came from
- *   cirak workspace --issue N --step S       a fresh worktree for one agent step; prints its path, and guards a Claude caller there
+ *   cirak workspace --issue N --step S --attempt A    a fresh worktree for one agent step; prints its path, and guards a Claude caller there
  *   cirak built --issue N --report-file F --attempt A    verify and save a build
  *   cirak fixed --issue N --report-file F --attempt A    verify and save a fix
  *   cirak operator --issue N                 the operator's T3 target and its fixed prompt (JSON)
@@ -297,15 +297,17 @@ const work = Command.make(
   {
     repo: repoFlag,
     issue: issueFlag,
+    attempt: attemptFlag,
     step: Flag.String("step").pipe(Flag.withDescription("the step, as `next` named it")),
   },
-  ({ repo, issue, step }) =>
+  ({ repo, issue, step, attempt }) =>
     Effect.gen(function* () {
       const t = yield* target(repo, issue);
       const kept = yield* Work.status(t);
       const lane = kept.lane;
       if (lane._tag !== step)
         return yield* Effect.fail(new UsageError({ why: `the lane is at ${lane._tag}, not ${step}` }));
+      yield* Work.checkAttempt(t, kept, attempt);
       const home = { issue, branch: Work.branchOf(t) };
       const place: Place =
         lane._tag === "Fix"
@@ -314,7 +316,7 @@ const work = Command.make(
             ? { _tag: "Lane", home: { ...home, published: false } }
             : { _tag: "Default" };
       const path = yield* Effect.try({
-        try: () => workspace(t.root, t.repo, issue, step, place),
+        try: () => workspace(t.root, t.repo, issue, step, place, kept.revision),
         catch: (e) => new UsageError({ why: e instanceof Error ? e.message : String(e) }),
       });
       // The child is guarded in its copy from here on (./guard.ts), by its agent's session id.
