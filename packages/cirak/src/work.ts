@@ -34,6 +34,7 @@ import {
   filesAt,
   textAt,
   contains,
+  includesFix,
   hasFetchedMain,
   headOf,
   inProject,
@@ -743,8 +744,8 @@ const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, S
         const issue = yield* forge.issue(t.repo, t.issue);
         const before = fingerprint(issue);
         const result = yield* prepare(issue);
-        yield* guard;
         const drop = yield* verifyIssue(t, kept, step, before);
+        yield* guard;
         if (drop) return yield* move(t, kept, drop);
         const event = "accept" in result
           ? yield* result.accept.pipe(Effect.catch((why) => Effect.succeed({ _tag: "Stuck", reason: `could not save ${step}: ${why}` } satisfies Event)))
@@ -1632,7 +1633,8 @@ const deliverChild = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreErr
   Effect.gen(function* () {
     if (kept.lane._tag !== "Check") return;
     // Both initial delivery and recovery must respect a PR closed during the child's last issue read.
-    const closed = yield* stillOpen(t, kept.lane.pr);
+    const open = stillOpen(t, kept.lane.pr).pipe(Effect.provideService(Forge, yield* Forge));
+    const closed = yield* open;
     if (closed !== null) return { _tag: "Stuck", reason: closed } satisfies Event;
     const event = kept.events.at(-1);
     if ((event?._tag !== "Built" && event?._tag !== "TaskBuilt" && event?._tag !== "Fixed") || !event.sha) return;
@@ -1646,6 +1648,11 @@ const deliverChild = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreErr
       if (contains(t.root, sha, ref)) return sha;
       return event._tag === "Fixed" && !contains(t.root, ref, sha) ? ref : null;
     });
+    // Intent recording can race a close even if the owner keeps the branch.
+    const beforePush = open.pipe(
+      Effect.mapError((e) => new StoreError({ why: e.why })),
+      Effect.flatMap((reason) => reason === null ? guard : refuse(reason)),
+    );
     const result = yield* once(t.repo, t.issue, {
       key: `child:${kept.revision}:${sha}`,
       look: inspect,
@@ -1655,8 +1662,14 @@ const deliverChild = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreErr
       ),
       encode: String,
       decode: String,
-    }, guard).pipe(Effect.mapError((why) => new StoreError({ why })));
-    if (result !== sha) return { _tag: "FixDiverged", sha, head: result } satisfies Event;
+    }, beforePush).pipe(Effect.result);
+    if (result._tag === "Failure") {
+      // The PR may have closed and lost its branch while the delivery intent was being recorded.
+      const reason = yield* open;
+      if (reason !== null) return { _tag: "Stuck", reason } satisfies Event;
+      return yield* refuse(result.failure);
+    }
+    if (result.success !== sha) return { _tag: "FixDiverged", sha, head: result.success } satisfies Event;
   });
 
 const childHead = (t: Target, at: string) =>
@@ -1733,6 +1746,9 @@ export const fixed = (t: Target, at: string, report: Report, attempt = "") =>
       return yield* refuse(
         `your copy does not have the lane's head ${short(tip)}: run \`git rebase ${laneRef(t.issue)}\`, then again`,
       );
+    const accepted = lane.delivery?.sha;
+    if (accepted && !(yield* gitOr(() => includesFix(at, accepted, head))))
+      return yield* refuse(`your copy is missing the previous accepted fix: merge ${accepted}, preserve both changes and retry`);
     if (lane.problem.from === "main" && !(yield* gitOr(() => hasFetchedMain(at))))
       return yield* refuse("the default branch is not merged in yet: run `git merge refs/cirak/base`, resolve, commit, then again");
     // The builder may not change the test writer's tests for the findings (tea), unless a deviation says why.

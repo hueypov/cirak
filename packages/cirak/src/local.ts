@@ -67,12 +67,14 @@ export const tipOf = (root: string, home: LaneHome): string =>
 /** Is `sha` a commit in the project's own git: a copy made by `workspace` shares it, a separate clone does not. */
 export const inProject = (root: string, sha: string): boolean => git(root, "cat-file", "-e", `${sha}^{commit}`).status === 0;
 
-/**
- * Moves the lane to `sha`, a commit in the project's git. Once published it pushes the branch first, never forced, so a
- * branch that moved elsewhere is refused and the ref stays where it was.
- */
+/** Only fast-forward an existing PR branch. Pin the verified parent so a deletion cannot become a creation. */
 export const saveLane = (root: string, home: LaneHome, sha: string): void => {
-  if (home.published) must(root, "push", "--quiet", "origin", `${sha}:refs/heads/${home.branch}`);
+  if (home.published) {
+    const ref = `refs/heads/${home.branch}`;
+    const parent = tipOf(root, home);
+    if (!contains(root, parent, sha)) throw new GitError(`cannot fast-forward ${ref} from ${parent} to ${sha}`);
+    must(root, "push", "--quiet", `--force-with-lease=${ref}:${parent}`, "origin", `${sha}:${ref}`);
+  }
   must(root, "update-ref", laneRef(home.issue), sha);
 };
 
@@ -92,7 +94,10 @@ export const pushTo = (root: string, branch: string, sha: string): void => {
 };
 
 /** Puts the lane on origin, at `sha`, from where its PR is opened. Never forced. */
-export const publishLane = (root: string, home: LaneHome, sha: string): void => saveLane(root, { ...home, published: true }, sha);
+export const publishLane = (root: string, home: LaneHome, sha: string): void => {
+  pushTo(root, home.branch, sha);
+  must(root, "update-ref", laneRef(home.issue), sha);
+};
 
 /** The committed text of a file on the default branch, or null when it has none. Fetches first. */
 export const committed = (root: string, path: string): string | null => {
@@ -177,8 +182,19 @@ export const aheadOfBase = (at: string): number => Number(must(at, "rev-list", "
 export const contains = (at: string, older: string, head = "HEAD"): boolean => {
   const result = git(at, "merge-base", "--is-ancestor", older, head);
   if (result.status === 0) return true;
-  if (result.status === 1) return false;
+  if (result.status === 1) {
+    if (must(at, "rev-parse", "--is-shallow-repository") === "true")
+      throw new GitError(`Cannot determine ancestry of ${older} and ${head} with shallow history. Fetch full history and retry.`);
+    return false;
+  }
   throw new GitError(`git merge-base failed for ${older} and ${head}: ${result.error?.message ?? lastLine(result.stderr || result.stdout || "unknown error")}`);
+};
+
+/** A cherry-picked fix also counts if merging the accepted work would add nothing to the tree. */
+export const includesFix = (at: string, accepted: string, head: string): boolean => {
+  if (contains(at, accepted, head)) return true;
+  const merge = git(at, "merge-tree", "--write-tree", head, accepted);
+  return merge.status === 0 && merge.stdout.trim() === must(at, "rev-parse", `${head}^{tree}`);
 };
 
 /** An interrupted first build may have recorded its intent before creating the lane ref. */

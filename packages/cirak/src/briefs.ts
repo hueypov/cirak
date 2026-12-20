@@ -109,7 +109,8 @@ const buildBrief = (
     quick: config.tests.run === null ? "the repo's tests" : config.tests.run.join(" "),
     // tea: carry.open, what the last review left open. çırak's Fix lane carries its problem.
     open: lane._tag === "Fix" ? [
-      ...(lane.reconcile ? [`The PR branch diverged. Merge the previous fix with git merge ${lane.reconcile} into this fresh copy. Resolve conflicts preserving both changes and rerun checks.`] : []),
+      ...(lane.reconcile ? [`The PR branch diverged. Merge the previous fix with git merge ${lane.reconcile} into this fresh copy. Resolve conflicts preserving both changes and rerun checks.`] :
+        lane.delivery ? [`Preserve the previous accepted fix. If the PR branch no longer includes it, run git merge ${lane.delivery.sha} and resolve conflicts preserving both changes.`] : []),
       problemOf(lane),
     ].join("\n\n") : "None.",
     how_to_close: closeOf(lane),
@@ -200,7 +201,7 @@ export const followUpOf = (
   ticket?: Ticket,
   attempt = "<attempt>",
 ): { readonly followUp?: { readonly chatOf: "Build"; readonly message: string } } => {
-  if (lane._tag !== "Fix" || lane.reconcile || config.agents.fix.model !== config.agents.build.model) return {};
+  if (lane._tag !== "Fix" || lane.delivery || config.agents.fix.model !== config.agents.build.model) return {};
   // tea tells build.md again each round (program.ts:1372), so the follow-up is the whole brief, in the build's chat.
   const start = `Step: FIX, round ${lane.round} of ${config.rounds}${lane.pr === null ? "" : `, on PR #${lane.pr}`}, from your build. Go back to the folder you built in (\`cd\` into it). Fix the problem under "What the last review left open" at its root, make the checks pass, and commit.`;
   return {
