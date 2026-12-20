@@ -19,8 +19,8 @@ describe("build brief's checks and follow-up ticket", () => {
     expect(text).toContain("The checks the change is held to:\n\n- `pnpm lint`\n\n");
   });
 
-  it("points a follow-up fix back at the ticket in its build's brief", () => {
-    const message = followUpOf(fix, repo, 3, same, []).followUp!.message;
-    expect(message).toContain("# The ticket\n\nAs in your build's brief, above in this chat.");
+  it("includes the current ticket in a follow-up fix", () => {
+    const message = followUpOf(fix, repo, 3, same, [], info).followUp!.message;
+    expect(message).toContain("# The ticket\n\n```markdown\nSome words\n```");
   });
 });

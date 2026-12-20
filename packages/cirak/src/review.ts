@@ -17,6 +17,7 @@
  */
 import { spawnSync } from "node:child_process";
 import { Schema } from "effect";
+import { fromMarkdown } from "mdast-util-from-markdown";
 import { type Criteria, listOf } from "./criteria.ts";
 import type { Event } from "./lane.ts";
 import { fetchBase } from "./local.ts";
@@ -121,6 +122,24 @@ export const fenced = (text: string, lang = "") => {
  */
 export const decidedWords = (decisions: ReadonlyArray<Decision>): string =>
   decisions.length ? fenced(decisions.map((d) => `${d.id}: ${d.ask}\n  answer: ${d.answer}`).join("\n")) : "None.";
+
+/** Only level-two owner decisions outside Markdown examples bind the writers. */
+export const ownerWords = (ticket?: Ticket, decisions: ReadonlyArray<Decision> = []): string => {
+  const sections: string[] = [];
+  let start: number | undefined;
+  const body = ticket?.body ?? "";
+  // Only document headings delimit sections. Keep the original Markdown, including nested notes.
+  for (const node of fromMarkdown(body).children) {
+    if (node.type !== "heading" || node.depth > 2) continue;
+    const offset = node.position!.start.offset!;
+    if (start !== undefined) sections.push(body.slice(start, offset).trimEnd());
+    const heading = body.slice(offset, node.position!.end.offset);
+    start = /^##[ \t]+Owner decision/.test(heading) ? offset : undefined;
+  }
+  if (start !== undefined) sections.push(body.slice(start).trimEnd());
+  const rulings = sections.length ? fenced(sections.join("\n\n"), "markdown") : "";
+  return decisions.length ? [rulings, decidedWords(decisions)].filter(Boolean).join("\n\n") : rulings || "None.";
+};
 
 /** What the reviewer is sent: briefs/review.md. Pure: the same pack gives the same text. */
 export const reviewPrompt = (pack: ReviewPack): string =>

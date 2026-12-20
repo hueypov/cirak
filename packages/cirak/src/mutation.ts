@@ -26,7 +26,7 @@ import type { Config } from "./config.ts";
 import type { Added } from "./exam.ts";
 import { type Job, jobsWords } from "./guides.ts";
 import { idOf, type Lives, mutantText, type Survived } from "./mutant.ts";
-import { decidedWords, type Decision, fenced, type Ticket } from "./review.ts";
+import { ownerWords, type Decision, fenced, type Ticket } from "./review.ts";
 import { File, onceEach, type Property, saidLines, testCommandWords, ticketSlot } from "./testwriter.ts";
 import { fillBrief, loadBrief } from "./prompts.ts";
 
@@ -367,6 +367,7 @@ const decodeAnswered = Schema.decodeUnknownSync(Answered);
 export const mutantsForm = {
   type: "object",
   properties: {
+    stuck: { type: ["string", "null"] },
     files: {
       type: "array",
       items: { type: "object", properties: { path: { type: "string" }, text: { type: "string" } }, required: ["path", "text"], additionalProperties: false },
@@ -462,7 +463,7 @@ export const mutantsPrompt = (ask: {
     // tea: jobsList(plan).
     jobs: jobsWords(ask.jobs ?? []),
     // tea: decidedWords(carry).
-    decided: decidedWords(ask.decisions ?? []),
+    decided: ownerWords(ask.ticket, ask.decisions),
     head: ask.head,
     // tea: the survivors as fenced JSON. çırak's own line per mutant names the same id, mutator, original and replacement.
     survived: ask.survived.map((m) => `- ${mutantText(m)}`).join("\n"),

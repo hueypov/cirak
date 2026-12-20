@@ -416,6 +416,14 @@ const leanRead = <A>(
   asks = 1,
 ) =>
   Effect.gen(function* () {
+    // why: a writer can park a clash even when its empty lists would fail ordinary validation.
+    const writer = ask.form === writerForm || ask.form === mutantsForm || ask.form === examForm;
+    const readAnswer = (form: unknown) => {
+      if (writer && typeof form === "object" && form !== null && "stuck" in form && typeof form.stuck === "string" && form.stuck.trim()) {
+        return stuck(form.stuck);
+      }
+      return readOf(form);
+    };
     const lean = yield* Lean;
     const settings = t.config.agents[agent];
     const models = [...new Set([settings.model, settings.backup])];
@@ -431,7 +439,8 @@ const leanRead = <A>(
       }
       yield* keepSpend(t, step, model, first.success.session, first.success);
       let session = first.success.session;
-      let read = readOf(first.success.form);
+      let read = readAnswer(first.success.form);
+      if ("stuck" in read) return read;
       for (let n = 0; n < asks && "refused" in read; n++) {
         const again = yield* lean
           .run({ ...base, prompt: `Your form was refused: ${read.refused} Answer the form again.`, resume: session })
@@ -442,7 +451,8 @@ const leanRead = <A>(
         }
         session = again.success.session;
         yield* keepSpend(t, step, model, session, again.success);
-        read = readOf(again.success.form);
+        read = readAnswer(again.success.form);
+        if ("stuck" in read) return read;
       }
       return "value" in read ? ({ value: read.value } satisfies Ran<A>) : stuck(`the ${agent} form was refused ${asks + 1} times: ${read.refused}`);
     }
@@ -709,7 +719,7 @@ const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, S
       return yield* move(t, kept, judged._tag === "ReviewPassed" && base !== null ? { ...judged, base } : judged);
     }
     if (lane._tag === "Publish") return yield* move(t, kept, yield* publish(t, kept, lane, guard));
-    if (lane._tag === "Exam") return yield* move(t, kept, yield* writeExam(t, lane, yield* forge.issue(t.repo, t.issue), guard));
+    if (lane._tag === "Exam") return yield* move(t, kept, yield* writeExam(t, lane, yield* forge.issue(t.repo, t.issue), decisionsOf(kept.events), guard));
     if (lane._tag === "ExamReview") return yield* move(t, kept, yield* reviewExam(t, lane, yield* forge.issue(t.repo, t.issue), kept.events));
     if (lane._tag === "ExamMerge") {
       const done = yield* mergeExam(t, lane, guard);
@@ -805,7 +815,7 @@ const filesOf = (t: Target, sha: string, files: ReadonlyArray<string>) =>
  * nothing, committed on main's tip by code, and opened as a PR of their own. A redo is committed on the PR's head with
  * main's tip as a second parent, so the branch only moves forward and always holds main.
  */
-const writeExam = (t: Target, lane: Extract<Lane, { _tag: "Exam" }>, issue: Ticket, guard: Effect.Effect<void, StoreError, Store>) =>
+const writeExam = (t: Target, lane: Extract<Lane, { _tag: "Exam" }>, issue: Ticket, decisions: ReturnType<typeof decisionsOf>, guard: Effect.Effect<void, StoreError, Store>) =>
   Effect.gen(function* () {
     const forge = yield* Forge;
     const tip = yield* tryOr(() => {
@@ -817,6 +827,7 @@ const writeExam = (t: Target, lane: Extract<Lane, { _tag: "Exam" }>, issue: Tick
     const prompt = examPrompt({
       issue: `#${t.issue} (${issue.title})`,
       ticket: issue,
+      decisions,
       changes: lane.changes,
       redo: redo === null ? null : { note: redo.note, files: filesOf(t, redo.sha, lane.changes.map((c) => c.path)) },
     });
@@ -1340,7 +1351,7 @@ const answer = (t: Target, kept: Kept) =>
           target: targetOf(model.model),
           backup: targetOf(model.backup),
           brief: briefOf(lane, t.repo, t.issue, info, t.config, decisionsOf(kept.events)),
-          ...followUpOf(lane, t.repo, t.issue, t.config, decisionsOf(kept.events)),
+          ...followUpOf(lane, t.repo, t.issue, t.config, decisionsOf(kept.events), info),
         } satisfies Next;
       }
       case "AwaitPlanOk":

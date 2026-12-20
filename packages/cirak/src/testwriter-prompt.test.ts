@@ -30,7 +30,7 @@ describe("writerPrompt slots", () => {
   it("says None. for jobs and decisions", () => {
     const text = writerPrompt(ask);
     expect(text).toContain("Each job, with the real values it names:\n\nNone.");
-    expect(text).toContain("# What a person decided\n\nNone.");
+    expect(text).toContain("# Owner decisions\n\nNone.");
   });
 
   it("says the base is the default branch when tests come first", () => {

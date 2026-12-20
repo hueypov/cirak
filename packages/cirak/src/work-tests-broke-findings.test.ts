@@ -217,31 +217,19 @@ describe("a writer's broken test goes back with its real error, and stays safe",
 
   // Owner decision (issue #64, review round 1): a named test that ran and failed is red whatever it threw, as tea
   // (frozen/packages/pipeline/src/stages/test-writer/results.ts:7). Only a file that did not load goes back.
-  it("p2: a ReferenceError thrown inside a named test reads red and advances, as an assertion red and a missing-code red do", async () => {
-    const runOnce = async (forms: ReadonlyArray<unknown>) => {
-      const w = world();
-      const t: Target = { repo, issue: ISSUE, root: w.root, config: configOf(w.runner) };
-      return withStore(t, (h) =>
-        Effect.gen(function* () {
-          yield* h.keep(toTests);
-          const prompts = yield* h.runWith(forms);
-          return { prompts, kept: yield* h.read() };
-        }),
-      );
-    };
-
-    const thrown = await runOnce([draft("src/x.test.ts", body("@throws"))]);
-    expect(tags(thrown.kept)).toContain("TestsWritten");
-    expect(tags(thrown.kept)).not.toContain("TestsBroke");
-    expect(thrown.kept.lane._tag).toBe("Build");
-
-    const asserted = await runOnce([draft("src/x.test.ts", body("@asserts"))]);
-    expect(tags(asserted.kept)).toContain("TestsWritten");
-    expect(asserted.kept.lane._tag).toBe("Build");
-
-    const missing = await runOnce([draft("src/x.test.ts", body("@missing"))]);
-    expect(tags(missing.kept)).toContain("TestsWritten");
-    expect(missing.kept.lane._tag).toBe("Build");
+  it.each(["@throws", "@asserts", "@missing"])("p2: %s reads red and advances to Build", async (marker) => {
+    const w = world();
+    const t: Target = { repo, issue: ISSUE, root: w.root, config: configOf(w.runner) };
+    const kept = await withStore(t, (h) =>
+      Effect.gen(function* () {
+        yield* h.keep(toTests);
+        yield* h.runWith([draft("src/x.test.ts", body(marker))]);
+        return yield* h.read();
+      }),
+    );
+    expect(tags(kept)).toContain("TestsWritten");
+    expect(tags(kept)).not.toContain("TestsBroke");
+    expect(kept.lane._tag).toBe("Build");
   });
 
   it("p3: after an owner redo and a broken retry, the builder may not change the findings test kept from before the redo", async () => {

@@ -16,6 +16,7 @@
     "@kalfa/github": "0.1.2",
     "@kalfa/ledger": "0.2.0",
     "effect": "4.2.1",
+    "mdast-util-from-markdown": "^2.1.0",
     "smol-toml": "1.9.1"
   },
   "devDependencies": {
