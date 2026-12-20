@@ -6,3 +6,6 @@ Tea parity is the rule (0001). The owner chose these differences; a parity check
 - A repo with no CODEOWNERS needs no approval before merge: the owner works alone.
 - An added `Stryker disable` comment asks the owner once, at merge, not at the mutation step as tea does
   (`mutation/machine.ts:186`): one question fewer for the owner, and the comment is still caught.
+- After a failed review with findings, tea starts the test writer right away (`pipeline/routes.ts:332`).
+  By default, çırak waits for the owner's approval first. The owner can rate findings as noise or add a note
+  before the writer's tests bind the fixer. A repo can turn off the wait so lanes can run without an owner.
