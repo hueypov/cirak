@@ -36,7 +36,7 @@
  * Any step can end Parked (a person must look) or Closed (triage found nothing to do, or the owner closed it).
  */
 import { Schema } from "effect";
-import { type Criteria, Criterion, CriterionId, criteriaOf, type Judged, withFound } from "./criteria.ts";
+import { type Criteria, Criterion, CriterionId, criteriaOf, type Judged, nextOf, withFound } from "./criteria.ts";
 import { ExamChange } from "./exam.ts";
 import { Lives, type Survived, Survived as SurvivedSchema } from "./mutant.ts";
 import { Job, Pointer } from "./guides.ts";
@@ -206,6 +206,8 @@ export const Event = Schema.Union([
     findings: Schema.NonEmptyArray(Text),
     rows: Schema.optionalKey(Schema.Array(Schema.Struct({ id: CriterionId, version: Schema.Int, grade: Schema.Literals(["pass", "fail"]) }))),
     found: Schema.optionalKey(Schema.Array(Text)),
+    /** Older records allocated from the live list. Later judgments refer to those exact ids. */
+    foundIds: Schema.optionalKey(Schema.Literal("lane")),
     /** Points marked `blocking: false`: shown with the findings, never new done-when lines. */
     advice: Schema.optionalKey(Schema.Array(Text)),
     disputes: Schema.optionalKey(Schema.NonEmptyArray(Text)),
@@ -250,6 +252,7 @@ export type EventTag = Event["_tag"];
  * oldest first. `tasks`: the plan's split, empty when it is built as one.
  */
 export type Brief = {
+  readonly nextCriterionId: number;
   readonly criteria: Criteria;
   readonly plan: string;
   readonly tasks: ReadonlyArray<Task>;
@@ -287,7 +290,7 @@ const noted = (brief: Brief, said: { readonly deviations?: ReadonlyArray<string>
 });
 
 /** How many builds the plan takes: one per task, or one for the whole plan. */
-export const buildsOf = (brief: Brief): number => Math.max(1, brief.tasks.length);
+export const buildsOf = (brief: Pick<Brief, "tasks">): number => Math.max(1, brief.tasks.length);
 
 /**
  * How much was open after each failed check or review, oldest first, with where it came from: the stall rule reads it.
@@ -327,9 +330,10 @@ export type Lane =
   /** `answers`: what the owner already answered for triage, oldest first. */
   | { readonly _tag: "Triage"; readonly answers: ReadonlyArray<QA> }
   | { readonly _tag: "AwaitAnswer"; readonly question: string; readonly options: ReadonlyArray<string>; readonly answers: ReadonlyArray<QA> }
-  | { readonly _tag: "Plan"; readonly criteria: Criteria; readonly note: string | null }
+  | { readonly _tag: "Plan"; readonly criteria: Criteria; readonly nextCriterionId: number; readonly note: string | null }
   | {
       readonly _tag: "AwaitPlanOk";
+      readonly nextCriterionId: number;
       readonly criteria: Criteria;
       readonly plan: string;
       readonly tasks: ReadonlyArray<Task>;
@@ -536,18 +540,25 @@ const testsBroke = (
 };
 
 /** A review's findings no line covers, as lines of their own; under the task under review, when there is one (tea). Pure. */
-const withFoundIn = (brief: Brief, found: ReadonlyArray<string>, task: number | null): Brief => {
-  const criteria = withFound(brief.criteria, found);
+const withFoundIn = (brief: Brief, found: ReadonlyArray<string>, task: number | null, first: number): Brief => {
+  const criteria = withFound(brief.criteria, found, first);
   const added = criteria.slice(brief.criteria.length).map((c) => c.id);
-  if (task === null || added.length === 0) return { ...brief, criteria };
-  return { ...brief, criteria, tasks: brief.tasks.map((t, i) => (i === task ? { ...t, criteria: [...t.criteria, ...added] } : t)) };
+  const updated = { ...brief, criteria, nextCriterionId: Math.max(brief.nextCriterionId, first + added.length) };
+  if (task === null || added.length === 0) return updated;
+  return { ...updated, tasks: brief.tasks.map((t, i) => (i === task ? { ...t, criteria: [...t.criteria, ...added] } : t)) };
 };
 
 const isResumable = (lane: Lane): lane is Resumable =>
   lane._tag !== "Done" && lane._tag !== "Closed" && lane._tag !== "Parked";
 
 /** Moves a lane by one event, or refuses it. */
-export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
+export const apply = (lane: Lane, event: Event, rules: Rules): Lane => transition(lane, event, rules, false);
+
+/** Replay the allocator used when a finding was recorded. Never rewrite a saved judgment. */
+export const replay = (lane: Lane, event: Event, rules: Rules): Lane =>
+  transition(lane, event, rules, event._tag === "ReviewFailed" && event.foundIds === undefined);
+
+const transition = (lane: Lane, event: Event, rules: Rules, legacyFoundIds: boolean): Lane => {
   const refuse = (): never => {
     throw new Refused(lane._tag, event._tag);
   };
@@ -561,7 +572,8 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
 
   switch (lane._tag) {
     case "Triage":
-      if (event._tag === "Triaged") return { _tag: "Plan", criteria: criteriaOf(event.doneWhen), note: null };
+      if (event._tag === "Triaged")
+        return { _tag: "Plan", criteria: criteriaOf(event.doneWhen), nextCriterionId: event.doneWhen.length + 1, note: null };
       if (event._tag === "NotActionable") return { _tag: "Closed", reason: event.reason };
       if (event._tag === "Asked") return { _tag: "AwaitAnswer", question: event.question, options: event.options ?? [], answers: lane.answers };
       return refuse();
@@ -574,6 +586,7 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
         ? {
             _tag: "AwaitPlanOk",
             criteria: event.criteria ?? lane.criteria,
+            nextCriterionId: nextOf(event.criteria ?? [], lane.nextCriterionId),
             plan: event.plan,
             tasks: event.tasks ?? [],
             properties: event.properties ?? [],
@@ -587,6 +600,7 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
       if (event._tag === "PlanApproved") {
         const brief: Brief = {
           criteria: lane.criteria,
+          nextCriterionId: lane.nextCriterionId,
           plan: lane.plan,
           tasks: lane.tasks,
           deviations: [],
@@ -598,7 +612,8 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
         };
         return lane.exam.length > 0 ? { _tag: "Exam", brief, changes: lane.exam, tries: 0, redo: null } : toWork(brief, rules);
       }
-      if (event._tag === "PlanChangesAsked") return { _tag: "Plan", criteria: lane.criteria, note: event.note };
+      if (event._tag === "PlanChangesAsked")
+        return { _tag: "Plan", criteria: lane.criteria, nextCriterionId: lane.nextCriterionId, note: event.note };
       return refuse();
     case "Exam":
       return event._tag === "ExamLanded"
@@ -716,7 +731,8 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
         return toShip({ ...lane, pr: lane.pr, judged }, rules);
       };
       const found = event._tag === "ReviewFailed" ? (event.found ?? []) : [];
-      const reviewed = found.length ? { ...lane, brief: withFoundIn(lane.brief, found, lane.task) } : lane;
+      const first = legacyFoundIds ? nextOf(lane.brief.criteria) : lane.brief.nextCriterionId;
+      const reviewed = found.length ? { ...lane, brief: withFoundIn(lane.brief, found, lane.task, first) } : lane;
       const then = after(reviewed);
       if (!event.disputes) return then;
       const findings = event._tag === "ReviewFailed" ? event.findings : [];
@@ -773,7 +789,7 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
 
 export const fold = (events: Iterable<Event>, rules: Rules): Lane => {
   let lane: Lane = start;
-  for (const event of events) lane = apply(lane, event, rules);
+  for (const event of events) lane = replay(lane, event, rules);
   return lane;
 };
 

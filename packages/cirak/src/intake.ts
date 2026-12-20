@@ -5,7 +5,7 @@
 import { spawnSync } from "node:child_process";
 import { Schema } from "effect";
 import type { IssueLine } from "./forge.ts";
-import { type Criteria, type Criterion, listOf, markOf, revise } from "./criteria.ts";
+import { type Criteria, type Criterion, listOf, markOf, nextOf, revise } from "./criteria.ts";
 import { barText, NO_IDS, type NoRule, opensOf } from "./bar.ts";
 import type { Job, Pointer } from "./guides.ts";
 import { type Event, MAX_TASKS, type Task } from "./lane.ts";
@@ -86,7 +86,7 @@ export const triagePrompt = (pack: IntakePack, answers: ReadonlyArray<Asked> = [
   });
 
 /** What the planner is sent: briefs/plan.md. Pure. */
-export const planPrompt = (pack: IntakePack, criteria: Criteria, note: string | null): string =>
+export const planPrompt = (pack: IntakePack, criteria: Criteria, note: string | null, nextCriterionId = nextOf(criteria)): string =>
   // tea program.ts:1000 tells the plan step ticket, base, code_context, names and decisions.
   fillBrief(loadBrief("plan"), {
     // tea: ticketWords(at), the title and body fenced (program.ts:757).
@@ -100,7 +100,7 @@ export const planPrompt = (pack: IntakePack, criteria: Criteria, note: string | 
     names: "None gathered.",
     // tea: "None.", or what a person wrote beside their `no` to the last plan. çırak's owner note is `asked`.
     decisions: "None.",
-    done_when: listOf(criteria),
+    done_when: `${listOf(criteria)}\n\nFor new lines, use null in doneWhen. In covers and tasks, number them in order starting at c${nextCriterionId}.`,
     asked: note ? fenced(note) : "None.",
     max_tasks: String(MAX_TASKS),
   });
@@ -494,14 +494,14 @@ const guidesOf = (form: PlanForm): { readonly pointers?: readonly [Pointer, ...P
  * The lane's event for a plan form, or every reason it is refused. `ownerAsked`: the owner's note asked for changes,
  * so the done-when list may change too. Pure.
  */
-export const eventOfPlan = (form: unknown, now: Criteria, ownerAsked: boolean, repo: RepoView): Answer => {
+export const eventOfPlan = (form: unknown, now: Criteria, ownerAsked: boolean, repo: RepoView, nextCriterionId?: number): Answer => {
   let read: PlanForm;
   try {
     read = decodePlan(form);
   } catch (e) {
     return doesNotFit(e);
   }
-  const revised = revise(now, read.doneWhen, ownerAsked);
+  const revised = revise(now, read.doneWhen, ownerAsked, nextCriterionId);
   if ("refused" in revised) return { refused: `fix each of these:\n- ${revised.refused}\n` };
   const criteria = revised.criteria;
   const problems = checkPlan(read, criteria, repo);

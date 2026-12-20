@@ -7,13 +7,17 @@ import type { IssueInfo, Repo } from "./forge.ts";
 import { repoText } from "./forge.ts";
 import { listOf } from "./criteria.ts";
 import { pointersWords } from "./guides.ts";
-import { buildsOf, type Lane } from "./lane.ts";
+import { buildsOf, type Brief, type Lane } from "./lane.ts";
 import { EXAM_PATHS } from "./exam.ts";
 import { REPORT_SHAPE } from "./report.ts";
 import { fillBrief, loadBrief } from "./prompts.ts";
 import { ownerWords, type Ticket, type Decision, fenced } from "./review.ts";
 
-export type AgentLane = Extract<Lane, { _tag: "Build" | "Fix" }>;
+// Rendering a brief needs the lines, but never allocates an id.
+type PromptLane<Tag extends "Build" | "Fix"> = Omit<Extract<Lane, { _tag: Tag }>, "brief"> & {
+  readonly brief: Omit<Brief, "nextCriterionId">;
+};
+export type AgentLane = BuildLane | FixLane;
 
 const list = (lines: ReadonlyArray<string>) => lines.map((line) => `- ${line}`).join("\n");
 
@@ -33,7 +37,7 @@ The summary is what you fixed; deviations are where the fix left the plan (often
   \`cirak fixed --repo ${repoText(repo)} --issue ${issue} --report-file <that file>\`
 which saves it on the lane (and pushes it, once the PR is open). If it refuses, do what it says and run it again.`;
 
-type BuildLane = Extract<Lane, { _tag: "Build" }>;
+type BuildLane = PromptLane<"Build">;
 
 /** The tests a builder must make pass, written first by the test writer, and the names they import. Empty when none. */
 const testsOf = (lane: BuildLane) => {
@@ -160,7 +164,7 @@ const closeOf = (lane: AgentLane): string => {
     : "Fix it at its root. Change only what fixing it needs.";
 };
 
-type FixLane = Extract<Lane, { _tag: "Fix" }>;
+type FixLane = PromptLane<"Fix">;
 
 const problemOf = (lane: FixLane) => {
   const problem = lane.problem;
