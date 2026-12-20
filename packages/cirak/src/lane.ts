@@ -206,6 +206,8 @@ export const Event = Schema.Union([
     findings: Schema.NonEmptyArray(Text),
     rows: Schema.optionalKey(Schema.Array(Schema.Struct({ id: CriterionId, version: Schema.Int, grade: Schema.Literals(["pass", "fail"]) }))),
     found: Schema.optionalKey(Schema.Array(Text)),
+    /** Older records allocated from the live list. Later judgments refer to those exact ids. */
+    foundIds: Schema.optionalKey(Schema.Literal("lane")),
     /** Points marked `blocking: false`: shown with the findings, never new done-when lines. */
     advice: Schema.optionalKey(Schema.Array(Text)),
     disputes: Schema.optionalKey(Schema.NonEmptyArray(Text)),
@@ -538,10 +540,10 @@ const testsBroke = (
 };
 
 /** A review's findings no line covers, as lines of their own; under the task under review, when there is one (tea). Pure. */
-const withFoundIn = (brief: Brief, found: ReadonlyArray<string>, task: number | null): Brief => {
-  const criteria = withFound(brief.criteria, found, brief.nextCriterionId);
+const withFoundIn = (brief: Brief, found: ReadonlyArray<string>, task: number | null, first: number): Brief => {
+  const criteria = withFound(brief.criteria, found, first);
   const added = criteria.slice(brief.criteria.length).map((c) => c.id);
-  const updated = { ...brief, criteria, nextCriterionId: brief.nextCriterionId + added.length };
+  const updated = { ...brief, criteria, nextCriterionId: Math.max(brief.nextCriterionId, first + added.length) };
   if (task === null || added.length === 0) return updated;
   return { ...updated, tasks: brief.tasks.map((t, i) => (i === task ? { ...t, criteria: [...t.criteria, ...added] } : t)) };
 };
@@ -550,7 +552,13 @@ const isResumable = (lane: Lane): lane is Resumable =>
   lane._tag !== "Done" && lane._tag !== "Closed" && lane._tag !== "Parked";
 
 /** Moves a lane by one event, or refuses it. */
-export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
+export const apply = (lane: Lane, event: Event, rules: Rules): Lane => transition(lane, event, rules, false);
+
+/** Replay the allocator used when a finding was recorded. Never rewrite a saved judgment. */
+export const replay = (lane: Lane, event: Event, rules: Rules): Lane =>
+  transition(lane, event, rules, event._tag === "ReviewFailed" && event.foundIds === undefined);
+
+const transition = (lane: Lane, event: Event, rules: Rules, legacyFoundIds: boolean): Lane => {
   const refuse = (): never => {
     throw new Refused(lane._tag, event._tag);
   };
@@ -723,7 +731,8 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
         return toShip({ ...lane, pr: lane.pr, judged }, rules);
       };
       const found = event._tag === "ReviewFailed" ? (event.found ?? []) : [];
-      const reviewed = found.length ? { ...lane, brief: withFoundIn(lane.brief, found, lane.task) } : lane;
+      const first = legacyFoundIds ? nextOf(lane.brief.criteria) : lane.brief.nextCriterionId;
+      const reviewed = found.length ? { ...lane, brief: withFoundIn(lane.brief, found, lane.task, first) } : lane;
       const then = after(reviewed);
       if (!event.disputes) return then;
       const findings = event._tag === "ReviewFailed" ? event.findings : [];
@@ -780,7 +789,7 @@ export const apply = (lane: Lane, event: Event, rules: Rules): Lane => {
 
 export const fold = (events: Iterable<Event>, rules: Rules): Lane => {
   let lane: Lane = start;
-  for (const event of events) lane = apply(lane, event, rules);
+  for (const event of events) lane = replay(lane, event, rules);
   return lane;
 };
 

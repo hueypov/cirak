@@ -13,7 +13,7 @@ import { EntryId, Ledger, Revision } from "@kalfa/ledger";
 import * as SqliteLedger from "@kalfa/ledger/sqlite";
 import { Context, Effect, Layer, Schema, Stream } from "effect";
 import { type Repo, repoText } from "./forge.ts";
-import { apply, Event, fold, type Lane, Refused, type Rules, start } from "./lane.ts";
+import { apply, Event, fold, type Lane, Refused, replay, type Rules, start } from "./lane.ts";
 import type { Lease } from "./lock.ts";
 import { home } from "./home.ts";
 import { Rating } from "./ratings.ts";
@@ -170,7 +170,7 @@ const make = Effect.gen(function* () {
             const lane = events.reduce<Lane>((at, event, index) => {
               const saved = index < first ? prefix : settings[index]!.rules;
               if (!saved) throw new Error("missing recorded lane rules");
-              return apply(at, event, saved);
+              return replay(at, event, saved);
             }, start);
             return { lane, events, revision };
           },
@@ -185,7 +185,8 @@ const make = Effect.gen(function* () {
         try: () => apply(kept.lane, event, rules),
         catch: (e) => new StoreError({ why: e instanceof Error ? e.message : String(e) }),
       });
-      const { _tag, ...fields } = encodeEvent(event) as { _tag: string };
+      const saved: Event = event._tag === "ReviewFailed" && event.found?.length ? { ...event, foundIds: "lane" } : event;
+      const { _tag, ...fields } = encodeEvent(saved) as { _tag: string };
       const prefixRules = kept[legacy];
       const body = { ...fields, rules, ...(prefixRules && { prefixRules }) };
       const placed = yield* ledger
@@ -193,7 +194,7 @@ const make = Effect.gen(function* () {
           expectedRevision: Revision.make(kept.revision),
         })
         .pipe(Effect.mapError((e) => new StoreError({ why: `the lane moved or could not be kept: ${e._tag}` })));
-      return { lane, events: [...kept.events, event], revision: placed.revision };
+      return { lane, events: [...kept.events, saved], revision: placed.revision };
     });
 
   const spent: Store["Service"]["spent"] = (repo, issue) =>
