@@ -539,8 +539,11 @@ const intake = (t: Target, lane: Extract<Lane, { _tag: "Triage" | "Plan" }>, iss
           t,
           "Plan",
           "plan",
-          { cwd, tools: READ_TOOLS, prompt: planPrompt(pack, lane.criteria, lane.note), form: planForm },
-          (form) => eventOfPlan(form, lane.criteria, lane.note !== null, { exists: (path) => onBase(t.root, path), isRule: isRuleOf(t.config.exam) }),
+          { cwd, tools: READ_TOOLS, prompt: planPrompt(pack, lane.criteria, lane.note, lane.nextCriterionId), form: planForm },
+          (form) => eventOfPlan(form, lane.criteria, lane.note !== null, {
+            exists: (path) => onBase(t.root, path),
+            isRule: isRuleOf(t.config.exam),
+          }, lane.nextCriterionId),
           PLAN_ASKS,
         );
   }).pipe(Effect.catch((why: string) => Effect.succeed({ _tag: "Stuck", reason: `could not ${lane._tag.toLowerCase()}: ${why}` } satisfies Event)));

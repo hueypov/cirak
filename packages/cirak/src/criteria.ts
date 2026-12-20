@@ -33,19 +33,20 @@ export const markOf = (c: Criterion): string => `\`${c.id} v${c.version}\` ${c.t
 /** Words as they are compared: runs of space as one, and no full stop at the end (tea: criteria/mark.ts). Pure. */
 export const wordsOf = (text: string): string => text.replace(/\s+/g, " ").trim().replace(/\.$/, "");
 
-/** The next free id. Pure. */
-const nextOf = (criteria: Criteria): number => Math.max(0, ...criteria.map((c) => Number(c.id.slice(1)))) + 1;
+/** The first id past this list, never below the next id from earlier lists. Pure. */
+export const nextOf = (criteria: Criteria, next = 1): number =>
+  criteria.reduce((n, c) => Math.max(n, Number(c.id.slice(1)) + 1), next);
 
 /**
  * What a review found that no criterion covers, each as what has to be true, added as criteria of their own (tea's
  * `withRound`). One a review already added in the same words is not added twice: its row decides it. Pure.
  */
-export const withFound = (criteria: Criteria, found: ReadonlyArray<string>): Criteria => {
+export const withFound = (criteria: Criteria, found: ReadonlyArray<string>, next = nextOf(criteria)): Criteria => {
   const out = [...criteria];
   for (const text of found) {
     const words = wordsOf(text);
     if (!words || out.some((c) => c.by === "review" && wordsOf(c.text) === words)) continue;
-    out.push({ id: `c${nextOf(out)}`, version: 1, text: words, by: "review" });
+    out.push({ id: `c${next++}`, version: 1, text: words, by: "review" });
   }
   return out;
 };
@@ -65,16 +66,16 @@ export const revise = (
   now: Criteria,
   given: ReadonlyArray<{ readonly id: string | null; readonly text: string }>,
   ownerAsked: boolean,
+  next = nextOf(now),
 ): { readonly criteria: Criteria } | { readonly refused: string } => {
   const byId = new Map(now.map((c) => [c.id, c]));
-  let next = nextOf(now) - 1;
   const seen = new Set<string>();
   const out: Array<Criterion> = [];
   for (const line of given) {
     const text = line.text.trim();
     if (!text) return { refused: "a done-when line is empty" };
     if (line.id === null) {
-      out.push({ id: `c${++next}`, version: 1, text, by: "owner" });
+      out.push({ id: `c${next++}`, version: 1, text, by: "owner" });
       continue;
     }
     const old = byId.get(line.id);
