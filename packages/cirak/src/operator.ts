@@ -28,8 +28,8 @@ Loop:
    - If \`at\` grew, the child recorded its result: go on from step 2 with this new answer.
    - If \`at\` did not grow after a follow-up: start a new child with \`delegate_task\` as in step 2 (target, brief).
    - If \`at\` did not grow and you have not used the backup for this step: start the same child again with the JSON's \`backup\` as target, then end your turn as above.
-   - If the backup did not record either: run
-     \`cirak record ${r} --step <step> --event '{"_tag":"Stuck","reason":"the <step> agent ended twice without recording"}'\`
+   - If the backup did not record either, use the \`attempt\` from the assignment sent to that backup and run
+     \`cirak record ${r} --step <step> --attempt <attempt> --event '{"_tag":"Stuck","reason":"the <step> agent ended twice without recording"}'\`
      and go back to 1.
 
 3. If \`mover\` is "wait": code is waiting on GitHub's CI. Run \`${nextLine}\` again right away, as in step 1.

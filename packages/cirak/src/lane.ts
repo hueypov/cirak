@@ -231,6 +231,11 @@ export const Event = Schema.Union([
   Schema.TaggedStruct("MergeAsked", { reasons: Schema.NonEmptyArray(Text) }),
   Schema.TaggedStruct("ShipApproved", {}),
   Schema.TaggedStruct("Merged", { sha: Sha }),
+  Schema.TaggedStruct("IssueChanged", {
+    step: Schema.Literals(["Triage", "Plan", "Review", "Exam", "ExamReview", "Tests", "TestFindings", "AnswerMutants", "Build", "Fix"]),
+    changed: Schema.Literals(["title", "body", "both"]),
+    retry: Schema.Int.pipe(Schema.check(Schema.isGreaterThan(0))),
+  }),
   Schema.TaggedStruct("Stuck", { reason: Text }),
   /**
    * The builder committed nothing on top of the lane: what it found is already built. `says`: its words. The lane
@@ -493,7 +498,7 @@ const fix = (lane: LoopFrom, problem: Problem, rules: Rules): Lane => {
   const opens = [...lane.opens, { from: problem.from, open: openOf(problem) }];
   const fixing: Resumable = { _tag: "Fix", brief: lane.brief, pr: lane.pr, round: lane.round + 1, opens, task: lane.task ?? null, problem };
   const next: Resumable =
-    rules.testsFirst && fixing.problem.from === "review" ? { _tag: "TestFindings", fixing: { ...fixing, problem: fixing.problem }, redo: null } : fixing;
+    rules.testsFirst && fixing.problem.from === "review" ? { _tag: "TestFindings", fixing: { ...fixing, problem: fixing.problem }, tries: 0, redo: null } : fixing;
   if (fixing.round > rules.rounds) return { _tag: "Parked", reason: `rounds spent: the build and ${rules.rounds} fixes, and it still fails. Resume for one more round, or close it.`, from: next };
   if (stalled(opens)) {
     const counts = opens.filter((o) => o.from === problem.from).map((o) => o.open);
@@ -563,6 +568,14 @@ const transition = (lane: Lane, event: Event, rules: Rules, legacyFoundIds: bool
     throw new Refused(lane._tag, event._tag);
   };
 
+  if (event._tag === "IssueChanged") {
+    if (lane._tag !== event.step || !isResumable(lane)) return refuse();
+    return event.retry <= 2 ? lane : {
+      _tag: "Parked",
+      from: lane,
+      reason: `${event.step} exhausted both retries after repeated issue edits.`,
+    };
+  }
   if (event._tag === "Stuck") {
     return isResumable(lane) ? { _tag: "Parked", reason: event.reason, from: lane } : refuse();
   }

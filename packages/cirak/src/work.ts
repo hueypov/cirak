@@ -2,6 +2,7 @@
  * What the commands do with a lane: move it by one event and tell GitHub, run the code steps, and say what is next.
  * `next` runs every code step (checks, merge) itself and stops only where an agent or a person must act.
  */
+import { createHash } from "node:crypto";
 import { Effect, Fiber } from "effect";
 import { CODE_TTL, claimOf, holds, lostWhy, WAIT_TTL } from "./lock.ts";
 import { once } from "./writes.ts";
@@ -59,7 +60,7 @@ import { briefOf as reviewBriefOf, decisionsOf, gateReview, packReview, readShee
 import { foundOf, type Found, mergedOf, modeOf, noiseOf, NONE, type RatingWord, talliesOf } from "./ratings.ts";
 import { KINDS, rubricFor } from "./rubric.ts";
 import { type AgentStep, type Config, rulesOf, type Target as T3Target, targetOf } from "./config.ts";
-import { Forge, ForgeError, type Repo } from "./forge.ts";
+import { Forge, ForgeError, type IssueInfo, type Repo } from "./forge.ts";
 import { agentEvents, buildsOf, type Event, judgedIds, type Lane, moverOf, personEvents, type Step } from "./lane.ts";
 import { type Kept, Store, StoreError } from "./store.ts";
 
@@ -177,6 +178,11 @@ const said = (report: Report) => ({
 export const commentOf = (event: Event, lane: Lane): string => {
   const line = (() => {
     switch (event._tag) {
+      case "IssueChanged": {
+        const fields = event.changed === "both" ? "title and body" : event.changed;
+        const next = lane._tag === "Parked" ? lane.reason : `Starting retry ${event.retry}.`;
+        return `Discarded ${event.step} because the issue ${fields} changed. ${next}`;
+      }
       case "Triaged":
         return `Triaged. Done when:\n${listOf(criteriaOf(event.doneWhen))}`;
       case "NotActionable":
@@ -660,6 +666,26 @@ const approvalAt = (t: Target, pr: number, sha: string, mine: boolean) =>
     return { exam, approval: approvalOf(ownerRulesOf(text), files, me, mine, reviews, sha) };
   });
 
+type IssueChange = Extract<Event, { _tag: "IssueChanged" }>;
+const digest = (text: string) => createHash("sha256").update(text, "utf16le").digest("hex");
+const fingerprint = ({ title, body }: Ticket) => ({ titleHash: digest(title), bodyHash: digest(body) });
+
+const verifyIssue = (t: Target, kept: Kept, step: IssueChange["step"], before: ReturnType<typeof fingerprint>) =>
+  Effect.gen(function* () {
+    const forge = yield* Forge;
+    const after = fingerprint(yield* forge.issue(t.repo, t.issue));
+    const title = before.titleHash !== after.titleHash;
+    const body = before.bodyHash !== after.bodyHash;
+    if (!title && !body) return null;
+    const last = kept.events.at(-1);
+    const retry = last?._tag === "IssueChanged" && last.step === step ? last.retry + 1 : 1;
+    return { _tag: "IssueChanged", step, changed: title && body ? "both" : title ? "title" : "body", retry } satisfies IssueChange;
+  });
+
+// A writer can prepare an unreachable commit. Only acceptance may move a ref or publish a PR.
+type Prepared = Event | { readonly accept: Effect.Effect<Event, string, Store | Forge> };
+const draft = (save: () => void, event: Event): Prepared => ({ accept: tryOr(save).pipe(Effect.as(event)) });
+
 /** What one code step left: the lane, or that it waits on GitHub and `next` must be run again. */
 type CodeRan = Kept | { readonly waiting: string };
 
@@ -703,11 +729,22 @@ const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, S
           return yield* move(t, kept, { _tag: "Stuck", reason: result.why });
       }
     }
-    if (lane._tag === "Triage" || lane._tag === "Plan") {
-      const issue = yield* forge.issue(t.repo, t.issue);
-      if (!issue.open) return yield* move(t, kept, { _tag: "Stuck", reason: `issue #${t.issue} is closed` });
-      return yield* move(t, kept, yield* intake(t, lane, issue));
-    }
+    const live = (step: IssueChange["step"], prepare: (issue: IssueInfo) => Effect.Effect<Prepared, unknown, Store | Forge | Lean>) =>
+      Effect.gen(function* () {
+        const issue = yield* forge.issue(t.repo, t.issue);
+        const before = fingerprint(issue);
+        const result = yield* prepare(issue);
+        yield* guard;
+        const drop = yield* verifyIssue(t, kept, step, before);
+        if (drop) return yield* move(t, kept, drop);
+        const event = "accept" in result
+          ? yield* result.accept.pipe(Effect.catch((why) => Effect.succeed({ _tag: "Stuck", reason: `could not save ${step}: ${why}` } satisfies Event)))
+          : result;
+        return yield* move(t, kept, event);
+      });
+    if (lane._tag === "Triage" || lane._tag === "Plan")
+      return yield* live(lane._tag, (issue) => issue.open ? intake(t, lane, issue)
+        : Effect.succeed({ _tag: "Stuck", reason: `issue #${t.issue} is closed` } satisfies Event));
     if (lane._tag === "Review") {
       const closed = yield* stillOpen(t, lane.pr);
       if (closed !== null) return yield* move(t, kept, { _tag: "Stuck", reason: closed });
@@ -716,29 +753,27 @@ const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, S
       if (head !== lane.sha) return yield* move(t, kept, { _tag: "HeadMoved", sha: head });
       const carried = yield* tryOr(() => carryOf(t, kept.events, lane)).pipe(Effect.orElseSucceed(() => null));
       if (carried !== null) return yield* move(t, kept, carried);
-      const issue = yield* forge.issue(t.repo, t.issue);
-      const judged = yield* review(t, lane, issue, kept.events);
-      const base = yield* tryOr(() => testedOn(t.root, lane.sha)).pipe(Effect.orElseSucceed(() => null));
-      return yield* move(t, kept, judged._tag === "ReviewPassed" && base !== null ? { ...judged, base } : judged);
+      return yield* live(lane._tag, (issue) => Effect.gen(function* () {
+        const judged = yield* review(t, lane, issue, kept.events);
+        const base = yield* tryOr(() => testedOn(t.root, lane.sha)).pipe(Effect.orElseSucceed(() => null));
+        return judged._tag === "ReviewPassed" && base !== null ? { ...judged, base } : judged;
+      }));
     }
     if (lane._tag === "Publish") return yield* move(t, kept, yield* publish(t, kept, lane, guard));
-    if (lane._tag === "Exam") return yield* move(t, kept, yield* writeExam(t, lane, yield* forge.issue(t.repo, t.issue), decisionsOf(kept.events), guard));
-    if (lane._tag === "ExamReview") return yield* move(t, kept, yield* reviewExam(t, lane, yield* forge.issue(t.repo, t.issue), kept.events));
+    if (lane._tag === "Exam") return yield* live(lane._tag, (issue) => writeExam(t, lane, issue, decisionsOf(kept.events), guard));
+    if (lane._tag === "ExamReview") return yield* live(lane._tag, (issue) => reviewExam(t, lane, issue, kept.events));
     if (lane._tag === "ExamMerge") {
       const done = yield* mergeExam(t, lane, guard);
       return done === null ? { waiting: `CI is pending on the rule changes' PR #${lane.pr}` } : yield* move(t, kept, done);
     }
-    if (lane._tag === "Tests") {
-      const issue = yield* forge.issue(t.repo, t.issue);
-      return yield* move(t, kept, yield* writeTests(t, lane, issue, kept.events));
-    }
-    if (lane._tag === "TestFindings") return yield* move(t, kept, yield* testFindings(t, lane, yield* forge.issue(t.repo, t.issue), kept.events));
+    if (lane._tag === "Tests") return yield* live(lane._tag, (issue) => writeTests(t, lane, issue, kept.events));
+    if (lane._tag === "TestFindings") return yield* live(lane._tag, (issue) => testFindings(t, lane, issue, kept.events));
     if (lane._tag === "Mutate" || lane._tag === "AnswerMutants") {
       const head = yield* tryOr(() => tipOf(t.root, homeOf(t, lane.pr))).pipe(Effect.orElseSucceed(() => null));
       if (head === null) return yield* move(t, kept, { _tag: "Stuck", reason: `the lane's commits are gone (${laneRef(t.issue)})` });
       if (head !== lane.sha) return yield* move(t, kept, { _tag: "HeadMoved", sha: head });
       if (lane._tag === "Mutate") return yield* move(t, kept, yield* mutateAt(t, lane, kept.events));
-      return yield* move(t, kept, yield* answerMutants(t, lane, yield* forge.issue(t.repo, t.issue), kept.events));
+      return yield* live(lane._tag, (issue) => answerMutants(t, lane, issue, kept.events));
     }
     if (lane._tag === "Ship") {
       const pr = yield* forge.pr(t.repo, lane.pr);
@@ -839,31 +874,33 @@ const writeExam = (t: Target, lane: Extract<Lane, { _tag: "Exam" }>, issue: Tick
     const files = ran.value;
     const why = lane.changes.map((c) => `- ${c.path}: ${c.change} (why: ${c.why})`).join("\n");
     const sha = yield* tryOr(() => commitFiles(t.root, tip, files, `Rule changes for #${t.issue}\n\n${why}`, redo === null ? [tip] : [redo.sha, tip]));
-    const branch = rulesBranchOf(t);
-    yield* guard.pipe(Effect.mapError((e) => e.why));
-    yield* tryOr(() => pushTo(t.root, branch, sha));
-    const into = yield* forge.defaultBranch(t.repo).pipe(Effect.mapError((e) => e.why));
-    const look = forge.prFor(t.repo, branch).pipe(Effect.mapError((e) => e.why));
-    const body = `Rule changes for #${t.issue}, landed first: they merge before any test or code for it, once the owner says yes.\n\n${why}\n\nFor #${t.issue}\n`;
-    const pr = yield* once(
-      t.repo,
-      t.issue,
-      {
-        key: `open:${branch}:${sha}`,
-        look,
-        send: look.pipe(
-          Effect.flatMap((found) =>
-            found !== null ? Effect.succeed(found) : forge.openPr(t.repo, { title: `Rule changes for #${t.issue}: ${issue.title}`, head: branch, base: into, body }).pipe(Effect.mapError((e) => e.why)),
+    return { accept: Effect.gen(function* () {
+      const branch = rulesBranchOf(t);
+      yield* guard.pipe(Effect.mapError((e) => e.why));
+      yield* tryOr(() => pushTo(t.root, branch, sha));
+      const into = yield* forge.defaultBranch(t.repo).pipe(Effect.mapError((e) => e.why));
+      const look = forge.prFor(t.repo, branch).pipe(Effect.mapError((e) => e.why));
+      const body = `Rule changes for #${t.issue}, landed first: they merge before any test or code for it, once the owner says yes.\n\n${why}\n\nFor #${t.issue}\n`;
+      const pr = yield* once(
+        t.repo,
+        t.issue,
+        {
+          key: `open:${branch}:${sha}`,
+          look,
+          send: look.pipe(
+            Effect.flatMap((found) =>
+              found !== null ? Effect.succeed(found) : forge.openPr(t.repo, { title: `Rule changes for #${t.issue}: ${issue.title}`, head: branch, base: into, body }).pipe(Effect.mapError((e) => e.why)),
+            ),
           ),
-        ),
-        encode: String,
-        decode: Number,
-      },
-      guard,
-    );
-    yield* untilHeadIs(t, pr, sha);
-    const [first, ...rest] = files.map((f) => f.path);
-    return { _tag: "ExamLanded", pr, sha, files: [first!, ...rest] } satisfies Event;
+          encode: String,
+          decode: Number,
+        },
+        guard,
+      );
+      yield* untilHeadIs(t, pr, sha);
+      const [first, ...rest] = files.map((f) => f.path);
+      return { _tag: "ExamLanded", pr, sha, files: [first!, ...rest] } satisfies Event;
+    }) };
   }).pipe(Effect.catch((why: string) => Effect.succeed({ _tag: "Stuck", reason: `could not land the rule changes: ${why}` } satisfies Event)));
 
 /**
@@ -1061,20 +1098,18 @@ const writeTests = (t: Target, lane: Extract<Lane, { _tag: "Tests" }>, issue: Ti
     const crashed = loadBroke(tested.report, files);
     // Keep the broken draft on the lane ref so a long park + git prune still has its files for the writer's redo.
     if ("missing" in read || crashed.length > 0) {
-      yield* tryOr(() => keepBrokenDraft(t.root, homeOf(t, null), sha));
       const focus = [...new Set([...drafted.files.map((f) => f.path), ...crashed])];
-      return { _tag: "TestsBroke", sha, files, output: diagnosticOf(tested.report, tested.output, focus) } satisfies Event;
+      return draft(() => keepBrokenDraft(t.root, homeOf(t, null), sha), { _tag: "TestsBroke", sha, files, output: diagnosticOf(tested.report, tested.output, focus) });
     }
-    yield* tryOr(() => saveLane(t.root, homeOf(t, null), sha));
     const [first, ...rest] = read.found;
-    return {
+    return draft(() => saveLane(t.root, homeOf(t, null), sha), {
       _tag: "TestsWritten",
       sha,
       // Every file in the commit, carried redo files included, so the builder's change guard covers them all.
       files,
       checked: read.checked,
       ...(first ? { found: [first, ...rest] } : {}),
-    } satisfies Event;
+    });
   }).pipe(Effect.catch((why: string) => Effect.succeed({ _tag: "Stuck", reason: `could not write the tests: ${why}` } satisfies Event)));
 
 /**
@@ -1136,19 +1171,17 @@ const testFindings = (t: Target, lane: Extract<Lane, { _tag: "TestFindings" }>, 
     const files = [...new Set([...rewrite, ...drafted.files.map((f) => f.path)])];
     const crashed = loadBroke(tested.report, files);
     if ("missing" in read || crashed.length > 0) {
-      yield* tryOr(() => keepBrokenDraft(t.root, home, sha));
       const focus = [...new Set([...drafted.files.map((f) => f.path), ...crashed])];
-      return { _tag: "TestsBroke", sha, files, output: diagnosticOf(tested.report, tested.output, focus) } satisfies Event;
+      return draft(() => keepBrokenDraft(t.root, home, sha), { _tag: "TestsBroke", sha, files, output: diagnosticOf(tested.report, tested.output, focus) });
     }
-    yield* tryOr(() => saveLane(t.root, home, sha));
     const [first, ...rest] = read.found;
-    return {
+    return draft(() => saveLane(t.root, home, sha), {
       _tag: "TestsWritten",
       sha,
       files,
       checked: read.checked,
       ...(first ? { found: [first, ...rest] } : {}),
-    } satisfies Event;
+    });
   }).pipe(Effect.catch((why: string) => Effect.succeed({ _tag: "Stuck", reason: `could not write the tests for the findings: ${why}` } satisfies Event)));
 
 /**
@@ -1257,8 +1290,7 @@ const answerMutants = (t: Target, lane: Extract<Lane, { _tag: "AnswerMutants" }>
     if ("broken" in checked) return { _tag: "Stuck", reason: `could not check the writer's tests: ${checked.broken}` } satisfies Event;
     const [first, ...rest] = checked.missed;
     if (first !== undefined) return { _tag: "MutantsMissed", mutants: [first, ...rest] } satisfies Event;
-    yield* tryOr(() => saveLane(t.root, homeOf(t, lane.pr), sha));
-    return answered(sha, d.files.map((f) => f.path));
+    return draft(() => saveLane(t.root, homeOf(t, lane.pr), sha), answered(sha, d.files.map((f) => f.path)));
   }).pipe(Effect.catch((why: string) => Effect.succeed({ _tag: "Stuck", reason: `could not answer the mutants: ${why}` } satisfies Event)));
 
 /**
@@ -1309,6 +1341,7 @@ const publish = (t: Target, kept: Kept, lane: Extract<Lane, { _tag: "Publish" }>
 export type Next =
   | {
       readonly mover: "agent";
+      readonly attempt: string;
       readonly step: Step;
       /** How many events the lane holds: unchanged after a child ran means the child did not record. */
       readonly at: number;
@@ -1337,6 +1370,9 @@ const stepModel: Record<AgentLane["_tag"], AgentStep> = {
   Fix: "fix",
 };
 
+const position = (t: Target, kept: Kept) =>
+  digest(JSON.stringify([t.repo.owner, t.repo.name, t.issue, kept.lane._tag, kept.revision]));
+
 const answer = (t: Target, kept: Kept) =>
   Effect.gen(function* () {
     const forge = yield* Forge;
@@ -1346,15 +1382,20 @@ const answer = (t: Target, kept: Kept) =>
       case "Build":
       case "Fix": {
         const info = yield* forge.issue(t.repo, t.issue);
+        const { titleHash, bodyHash } = fingerprint(info);
+        const attempt = `${position(t, kept)}.${titleHash}.${bodyHash}`;
+        // A discarded follow-up may have left changes in the builder's copy, even across a park and resume.
+        const lastBuilderUse = kept.events.findLast((e) => e._tag === "Built" || e._tag === "TaskBuilt" || (e._tag === "IssueChanged" && e.step === "Fix"));
         const model = t.config.agents[stepModel[lane._tag]];
         return {
           mover: "agent",
+          attempt,
           step: lane._tag,
           at,
           target: targetOf(model.model),
           backup: targetOf(model.backup),
-          brief: briefOf(lane, t.repo, t.issue, info, t.config, decisionsOf(kept.events)),
-          ...followUpOf(lane, t.repo, t.issue, t.config, decisionsOf(kept.events), info),
+          brief: briefOf(lane, t.repo, t.issue, info, t.config, decisionsOf(kept.events), attempt),
+          ...(lastBuilderUse?._tag === "IssueChanged" ? {} : followUpOf(lane, t.repo, t.issue, t.config, decisionsOf(kept.events), info, attempt)),
         } satisfies Next;
       }
       case "AwaitPlanOk":
@@ -1540,8 +1581,23 @@ export const next = (t: Target, operator: string | null = null) =>
 
 const refuse = (why: string) => Effect.fail(new StoreError({ why }));
 
+const verifyChild = (t: Target, kept: Kept, attempt: string) =>
+  Effect.gen(function* () {
+    const step = kept.lane._tag;
+    const [at, titleHash, bodyHash] = attempt.split(".");
+    if ((step !== "Build" && step !== "Fix") || at !== position(t, kept) || !/^[a-f0-9]{64}(?:\.[a-f0-9]{64}){2}$/.test(attempt))
+      return yield* refuse("invalid or superseded attempt: request a fresh assignment");
+    const drop = yield* verifyIssue(t, kept, step, { titleHash, bodyHash });
+    if (drop) return (yield* move(t, kept, drop)).lane;
+    // The lane may have moved during the forge read. Check before saving commits, ahead of the append's revision check.
+    const store = yield* Store;
+    const current = yield* store.read(t.repo, t.issue, rulesOf(t.config));
+    if (current.revision !== kept.revision) return yield* refuse("superseded attempt: request a fresh assignment");
+    return null;
+  });
+
 /** An agent's result for the step it ran. Refused unless the lane is at that step and the event is one it takes. */
-export const record = (t: Target, step: string, event: Event) =>
+export const record = (t: Target, step: string, event: Event, attempt: string) =>
   Effect.gen(function* () {
     const store = yield* Store;
     const kept = yield* store.read(t.repo, t.issue, rulesOf(t.config));
@@ -1549,7 +1605,8 @@ export const record = (t: Target, step: string, event: Event) =>
     const allowed: ReadonlyArray<string> | undefined = (agentEvents as Record<string, ReadonlyArray<string>>)[step];
     if (!allowed?.includes(event._tag))
       return yield* refuse(`${step} records one of ${allowed?.join(", ") ?? "nothing"}`);
-    return (yield* move(t, kept, event)).lane;
+    const dropped = yield* verifyChild(t, kept, attempt);
+    return dropped ?? (yield* move(t, kept, event)).lane;
   });
 
 const gitOr = <A>(f: () => A) => Effect.try({ try: f, catch: (e) => new StoreError({ why: e instanceof Error ? e.message : String(e) }) });
@@ -1572,15 +1629,15 @@ const saveFrom = (t: Target, at: string, pr: number | null) =>
  * pass; after an earlier task it keeps TaskBuilt, and the next task's builder starts from the lane. `at` is the
  * builder's copy.
  */
-export const built = (t: Target, at: string, report: Report) =>
+export const built = (t: Target, at: string, report: Report, attempt: string) =>
   Effect.gen(function* () {
     const store = yield* Store;
-    const forge = yield* Forge;
     const kept = yield* store.read(t.repo, t.issue, rulesOf(t.config));
     const lane = kept.lane;
     if (lane._tag !== "Build") return yield* refuse(`the lane is at ${lane._tag}, not Build`);
     const dirty = yield* gitOr(() => uncommitted(at));
     if (dirty.length > 0) return yield* refuse(`commit your changes first:\n${dirty.join("\n")}`);
+    let nothing: string | null = null;
     const tests = lane.brief.tests;
     if (lane.task === 0 && tests === null) {
       if ((yield* gitOr(() => aheadOfBase(at))) === 0) return yield* refuse("nothing is committed on top of the default branch");
@@ -1589,8 +1646,7 @@ export const built = (t: Target, at: string, report: Report) =>
       const what = lane.task === 0 ? "the tests' commit" : "the last task's commits";
       if (!(yield* gitOr(() => contains(at, tip)))) return yield* refuse(`your copy does not have ${what} (${short(tip)}): start from \`cirak workspace\``);
       // Nothing new on top: what the task asks is already built. The lane asks the owner whether to go on (tea's no_change).
-      if ((yield* gitOr(() => headOf(at))) === tip)
-        return (yield* move(t, kept, { _tag: "BuiltNothing", says: report.summary || `nothing is committed on top of ${what}` })).lane;
+      if ((yield* gitOr(() => headOf(at))) === tip) nothing = report.summary || `nothing is committed on top of ${what}`;
     }
     if (tests !== null) {
       const changed = yield* gitOr(() => changedSince(at, tests.sha, tests.files));
@@ -1600,6 +1656,9 @@ export const built = (t: Target, at: string, report: Report) =>
           `you changed the tests written first: ${silent.join(", ")}. Undo that, or, if it is truly needed, add a deviation that names each file and says why.`,
         );
     }
+    const dropped = yield* verifyChild(t, kept, attempt);
+    if (dropped) return dropped;
+    if (nothing !== null) return (yield* move(t, kept, { _tag: "BuiltNothing", says: nothing })).lane;
     yield* saveFrom(t, at, null);
     const deviations = said(report);
     if (lane.task < buildsOf(lane.brief) - 1) return (yield* move(t, kept, { _tag: "TaskBuilt", ...deviations })).lane;
@@ -1607,7 +1666,7 @@ export const built = (t: Target, at: string, report: Report) =>
   });
 
 /** The fixer is done: code saves its copy on the lane (and pushes it, once the PR is open) and keeps Fixed. Refused if the copy is behind the lane. */
-export const fixed = (t: Target, at: string, report: Report) =>
+export const fixed = (t: Target, at: string, report: Report, attempt = "") =>
   Effect.gen(function* () {
     const store = yield* Store;
     const kept = yield* store.read(t.repo, t.issue, rulesOf(t.config));
@@ -1634,6 +1693,8 @@ export const fixed = (t: Target, at: string, report: Report) =>
           `you changed the tests written for the findings: ${silent.join(", ")}. Undo that, or, if it is truly needed, add a deviation that names each file and says why.`,
         );
     }
+    const dropped = yield* verifyChild(t, kept, attempt);
+    if (dropped) return dropped;
     yield* saveFrom(t, at, lane.pr);
     return (yield* move(t, kept, { _tag: "Fixed", summary: report.summary, ...said(report) })).lane;
   });

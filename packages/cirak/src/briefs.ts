@@ -22,19 +22,19 @@ export type AgentLane = BuildLane | FixLane;
 const list = (lines: ReadonlyArray<string>) => lines.map((line) => `- ${line}`).join("\n");
 
 
-const record = (repo: Repo, issue: number, step: string, events: ReadonlyArray<string>) =>
+const record = (repo: Repo, issue: number, step: string, events: ReadonlyArray<string>, attempt: string) =>
   `Finish with exactly one of:\n${events
-    .map((e) => `  cirak record --repo ${repoText(repo)} --issue ${issue} --step ${step} --event '${e}'`)
+    .map((e) => `  cirak record --repo ${repoText(repo)} --issue ${issue} --step ${step} --event '${e}' --attempt ${attempt}`)
     .join("\n")}`;
 
 const DEVIATIONS = `A deviation is anything you did that the plan did not say: a file it did not name, a different approach, a step you skipped, a test you could not write. List every one, with why; the reviewer reads them first. None: an empty list.`;
 
 /** What a fixer does once its fix is committed: report, then hand it to code. */
-const fixedLine = (repo: Repo, issue: number) =>
+const fixedLine = (repo: Repo, issue: number, attempt: string) =>
   `Do not push. When it is committed, write a report file outside the repo (for example \`/tmp/cirak-${issue}-fix.json\`):
   ${REPORT_SHAPE}
 The summary is what you fixed; deviations are where the fix left the plan (often none). Then run
-  \`cirak fixed --repo ${repoText(repo)} --issue ${issue} --report-file <that file>\`
+  \`cirak fixed --repo ${repoText(repo)} --issue ${issue} --report-file <that file> --attempt ${attempt}\`
 which saves it on the lane (and pushes it, once the PR is open). If it refuses, do what it says and run it again.`;
 
 type BuildLane = PromptLane<"Build">;
@@ -116,9 +116,9 @@ const buildBrief = (
   });
 
 /** `decisions`: what the owner decided before the plan (review.ts decisionsOf). */
-export const briefOf = (lane: AgentLane, repo: Repo, issue: number, info: IssueInfo, config: Config, decisions: ReadonlyArray<Decision>): string => {
+export const briefOf = (lane: AgentLane, repo: Repo, issue: number, info: IssueInfo, config: Config, decisions: ReadonlyArray<Decision>, attempt = "<attempt>"): string => {
   const head = `You are one step of çırak's lane for ${info.url}\nIssue: ${info.title}\n\nFirst run \`cirak workspace --repo ${repoText(repo)} --issue ${issue} --step ${lane._tag}\` and \`cd\` into the folder it prints. It is your own fresh copy of the repo.`;
-  const r = (events: ReadonlyArray<string>) => record(repo, issue, lane._tag, [...events, STUCK]);
+  const r = (events: ReadonlyArray<string>) => record(repo, issue, lane._tag, [...events, STUCK], attempt);
 
   switch (lane._tag) {
     case "Build":
@@ -132,7 +132,7 @@ export const briefOf = (lane: AgentLane, repo: Repo, issue: number, info: IssueI
   ${REPORT_SHAPE}
 ${DEVIATIONS}
 Then run
-  \`cirak built --repo ${repoText(repo)} --issue ${issue} --report-file <that file>\`
+  \`cirak built --repo ${repoText(repo)} --issue ${issue} --report-file <that file> --attempt ${attempt}\`
 It saves your commits on the lane. If it refuses, do what it says and run it again.
 
 If you cannot finish, instead: ${r([])}`,
@@ -146,7 +146,7 @@ If you cannot finish, instead: ${r([])}`,
         info,
         config,
         `${head}\n\nStep: FIX, round ${lane.round} of ${config.rounds}. Your copy is at the lane's head${lane.pr === null ? "" : ` (PR #${lane.pr})`}. Fix the problem under "What the last review left open" at its root, make the checks pass, and commit.`,
-        `${fixedLine(repo, issue)}\n\nIf you cannot finish, instead: ${r([])}`,
+        `${fixedLine(repo, issue, attempt)}\n\nIf you cannot finish, instead: ${r([])}`,
         decisions,
       );
   }
@@ -195,6 +195,7 @@ export const followUpOf = (
   config: Config,
   decisions: ReadonlyArray<Decision>,
   ticket?: Ticket,
+  attempt = "<attempt>",
 ): { readonly followUp?: { readonly chatOf: "Build"; readonly message: string } } => {
   if (lane._tag !== "Fix" || config.agents.fix.model !== config.agents.build.model) return {};
   // tea tells build.md again each round (program.ts:1372), so the follow-up is the whole brief, in the build's chat.
@@ -202,7 +203,7 @@ export const followUpOf = (
   return {
     followUp: {
       chatOf: "Build",
-      message: buildBrief(lane, issue, ticket ?? null, config, start, `${fixedLine(repo, issue)}\n\nIf you cannot finish, instead: ${record(repo, issue, "Fix", [STUCK])}`, decisions),
+      message: buildBrief(lane, issue, ticket ?? null, config, start, `${fixedLine(repo, issue, attempt)}\n\nIf you cannot finish, instead: ${record(repo, issue, "Fix", [STUCK], attempt)}`, decisions),
     },
   };
 };

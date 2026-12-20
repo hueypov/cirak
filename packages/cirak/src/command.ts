@@ -3,15 +3,15 @@
  *
  *   cirak init --facts                       what code can tell about this repo, as JSON
  *   cirak next --issue N                     run code steps, then print the step an agent or a person must take (JSON)
- *   cirak record --issue N --step S --event  an agent's result for its step
+ *   cirak record --issue N --step S --event E --attempt A    report a child failure
  *   cirak approve|resume --issue N           what a person says; `changes --note` asks for a new plan
  *   cirak answer --issue N --text T          the owner's answer to triage's question
  *   cirak status --issue N                   the lane and its history (JSON)
  *   cirak check --pr N                       run the repo's checks at a PR's head, no lane
  *   cirak config                             the settings in force here, and the files they came from
  *   cirak workspace --issue N --step S       a fresh worktree for one agent step; prints its path, and guards a Claude caller there
- *   cirak built --issue N --report-file F    the builder is done: save its commits on the lane, keep Built
- *   cirak fixed --issue N --report-file F    the fixer is done: save it on the lane (push, once the PR is open), keep Fixed
+ *   cirak built --issue N --report-file F --attempt A    verify and save a build
+ *   cirak fixed --issue N --report-file F --attempt A    verify and save a fix
  *   cirak operator --issue N                 the operator's T3 target and its fixed prompt (JSON)
  *   cirak rate --issue N --finding K --as W  the owner's word on a finding of the last review: fix or noise
  *   cirak rules                              the rubric's rules, the owner's ratings, and which only advise
@@ -123,15 +123,18 @@ const next = Command.make("next", { repo: repoFlag, issue: issueFlag, operator: 
 
 const decodeEvent = Schema.decodeUnknownSync(Schema.fromJsonString(Event));
 
+const attemptFlag = Flag.String("attempt").pipe(Flag.withDescription("the attempt from the assignment"));
+
 const record = Command.make(
   "record",
   {
     repo: repoFlag,
     issue: issueFlag,
+    attempt: attemptFlag,
     step: Flag.String("step").pipe(Flag.withDescription("the step this result is for, as `next` named it")),
     event: Flag.String("event").pipe(Flag.withDescription("the result, as the brief's JSON")),
   },
-  ({ repo, issue, step, event }) =>
+  ({ repo, issue, step, event, attempt }) =>
     Effect.gen(function* () {
       const t = yield* target(repo, issue);
       const parsed = yield* Effect.try({
@@ -139,8 +142,8 @@ const record = Command.make(
         catch: () =>
           new UsageError({ why: `--event is not a çırak event; use one of the lines the brief gives for ${step}` }),
       });
-      const lane = yield* Work.record(t, step, parsed);
-      yield* Console.log(`recorded ${parsed._tag}; the lane is at ${lane._tag}`);
+      const lane = yield* Work.record(t, step, parsed, attempt);
+      yield* Console.log(`the lane is at ${lane._tag}`);
     }).pipe(Effect.provide(live)),
 );
 
@@ -163,24 +166,24 @@ const ownStep = Effect.suspend(() => {
   return newer === null ? Effect.void : Effect.fail(new UsageError({ why: handedOn(newer) }));
 });
 
-const built = Command.make("built", { repo: repoFlag, issue: issueFlag, report: reportFlag }, ({ repo, issue, report }) =>
+const built = Command.make("built", { repo: repoFlag, issue: issueFlag, report: reportFlag, attempt: attemptFlag }, ({ repo, issue, report, attempt }) =>
   Effect.gen(function* () {
     yield* ownStep;
     const t = yield* target(repo, issue);
-    const lane = yield* Work.built(t, here(), yield* readReport(report));
-    // The copy's work is saved: what the child left running there stops.
+    const lane = yield* Work.built(t, here(), yield* readReport(report), attempt);
+    // Stop anything the child left running, even if its output was discarded.
     stopLeftIn([here()]);
-    yield* Console.log(`saved your commits; the lane is at ${lane._tag}`);
+    yield* Console.log(`the lane is at ${lane._tag}`);
   }).pipe(Effect.provide(live)),
 );
 
-const fixed = Command.make("fixed", { repo: repoFlag, issue: issueFlag, report: reportFlag }, ({ repo, issue, report }) =>
+const fixed = Command.make("fixed", { repo: repoFlag, issue: issueFlag, report: reportFlag, attempt: attemptFlag }, ({ repo, issue, report, attempt }) =>
   Effect.gen(function* () {
     yield* ownStep;
     const t = yield* target(repo, issue);
-    const lane = yield* Work.fixed(t, here(), yield* readReport(report));
+    const lane = yield* Work.fixed(t, here(), yield* readReport(report), attempt);
     stopLeftIn([here()]);
-    yield* Console.log(`saved your fix; the lane is at ${lane._tag}`);
+    yield* Console.log(`the lane is at ${lane._tag}`);
   }).pipe(Effect.provide(live)),
 );
 
