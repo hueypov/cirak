@@ -119,9 +119,12 @@ const buildBrief = (
     finish,
   });
 
+const workspaceOf = (repo: Repo, issue: number, step: AgentLane["_tag"], attempt: string) =>
+  `First run \`cirak workspace --repo ${repoText(repo)} --issue ${issue} --step ${step} --attempt ${attempt}\` and \`cd\` into the folder it prints. It is your own fresh copy of the repo.`;
+
 /** `decisions`: what the owner decided before the plan (review.ts decisionsOf). */
 export const briefOf = (lane: AgentLane, repo: Repo, issue: number, info: IssueInfo, config: Config, decisions: ReadonlyArray<Decision>, attempt = "<attempt>"): string => {
-  const head = `You are one step of çırak's lane for ${info.url}\nIssue: ${info.title}\n\nFirst run \`cirak workspace --repo ${repoText(repo)} --issue ${issue} --step ${lane._tag} --attempt ${attempt}\` and \`cd\` into the folder it prints. It is your own fresh copy of the repo.`;
+  const head = `You are one step of çırak's lane for ${info.url}\nIssue: ${info.title}\n\n${workspaceOf(repo, issue, lane._tag, attempt)}`;
   const r = (events: ReadonlyArray<string>) => record(repo, issue, lane._tag, [...events, STUCK], attempt);
 
   switch (lane._tag) {
@@ -189,7 +192,7 @@ const problemOf = (lane: FixLane) => {
 };
 
 /**
- * A fix sent into the builder's own chat: it already knows the code and its folder. Only
+ * A fix sent into the builder's own chat: the chat keeps context, but the lane may have new tests. Only
  * when fix and build run on the same model, since a chat keeps one model and its cache is that model's.
  */
 export const followUpOf = (
@@ -203,7 +206,7 @@ export const followUpOf = (
 ): { readonly followUp?: { readonly chatOf: "Build"; readonly message: string } } => {
   if (lane._tag !== "Fix" || lane.delivery || config.agents.fix.model !== config.agents.build.model) return {};
   // tea tells build.md again each round (program.ts:1372), so the follow-up is the whole brief, in the build's chat.
-  const start = `Step: FIX, round ${lane.round} of ${config.rounds}${lane.pr === null ? "" : `, on PR #${lane.pr}`}, from your build. Go back to the folder you built in (\`cd\` into it). Fix the problem under "What the last review left open" at its root, make the checks pass, and commit.`;
+  const start = `Step: FIX, round ${lane.round} of ${config.rounds}${lane.pr === null ? "" : `, on PR #${lane.pr}`}, from your build. ${workspaceOf(repo, issue, "Fix", attempt)} Fix the problem under "What the last review left open" at its root, make the checks pass, and commit.`;
   return {
     followUp: {
       chatOf: "Build",

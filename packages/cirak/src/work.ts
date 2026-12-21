@@ -745,6 +745,9 @@ const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, S
         const before = fingerprint(issue);
         const result = yield* prepare(issue);
         const drop = yield* verifyIssue(t, kept, step, before);
+        // Drafts can move a Git ref before append checks the revision.
+        const current = yield* (yield* Store).read(t.repo, t.issue, rulesOf(t.config));
+        if (current.revision !== kept.revision) return yield* refuse("the lane changed during this step, discard its result");
         yield* guard;
         if (drop) return yield* move(t, kept, drop);
         const event = "accept" in result
@@ -1396,7 +1399,7 @@ const answer = (t: Target, kept: Kept) =>
         const store = yield* Store;
         const revision = yield* store.assign(t.repo, t.issue, kept);
         const attempt = `${position(t, lane._tag, revision)}.${titleHash}.${bodyHash}`;
-        // A discarded follow-up may have left changes in the builder's copy, even across a park and resume.
+        // Keep discarded fix instructions out of the retry's chat, even across a park and resume.
         const lastBuilderUse = kept.events.findLast((e) => e._tag === "Built" || e._tag === "TaskBuilt" || (e._tag === "IssueChanged" && e.step === "Fix"));
         const model = t.config.agents[stepModel[lane._tag]];
         return {
@@ -1559,12 +1562,18 @@ export const next = (t: Target, operator: string | null = null) =>
   Effect.gen(function* () {
     const store = yield* Store;
     const forge = yield* Forge;
-    const fence = operator === null ? null : yield* claim(t, operator, false);
+    // Manual runs have no lease to renew, but a takeover must still invalidate their work.
+    const fence = operator === null ? (yield* store.lease(t.repo, t.issue)).lease?.fence ?? 0 : yield* claim(t, operator, false);
     const renewing =
       operator === null
         ? null
         : yield* Effect.forkChild(Effect.forever(Effect.sleep(CODE_TTL / 3).pipe(Effect.andThen(claim(t, operator, false)))));
-    const guard = operator === null || fence === null ? Effect.void : stillHolds(t, operator, fence);
+    const guard = operator === null
+      ? Effect.gen(function* () {
+          const { lease } = yield* store.lease(t.repo, t.issue);
+          if ((lease?.fence ?? 0) !== fence) return yield* refuse("another operator took over this manual run");
+        })
+      : stillHolds(t, operator, fence);
     let kept = yield* store.read(t.repo, t.issue, rulesOf(t.config));
     if (kept.events.length === 0) {
       yield* forge

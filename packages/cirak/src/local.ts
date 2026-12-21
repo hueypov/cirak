@@ -194,7 +194,10 @@ export const contains = (at: string, older: string, head = "HEAD"): boolean => {
 export const includesFix = (at: string, accepted: string, head: string): boolean => {
   if (contains(at, accepted, head)) return true;
   const merge = git(at, "merge-tree", "--write-tree", head, accepted);
-  return merge.status === 0 && merge.stdout.trim() === must(at, "rev-parse", `${head}^{tree}`);
+  if (merge.status === 1) return false; // A conflicted merge needs reconciliation.
+  if (merge.status !== 0)
+    throw new GitError(`git merge-tree failed for ${head} and ${accepted}: ${merge.error?.message ?? lastLine(merge.stderr || merge.stdout || "unknown error")}`);
+  return merge.stdout.trim() === must(at, "rev-parse", `${head}^{tree}`);
 };
 
 /** An interrupted first build may have recorded its intent before creating the lane ref. */
