@@ -67,13 +67,21 @@ export const tipOf = (root: string, home: LaneHome): string =>
 /** Is `sha` a commit in the project's own git: a copy made by `workspace` shares it, a separate clone does not. */
 export const inProject = (root: string, sha: string): boolean => git(root, "cat-file", "-e", `${sha}^{commit}`).status === 0;
 
+class PushRejected extends GitError {}
+
 /** Only fast-forward an existing PR branch. Pin the verified parent so a deletion cannot become a creation. */
 export const saveLane = (root: string, home: LaneHome, sha: string): void => {
   if (home.published) {
     const ref = `refs/heads/${home.branch}`;
     const parent = tipOf(root, home);
     if (!contains(root, parent, sha)) throw new GitError(`cannot fast-forward ${ref} from ${parent} to ${sha}`);
-    must(root, "push", "--quiet", `--force-with-lease=${ref}:${parent}`, "origin", `${sha}:${ref}`);
+    const pushed = git(root, "push", "--porcelain", `--force-with-lease=${ref}:${parent}`, "origin", `${sha}:${ref}`);
+    if (pushed.status !== 0) {
+      // Transport failures can leave the outcome unknown. Only a refusal is conclusive.
+      const rejection = pushed.stdout?.split("\n").find(line => line.startsWith("!\t") && /\[(remote )?rejected\]/.test(line));
+      if (rejection) throw new PushRejected(`git push failed: ${rejection}`);
+      throw new GitError(`git push failed: ${pushed.error?.message ?? lastLine(pushed.stderr || pushed.stdout)}`);
+    }
     // Recovery may have advanced the lane again while push was returning.
     return deliverLocal(root, home.issue, sha);
   }
@@ -88,6 +96,11 @@ export const saveLane = (root: string, home: LaneHome, sha: string): void => {
 export const keepBrokenDraft = (root: string, home: LaneHome, sha: string): void => {
   must(root, "update-ref", laneRef(home.issue), sha);
   if (home.published) git(root, "push", "--quiet", "origin", `${sha}:refs/heads/${home.branch}`);
+};
+
+/** Protect the next ledger entry from pruning without changing the lane or its last delivered draft. */
+export const pinDraft = (root: string, issue: number, sha: string): void => {
+  must(root, "update-ref", `refs/cirak/pending/${issue}`, sha);
 };
 
 /** Keep a published draft reachable even when fetching the PR replaces the lane ref.
@@ -114,7 +127,7 @@ export const saveDraft = (root: string, home: LaneHome, sha: string, files: Read
     return sha;
   } catch (error) {
     // The writer can repair a broken draft from its local commit even if the PR rejects it.
-    if (broken) return `local:${sha}`;
+    if (broken && error instanceof PushRejected) return `local:${sha}`;
     throw error;
   }
 };
@@ -342,7 +355,7 @@ export const workspace = (root: string, repo: Repo, issue: number, step: string,
   const at = join(workRoot(), `${stem}${n}`);
   const commit = place._tag === "Lane" ? tipOf(root, place.home) : place._tag === "At" ? place.sha : fetchBase(root);
   let mergeTests: string | undefined;
-  if (place._tag === "Lane" && place.tests) {
+  if (place._tag === "Lane" && place.tests?.files.length) {
     const { sha, files } = place.tests;
     // A rewritten PR can be a sibling of the tests. Bring them into the detached
     // copy first, leaving the accepted fix for the fixer to integrate.
@@ -387,6 +400,7 @@ export const sweep = (root: string, repo: Repo, issue: number, pr: number | null
   if (pr !== null) git(root, "update-ref", "-d", `refs/cirak/pr/${pr}`);
   git(root, "update-ref", "-d", `refs/cirak/lane/${issue}`);
   git(root, "update-ref", "-d", `refs/cirak/draft/${issue}`);
+  git(root, "update-ref", "-d", `refs/cirak/pending/${issue}`);
   if (!existsSync(workRoot())) return 0;
   const gone = readdirSync(workRoot()).filter((name) => name.startsWith(stemOf(repo, issue)));
   stopLeftIn(gone.map((name) => join(workRoot(), name)));

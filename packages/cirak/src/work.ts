@@ -46,6 +46,7 @@ import {
   baseTip,
   replays,
   testedOn,
+  pinDraft,
   saveDraft,
   publishLane,
   pushTo,
@@ -711,7 +712,7 @@ const deliverDraft = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreErr
     const sha = event.sha;
     const key = `draft:${index + 1}:${sha}`;
     // Check PR state after recording intent and before even fetching a pending Check's branch.
-    const open = stillOpen(t, event._tag === "MutantsAnswered" ? event.draftPr : null)
+    const open = stillOpen(t, kept.lane._tag === "Check" || event._tag === "MutantsAnswered" ? event.draftPr : null)
       .pipe(Effect.provideService(Forge, yield* Forge));
     const beforeSave = open.pipe(
       Effect.mapError((e) => new StoreError({ why: e.why })),
@@ -794,6 +795,8 @@ const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, S
           const event = drop ?? ("accept" in result
             ? yield* result.accept.pipe(Effect.catch((why) => Effect.succeed({ _tag: "Stuck", reason: `could not save ${step}: ${why}` } satisfies Event)))
             : result);
+          if ("draftPr" in event && event.draftPr !== undefined)
+            yield* tryOr(() => pinDraft(t.root, t.issue, event.sha));
           const next = yield* store.append(t.repo, t.issue, kept, event, rules);
           const stop = "draftPr" in event ? yield* deliverDraft(t, next, guard) : undefined;
           return { event, next, stop };
