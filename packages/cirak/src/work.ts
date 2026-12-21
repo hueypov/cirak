@@ -51,6 +51,7 @@ import {
   pushTo,
   saveLane,
   savedLocally,
+  deliverLocal,
   sweep,
   tipOf,
   uncommitted,
@@ -374,8 +375,13 @@ export const issueLineOf = (event: Event, lane: Lane, pr: number, url: string): 
 export const move = (t: Target, kept: Kept, event: Event): Effect.Effect<Kept, StoreError | ForgeError, Store | Forge> =>
   Effect.gen(function* () {
     const store = yield* Store;
-    const forge = yield* Forge;
     const next = yield* store.append(t.repo, t.issue, kept, event, rulesOf(t.config));
+    return yield* afterMove(t, kept, event, next);
+  });
+
+const afterMove = (t: Target, kept: Kept, event: Event, next: Kept) =>
+  Effect.gen(function* () {
+    const forge = yield* Forge;
     if ((event._tag === "Built" || event._tag === "TaskBuilt" || event._tag === "Fixed") && event.sha) {
       const stop = yield* deliverChild(t, next, Effect.void);
       if (stop) return yield* move(t, next, stop);
@@ -745,15 +751,20 @@ const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, S
         const before = fingerprint(issue);
         const result = yield* prepare(issue);
         const drop = yield* verifyIssue(t, kept, step, before);
-        // Drafts can move a Git ref before append checks the revision.
-        const current = yield* (yield* Store).read(t.repo, t.issue, rulesOf(t.config));
-        if (current.revision !== kept.revision) return yield* refuse("the lane changed during this step, discard its result");
         yield* guard;
-        if (drop) return yield* move(t, kept, drop);
-        const event = "accept" in result
-          ? yield* result.accept.pipe(Effect.catch((why) => Effect.succeed({ _tag: "Stuck", reason: `could not save ${step}: ${why}` } satisfies Event)))
-          : result;
-        return yield* move(t, kept, event);
+        const store = yield* Store;
+        const rules = rulesOf(t.config);
+        // Recheck ownership and revision inside the same lock as the Git write and append.
+        const { event, next } = yield* store.exclusive(t.repo, t.issue, Effect.gen(function* () {
+          yield* guard;
+          const current = yield* store.read(t.repo, t.issue, rules);
+          if (current.revision !== kept.revision) return yield* refuse("the lane changed during this step, discard its result");
+          const event = drop ?? ("accept" in result
+            ? yield* result.accept.pipe(Effect.catch((why) => Effect.succeed({ _tag: "Stuck", reason: `could not save ${step}: ${why}` } satisfies Event)))
+            : result);
+          return { event, next: yield* store.append(t.repo, t.issue, kept, event, rules) };
+        }));
+        return yield* afterMove(t, kept, event, next);
       });
     if (lane._tag === "Triage" || lane._tag === "Plan")
       return yield* live(lane._tag, (issue) => issue.open ? intake(t, lane, issue)
@@ -1665,7 +1676,7 @@ const deliverChild = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreErr
     const result = yield* once(t.repo, t.issue, {
       key: `child:${kept.revision}:${sha}`,
       look: inspect,
-      send: tryOr(() => saveLane(t.root, home, sha)).pipe(
+      send: tryOr(() => home.published ? saveLane(t.root, home, sha) : deliverLocal(t.root, t.issue, sha)).pipe(
         Effect.as(sha),
         Effect.catch((why) => inspect.pipe(Effect.flatMap((head) => head === null ? Effect.fail(why) : Effect.succeed(head)))),
       ),
@@ -1741,20 +1752,23 @@ export const fixed = (t: Target, at: string, report: Report, attempt = "") =>
     const dirty = yield* gitOr(() => uncommitted(at));
     if (dirty.length > 0) return yield* refuse(`commit your changes first:\n${dirty.join("\n")}`);
     const fetched = yield* gitOr(() => tipOf(t.root, homeOf(t, lane.pr))).pipe(Effect.result);
-    if (fetched._tag === "Failure") {
-      yield* checkAttempt(t, kept, attempt);
-      // The PR may have closed and lost its branch before the child even reported.
-      const closed = yield* stillOpen(t, lane.pr);
-      if (closed === null) return yield* Effect.fail(fetched.failure);
-      return (yield* move(t, kept, { _tag: "Stuck", reason: closed })).lane;
-    }
-    const tip = fetched.success;
     const head = yield* childHead(t, at);
-    if (head === tip) return yield* refuse("nothing new is committed on top of the lane");
-    if (!(yield* gitOr(() => contains(at, tip))))
+    const behind = fetched._tag === "Success" && !(yield* gitOr(() => contains(at, fetched.success)));
+    if (fetched._tag === "Failure" || behind || head === fetched.success) {
+      // A closed PR takes precedence over repair instructions, even if its branch survived.
+      const before = yield* checkAttempt(t, kept, attempt);
+      const drop = yield* verifyIssue(t, kept, "Fix", before);
+      const current = drop ? yield* move(t, kept, drop) : kept;
+      if (current.lane._tag !== "Fix") return current.lane;
+      const closed = yield* stillOpen(t, lane.pr);
+      if (closed !== null) return (yield* move(t, current, { _tag: "Stuck", reason: closed })).lane;
+      if (drop) return current.lane;
+      if (fetched._tag === "Failure") return yield* Effect.fail(fetched.failure);
+      if (head === fetched.success) return yield* refuse("nothing new is committed on top of the lane");
       return yield* refuse(
-        `your copy does not have the lane's head ${short(tip)}: run \`git rebase ${laneRef(t.issue)}\`, then again`,
+        `your copy does not have the lane's head ${short(fetched.success)}: run \`git rebase ${laneRef(t.issue)}\`, then again`,
       );
+    }
     const accepted = lane.delivery?.sha;
     if (accepted && !(yield* gitOr(() => includesFix(at, accepted, head))))
       return yield* refuse(`your copy is missing the previous accepted fix: merge ${accepted}, preserve both changes and retry`);

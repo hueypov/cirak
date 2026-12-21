@@ -200,6 +200,16 @@ export const includesFix = (at: string, accepted: string, head: string): boolean
   return merge.stdout.trim() === must(at, "rev-parse", `${head}^{tree}`);
 };
 
+/** Delivery can race recovery after the intent was written. Compare and swap the
+ * exact tip inspected here, including an absent ref on the first build. */
+export const deliverLocal = (root: string, issue: number, sha: string): void => {
+  const ref = laneRef(issue);
+  const old = git(root, "show-ref", "--verify", "--quiet", ref).status === 1 ? "" : must(root, "rev-parse", "--verify", ref);
+  if (old && contains(root, sha, old)) return;
+  if (old && !contains(root, old, sha)) throw new GitError(`cannot fast-forward ${ref} from ${old} to ${sha}`);
+  must(root, "update-ref", ref, sha, old);
+};
+
 /** An interrupted first build may have recorded its intent before creating the lane ref. */
 export const savedLocally = (root: string, issue: number, sha: string): boolean => {
   const ref = laneRef(issue);
@@ -283,7 +293,7 @@ export const catchUp = (root: string, home: LaneHome, accepted?: string): CatchU
 export type Place =
   | { readonly _tag: "Default" }
   /** The lane's head: where a split plan's later tasks, the fixers and the reviewers start. */
-  | { readonly _tag: "Lane"; readonly home: LaneHome }
+  | { readonly _tag: "Lane"; readonly home: LaneHome; readonly tests?: { readonly sha: string; readonly files: ReadonlyArray<string> } }
   /** One commit the project has: where the rule changes' PR is reviewed. */
   | { readonly _tag: "At"; readonly sha: string };
 
@@ -298,6 +308,11 @@ export const workspace = (root: string, repo: Repo, issue: number, step: string,
   const n = revision ?? copies.length + 1;
   const at = join(workRoot(), `${stem}${n}`);
   const commit = place._tag === "Lane" ? tipOf(root, place.home) : place._tag === "At" ? place.sha : fetchBase(root);
+  if (place._tag === "Lane" && place.tests) {
+    const { sha, files } = place.tests;
+    if (!contains(root, sha, commit) || must(root, "diff", "--name-only", sha, commit, "--", ...files))
+      throw new GitError(`The branch is missing accepted findings tests. Merge ${sha}, restore its test files and retry workspace.`);
+  }
   must(root, "worktree", "add", "--detach", "--quiet", at, commit);
   guard(root, at);
   // The step is this copy's now: what still runs in its older copies is a child that was handed on.

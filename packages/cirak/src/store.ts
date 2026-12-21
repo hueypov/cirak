@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { EntryId, Ledger, Revision } from "@kalfa/ledger";
 import * as SqliteLedger from "@kalfa/ledger/sqlite";
-import { Context, Effect, Layer, Schema, Stream } from "effect";
+import { Context, Effect, Layer, Schema, Semaphore, Stream } from "effect";
 import { type Repo, repoText } from "./forge.ts";
 import { apply, Event, fold, type Lane, Refused, replay, type Rules, start } from "./lane.ts";
 import type { Lease } from "./lock.ts";
@@ -44,6 +44,8 @@ export class StoreError extends Schema.TaggedError<StoreError>()("StoreError", {
 export class Store extends Context.Service<
   Store,
   {
+    /** Serialize draft acceptance with other writers and lease changes on this lane. */
+    readonly exclusive: <A, E, R>(repo: Repo, issue: number, work: Effect.Effect<A, E, R>) => Effect.Effect<A, E | StoreError, R>;
     readonly read: (repo: Repo, issue: number, rules: Rules) => Effect.Effect<Kept, StoreError>;
     /** Supersede the previous child without counting an assignment as a completed step. */
     readonly assign: (repo: Repo, issue: number, kept: Kept) => Effect.Effect<number, StoreError>;
@@ -149,7 +151,29 @@ const recover = (events: ReadonlyArray<Event>, current: Rules) => {
   }
 };
 
-const make = Effect.gen(function* () {
+// Use a separate SQLite lock per lane. Git can wait for origin without blocking
+// the whole ledger, and the OS releases the lock even if the operator dies.
+const exclusiveAt = (dir: string): Store["Service"]["exclusive"] => (repo, issue, work) =>
+  Effect.acquireUseRelease(
+    Effect.try({
+      try: () => {
+        const key = createHash("sha256").update(streamOf(repo, issue)).digest("hex");
+        const lock = new DatabaseSync(join(dir, `lane-${key}.lock`));
+        try {
+          lock.exec("BEGIN IMMEDIATE");
+          return lock;
+        } catch (error) {
+          lock.close();
+          throw error;
+        }
+      },
+      catch: (e) => new StoreError({ why: `could not lock lane #${issue}, retry: ${e}` }),
+    }),
+    () => work,
+    (lock) => Effect.sync(() => lock.close()),
+  );
+
+const make = (exclusive: Store["Service"]["exclusive"]) => Effect.gen(function* () {
   const ledger = yield* Ledger;
 
   const read: Store["Service"]["read"] = (repo, issue, rules) =>
@@ -320,11 +344,17 @@ const make = Effect.gen(function* () {
         Effect.mapError((e) => new StoreError({ why: e._tag === "RevisionConflict" || e._tag === "IdReused" ? "another operator took the lane at the same moment" : `could not keep the lock: ${e._tag}` })),
       );
 
-  return Store.of({ read, assign, append, spend, spent, rate, ratings, lanes, history, writes, wrote, lease, hold });
+  return Store.of({
+    read, assign, append, spend, spent, rate, ratings, lanes, history, writes, wrote, lease, exclusive,
+    hold: (repo, issue, next, rev) => exclusive(repo, issue, hold(repo, issue, next, rev)),
+  });
 });
 
 /** The store over whatever Ledger is given: the memory ledger in tests. */
-export const testLayer = Layer.effect(Store, make);
+export const testLayer = Layer.effect(Store, Effect.suspend(() => {
+  const lock = Semaphore.makeUnsafe(1);
+  return make((_repo, _issue, work) => lock.withPermit(work));
+}));
 
 export { home } from "./home.ts";
 
@@ -333,6 +363,6 @@ export const layer = Layer.unwrap(
   Effect.sync(() => {
     mkdirSync(home(), { recursive: true });
     const db = new DatabaseSync(join(home(), "ledger.db"));
-    return Layer.effect(Store, make).pipe(Layer.provide(SqliteLedger.layer(SqliteLedger.fromNodeSqlite(db))));
+    return Layer.effect(Store, make(exclusiveAt(home()))).pipe(Layer.provide(SqliteLedger.layer(SqliteLedger.fromNodeSqlite(db))));
   }),
 );

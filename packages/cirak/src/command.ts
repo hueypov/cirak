@@ -316,7 +316,10 @@ const work = Command.make(
       const home = { issue, branch: Work.branchOf(t) };
       const place: Place =
         lane._tag === "Fix"
-          ? { _tag: "Lane", home: { ...home, published: lane.pr !== null } }
+          ? {
+              _tag: "Lane", home: { ...home, published: lane.pr !== null },
+              ...(lane.problem.from === "review" && lane.problem.tests && { tests: lane.problem.tests }),
+            }
           : lane._tag === "Build" && (lane.task > 0 || lane.brief.tests !== null)
             ? { _tag: "Lane", home: { ...home, published: false } }
             : { _tag: "Default" };
