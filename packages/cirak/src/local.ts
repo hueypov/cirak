@@ -90,6 +90,35 @@ export const keepBrokenDraft = (root: string, home: LaneHome, sha: string): void
   if (home.published) git(root, "push", "--quiet", "origin", `${sha}:refs/heads/${home.branch}`);
 };
 
+/** Keep a published draft reachable even when fetching the PR replaces the lane ref.
+ * A clean merge preserves both the accepted files and a concurrent owner push. */
+export const saveDraft = (root: string, home: LaneHome, sha: string, files: ReadonlyArray<string>, broken: boolean): string => {
+  if (!home.published) {
+    saveLane(root, home, sha);
+    return sha;
+  }
+  must(root, "update-ref", `refs/cirak/draft/${home.issue}`, sha);
+  try {
+    const head = tipOf(root, home);
+    if (contains(root, sha, head)) return sha;
+    let next = sha;
+    if (!contains(root, head, sha)) {
+      const merge = git(root, "merge-tree", "--write-tree", head, sha);
+      if (merge.status !== 0 && merge.status !== 1)
+        throw new GitError(`git merge-tree failed for ${head} and ${sha}: ${merge.error?.message ?? lastLine(merge.stderr)}`);
+      if (merge.status === 1 || (files.length && must(root, "diff", "--name-only", sha, merge.stdout.trim(), "--", ...files)))
+        throw new GitError(`Merge accepted draft ${sha} into ${home.branch} at ${head}, restore its test files and retry.`);
+      next = must(root, "commit-tree", merge.stdout.trim(), "-p", head, "-p", sha, "-m", "Merge accepted tests into the updated PR branch");
+    }
+    saveLane(root, home, next);
+    return sha;
+  } catch (error) {
+    // The writer can repair a broken draft from its local commit even if the PR rejects it.
+    if (broken) return `local:${sha}`;
+    throw error;
+  }
+};
+
 /** Puts `sha` on origin's `branch`. Never forced: a branch that moved elsewhere is refused. */
 export const pushTo = (root: string, branch: string, sha: string): void => {
   must(root, "push", "--quiet", "origin", `${sha}:refs/heads/${branch}`);
@@ -185,7 +214,9 @@ export const contains = (at: string, older: string, head = "HEAD"): boolean => {
   const result = git(at, "merge-base", "--is-ancestor", older, head);
   if (result.status === 0) return true;
   if (result.status === 1) {
-    if (must(at, "rev-parse", "--is-shallow-repository") === "true")
+    // Even shallow history can prove the opposite direction for distinct commits.
+    if (must(at, "rev-parse", "--is-shallow-repository") === "true" &&
+        git(at, "merge-base", "--is-ancestor", head, older).status !== 0)
       throw new GitError(`Cannot determine ancestry of ${older} and ${head} with shallow history. Fetch full history and retry.`);
     return false;
   }
@@ -355,6 +386,7 @@ const guard = (root: string, at: string): void => {
 export const sweep = (root: string, repo: Repo, issue: number, pr: number | null): number => {
   if (pr !== null) git(root, "update-ref", "-d", `refs/cirak/pr/${pr}`);
   git(root, "update-ref", "-d", `refs/cirak/lane/${issue}`);
+  git(root, "update-ref", "-d", `refs/cirak/draft/${issue}`);
   if (!existsSync(workRoot())) return 0;
   const gone = readdirSync(workRoot()).filter((name) => name.startsWith(stemOf(repo, issue)));
   stopLeftIn(gone.map((name) => join(workRoot(), name)));

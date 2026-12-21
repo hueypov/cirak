@@ -46,7 +46,7 @@ import {
   baseTip,
   replays,
   testedOn,
-  keepBrokenDraft,
+  saveDraft,
   publishLane,
   pushTo,
   saveLane,
@@ -700,26 +700,36 @@ const verifyIssue = (t: Target, kept: Kept, step: IssueChange["step"], before: R
 type Prepared = Event | { readonly accept: Effect.Effect<Event, string, Store | Forge> };
 // A writer event with draftPr is also its delivery intent (null means local).
 // Older events and answers without new files have no outstanding write.
+const lastDraft = (kept: Kept) => kept.events.findLastIndex((event) => "draftPr" in event && event.draftPr !== undefined);
+
 const deliverDraft = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, Store>) =>
   Effect.gen(function* () {
-    const event = kept.events.at(-1);
+    const index = lastDraft(kept);
+    const event = kept.events[index];
     if (!event || !("draftPr" in event) || event.draftPr === undefined) return;
     const home = homeOf(t, event.draftPr);
     const sha = event.sha;
-    yield* once(t.repo, t.issue, {
-      key: `draft:${kept.events.length}:${sha}`,
-      look: tryOr(() => {
-        const saved = home.published ? contains(t.root, sha, tipOf(t.root, home)) : savedLocally(t.root, t.issue, sha);
-        return saved ? sha : null;
-      }),
-      send: tryOr(() => {
-        if (event._tag === "TestsBroke") keepBrokenDraft(t.root, home, sha);
-        else saveLane(t.root, home, sha);
-        return sha;
-      }),
+    const key = `draft:${index + 1}:${sha}`;
+    // Check PR state after recording intent and before even fetching a pending Check's branch.
+    const open = stillOpen(t, event._tag === "MutantsAnswered" ? event.draftPr : null)
+      .pipe(Effect.provideService(Forge, yield* Forge));
+    const beforeSave = open.pipe(
+      Effect.mapError((e) => new StoreError({ why: e.why })),
+      Effect.flatMap((reason) => reason === null ? guard : refuse(reason)),
+    );
+    const result = yield* once(t.repo, t.issue, {
+      key,
+      // saveDraft inspects the published head under the guard, including on recovery.
+      look: tryOr(() => !home.published && savedLocally(t.root, t.issue, sha) ? sha : null),
+      send: tryOr(() => saveDraft(t.root, home, sha, event.files, event._tag === "TestsBroke")),
       encode: String,
       decode: String,
-    }, guard).pipe(Effect.mapError((why) => new StoreError({ why: `could not save accepted draft ${sha}: ${why}` })));
+    }, beforeSave).pipe(Effect.result);
+    if (result._tag === "Failure") {
+      const reason = yield* open;
+      if (reason !== null) return { _tag: "Stuck", reason } satisfies Event;
+      return yield* refuse(`could not save accepted draft ${sha}: ${result.failure}`);
+    }
   });
 
 /** What one code step left: the lane, or that it waits on GitHub and `next` must be run again. */
@@ -777,7 +787,7 @@ const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, S
         const store = yield* Store;
         const rules = rulesOf(t.config);
         // Recheck ownership and revision inside the same lock as the Git write and append.
-        const { event, next } = yield* store.exclusive(t.repo, t.issue, Effect.gen(function* () {
+        const { event, next, stop } = yield* store.exclusive(t.repo, t.issue, Effect.gen(function* () {
           yield* guard;
           const current = yield* store.read(t.repo, t.issue, rules);
           if (current.revision !== kept.revision) return yield* refuse("the lane changed during this step, discard its result");
@@ -785,9 +795,10 @@ const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, S
             ? yield* result.accept.pipe(Effect.catch((why) => Effect.succeed({ _tag: "Stuck", reason: `could not save ${step}: ${why}` } satisfies Event)))
             : result);
           const next = yield* store.append(t.repo, t.issue, kept, event, rules);
-          yield* deliverDraft(t, next, guard);
-          return { event, next };
+          const stop = "draftPr" in event ? yield* deliverDraft(t, next, guard) : undefined;
+          return { event, next, stop };
         }));
+        if (stop) return yield* move(t, next, stop);
         return yield* afterMove(t, kept, event, next);
       });
     if (lane._tag === "Triage" || lane._tag === "Plan")
@@ -1613,14 +1624,18 @@ export const next = (t: Target, operator: string | null = null) =>
       : stillHolds(t, operator, fence);
     let kept = yield* store.read(t.repo, t.issue, rulesOf(t.config));
     // Recover a crash between the writer append and its Git delivery before assigning work.
-    const last = kept.events.at(-1);
-    if (last && "draftPr" in last) {
+    if (lastDraft(kept) >= 0 && moverOf(kept.lane) !== "nobody" && kept.lane._tag !== "Parked") {
       kept = yield* store.exclusive(t.repo, t.issue, Effect.gen(function* () {
         yield* guard;
         const current = yield* store.read(t.repo, t.issue, rulesOf(t.config));
-        yield* deliverDraft(t, current, guard);
-        return current;
+        if (moverOf(current.lane) === "nobody" || current.lane._tag === "Parked") return current;
+        const stop = yield* deliverDraft(t, current, guard);
+        return stop ? yield* move(t, current, stop) : current;
       }));
+    }
+    if (kept.lane._tag === "Fix" && kept.events.at(-1)?._tag === "IssueChanged") {
+      const reason = yield* stillOpen(t, kept.lane.pr);
+      if (reason !== null) kept = yield* move(t, kept, { _tag: "Stuck", reason });
     }
     if (kept.events.length === 0) {
       yield* forge
