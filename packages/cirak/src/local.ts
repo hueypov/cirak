@@ -74,6 +74,8 @@ export const saveLane = (root: string, home: LaneHome, sha: string): void => {
     const parent = tipOf(root, home);
     if (!contains(root, parent, sha)) throw new GitError(`cannot fast-forward ${ref} from ${parent} to ${sha}`);
     must(root, "push", "--quiet", `--force-with-lease=${ref}:${parent}`, "origin", `${sha}:${ref}`);
+    // Recovery may have advanced the lane again while push was returning.
+    return deliverLocal(root, home.issue, sha);
   }
   must(root, "update-ref", laneRef(home.issue), sha);
 };
@@ -293,7 +295,7 @@ export const catchUp = (root: string, home: LaneHome, accepted?: string): CatchU
 export type Place =
   | { readonly _tag: "Default" }
   /** The lane's head: where a split plan's later tasks, the fixers and the reviewers start. */
-  | { readonly _tag: "Lane"; readonly home: LaneHome; readonly tests?: { readonly sha: string; readonly files: ReadonlyArray<string> } }
+  | { readonly _tag: "Lane"; readonly home: LaneHome; readonly reconcile?: string; readonly tests?: { readonly sha: string; readonly files: ReadonlyArray<string> } }
   /** One commit the project has: where the rule changes' PR is reviewed. */
   | { readonly _tag: "At"; readonly sha: string };
 
@@ -308,12 +310,28 @@ export const workspace = (root: string, repo: Repo, issue: number, step: string,
   const n = revision ?? copies.length + 1;
   const at = join(workRoot(), `${stem}${n}`);
   const commit = place._tag === "Lane" ? tipOf(root, place.home) : place._tag === "At" ? place.sha : fetchBase(root);
+  let mergeTests: string | undefined;
   if (place._tag === "Lane" && place.tests) {
     const { sha, files } = place.tests;
-    if (!contains(root, sha, commit) || must(root, "diff", "--name-only", sha, commit, "--", ...files))
+    // A rewritten PR can be a sibling of the tests. Bring them into the detached
+    // copy first, leaving the accepted fix for the fixer to integrate.
+    const present = contains(root, sha, commit);
+    if (!present && place.reconcile && contains(root, sha, place.reconcile))
+      mergeTests = sha;
+    else if (!present || must(root, "diff", "--name-only", sha, commit, "--", ...files))
       throw new GitError(`The branch is missing accepted findings tests. Merge ${sha}, restore its test files and retry workspace.`);
   }
   must(root, "worktree", "add", "--detach", "--quiet", at, commit);
+  if (mergeTests && place._tag === "Lane" && place.tests) {
+    try {
+      must(at, "merge", "--no-edit", mergeTests);
+      if (changedSince(at, mergeTests, place.tests.files).length)
+        throw new GitError(`Restore the accepted findings tests from ${mergeTests} before retrying workspace.`);
+    } catch (error) {
+      git(root, "worktree", "remove", "--force", at);
+      throw error;
+    }
+  }
   guard(root, at);
   // The step is this copy's now: what still runs in its older copies is a child that was handed on.
   stopLeftIn(copies.filter((name) => Number(name.slice(stem.length)) < n).map((name) => join(workRoot(), name)));

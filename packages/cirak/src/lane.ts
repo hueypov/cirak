@@ -113,6 +113,7 @@ export const Event = Schema.Union([
    * `found`: the surprises, each a question for the owner; missing when every test did as its property says.
    */
   Schema.TaggedStruct("TestsWritten", {
+    draftPr: Schema.optionalKey(Schema.NullOr(Pr)),
     sha: Sha,
     files: Schema.Array(Text),
     checked: Schema.Array(Checked),
@@ -126,7 +127,7 @@ export const Event = Schema.Union([
    * The writer's tests, committed at `sha`, crashed or failed to load for another reason than missing code.
    * `output`: the run's text.
    */
-  Schema.TaggedStruct("TestsBroke", { sha: Sha, files: Schema.Array(Text), output: Text }),
+  Schema.TaggedStruct("TestsBroke", { draftPr: Schema.optionalKey(Schema.NullOr(Pr)), sha: Sha, files: Schema.Array(Text), output: Text }),
   /** The mutation step at `sha`: what Stryker made and ran, and each mutant that lived and is not answered yet. */
   Schema.TaggedStruct("Mutated", {
     sha: Sha,
@@ -143,6 +144,7 @@ export const Event = Schema.Union([
    * says no test can tell apart (`cannot`, the owner says) and the ones only a detail tells apart (`noise`, rated).
    */
   Schema.TaggedStruct("MutantsAnswered", {
+    draftPr: Schema.optionalKey(Schema.NullOr(Pr)),
     sha: Sha,
     files: Schema.Array(Text),
     killed: Schema.Array(Text),

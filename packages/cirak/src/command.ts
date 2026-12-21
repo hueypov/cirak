@@ -318,6 +318,7 @@ const work = Command.make(
         lane._tag === "Fix"
           ? {
               _tag: "Lane", home: { ...home, published: lane.pr !== null },
+              ...(lane.reconcile && { reconcile: lane.reconcile }),
               ...(lane.problem.from === "review" && lane.problem.tests && { tests: lane.problem.tests }),
             }
           : lane._tag === "Build" && (lane.task > 0 || lane.brief.tests !== null)

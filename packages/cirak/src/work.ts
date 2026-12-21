@@ -698,7 +698,29 @@ const verifyIssue = (t: Target, kept: Kept, step: IssueChange["step"], before: R
 
 // A writer can prepare an unreachable commit. Only acceptance may move a ref or publish a PR.
 type Prepared = Event | { readonly accept: Effect.Effect<Event, string, Store | Forge> };
-const draft = (save: () => void, event: Event): Prepared => ({ accept: tryOr(save).pipe(Effect.as(event)) });
+// A writer event with draftPr is also its delivery intent (null means local).
+// Older events and answers without new files have no outstanding write.
+const deliverDraft = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, Store>) =>
+  Effect.gen(function* () {
+    const event = kept.events.at(-1);
+    if (!event || !("draftPr" in event) || event.draftPr === undefined) return;
+    const home = homeOf(t, event.draftPr);
+    const sha = event.sha;
+    yield* once(t.repo, t.issue, {
+      key: `draft:${kept.events.length}:${sha}`,
+      look: tryOr(() => {
+        const saved = home.published ? contains(t.root, sha, tipOf(t.root, home)) : savedLocally(t.root, t.issue, sha);
+        return saved ? sha : null;
+      }),
+      send: tryOr(() => {
+        if (event._tag === "TestsBroke") keepBrokenDraft(t.root, home, sha);
+        else saveLane(t.root, home, sha);
+        return sha;
+      }),
+      encode: String,
+      decode: String,
+    }, guard).pipe(Effect.mapError((why) => new StoreError({ why: `could not save accepted draft ${sha}: ${why}` })));
+  });
 
 /** What one code step left: the lane, or that it waits on GitHub and `next` must be run again. */
 type CodeRan = Kept | { readonly waiting: string };
@@ -762,7 +784,9 @@ const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, S
           const event = drop ?? ("accept" in result
             ? yield* result.accept.pipe(Effect.catch((why) => Effect.succeed({ _tag: "Stuck", reason: `could not save ${step}: ${why}` } satisfies Event)))
             : result);
-          return { event, next: yield* store.append(t.repo, t.issue, kept, event, rules) };
+          const next = yield* store.append(t.repo, t.issue, kept, event, rules);
+          yield* deliverDraft(t, next, guard);
+          return { event, next };
         }));
         return yield* afterMove(t, kept, event, next);
       });
@@ -1123,17 +1147,18 @@ const writeTests = (t: Target, lane: Extract<Lane, { _tag: "Tests" }>, issue: Ti
     // Keep the broken draft on the lane ref so a long park + git prune still has its files for the writer's redo.
     if ("missing" in read || crashed.length > 0) {
       const focus = [...new Set([...drafted.files.map((f) => f.path), ...crashed])];
-      return draft(() => keepBrokenDraft(t.root, homeOf(t, null), sha), { _tag: "TestsBroke", sha, files, output: diagnosticOf(tested.report, tested.output, focus) });
+      return { _tag: "TestsBroke", draftPr: null, sha, files, output: diagnosticOf(tested.report, tested.output, focus) } satisfies Event;
     }
     const [first, ...rest] = read.found;
-    return draft(() => saveLane(t.root, homeOf(t, null), sha), {
+    return {
       _tag: "TestsWritten",
+      draftPr: null,
       sha,
       // Every file in the commit, carried redo files included, so the builder's change guard covers them all.
       files,
       checked: read.checked,
       ...(first ? { found: [first, ...rest] } : {}),
-    });
+    } satisfies Event;
   }).pipe(Effect.catch((why: string) => Effect.succeed({ _tag: "Stuck", reason: `could not write the tests: ${why}` } satisfies Event)));
 
 /**
@@ -1149,8 +1174,7 @@ const testFindings = (t: Target, lane: Extract<Lane, { _tag: "TestFindings" }>, 
     const base = yield* tryOr(() => tipOf(t.root, home));
     const redo = lane.redo;
     const box = yield* tryOr(() => boxAt(t, base));
-    // Owner-redo files, plus any tests committed on the tip since that redo (an interrupted broken draft that was
-    // pushed before TestsBroke was recorded): the writer may rewrite each, and the prompt shows their last text.
+    // The writer may rewrite owner-redo files and tests added since that redo. Show their latest text.
     const since =
       redo === null
         ? []
@@ -1196,16 +1220,17 @@ const testFindings = (t: Target, lane: Extract<Lane, { _tag: "TestFindings" }>, 
     const crashed = loadBroke(tested.report, files);
     if ("missing" in read || crashed.length > 0) {
       const focus = [...new Set([...drafted.files.map((f) => f.path), ...crashed])];
-      return draft(() => keepBrokenDraft(t.root, home, sha), { _tag: "TestsBroke", sha, files, output: diagnosticOf(tested.report, tested.output, focus) });
+      return { _tag: "TestsBroke", draftPr: fixing.pr, sha, files, output: diagnosticOf(tested.report, tested.output, focus) } satisfies Event;
     }
     const [first, ...rest] = read.found;
-    return draft(() => saveLane(t.root, home, sha), {
+    return {
       _tag: "TestsWritten",
+      draftPr: fixing.pr,
       sha,
       files,
       checked: read.checked,
       ...(first ? { found: [first, ...rest] } : {}),
-    });
+    } satisfies Event;
   }).pipe(Effect.catch((why: string) => Effect.succeed({ _tag: "Stuck", reason: `could not write the tests for the findings: ${why}` } satisfies Event)));
 
 /**
@@ -1287,6 +1312,7 @@ const answerMutants = (t: Target, lane: Extract<Lane, { _tag: "AnswerMutants" }>
     if ("stuck" in ran) return ran.stuck;
     const d = ran.value;
     const answered = (sha: string, files: ReadonlyArray<string>): Event => ({
+      ...(files.length > 0 && { draftPr: lane.pr }),
       _tag: "MutantsAnswered",
       sha,
       files,
@@ -1314,7 +1340,7 @@ const answerMutants = (t: Target, lane: Extract<Lane, { _tag: "AnswerMutants" }>
     if ("broken" in checked) return { _tag: "Stuck", reason: `could not check the writer's tests: ${checked.broken}` } satisfies Event;
     const [first, ...rest] = checked.missed;
     if (first !== undefined) return { _tag: "MutantsMissed", mutants: [first, ...rest] } satisfies Event;
-    return draft(() => saveLane(t.root, homeOf(t, lane.pr), sha), answered(sha, d.files.map((f) => f.path)));
+    return answered(sha, d.files.map((f) => f.path));
   }).pipe(Effect.catch((why: string) => Effect.succeed({ _tag: "Stuck", reason: `could not answer the mutants: ${why}` } satisfies Event)));
 
 /**
@@ -1586,6 +1612,16 @@ export const next = (t: Target, operator: string | null = null) =>
         })
       : stillHolds(t, operator, fence);
     let kept = yield* store.read(t.repo, t.issue, rulesOf(t.config));
+    // Recover a crash between the writer append and its Git delivery before assigning work.
+    const last = kept.events.at(-1);
+    if (last && "draftPr" in last) {
+      kept = yield* store.exclusive(t.repo, t.issue, Effect.gen(function* () {
+        yield* guard;
+        const current = yield* store.read(t.repo, t.issue, rulesOf(t.config));
+        yield* deliverDraft(t, current, guard);
+        return current;
+      }));
+    }
     if (kept.events.length === 0) {
       yield* forge
         .setLabel(t.repo, t.issue, labelOf(kept.lane), LABEL_PREFIX)
