@@ -4,7 +4,7 @@ answer: Built
 slots:
   start: çırak's lane lines, which tea's harness does for it - the lane and issue, the `cirak workspace` line (or, in the build's own chat, the folder to go back to), and what of the plan this builder builds
   ticket: the ticket's id and title
-  body: the ticket's text, fenced
+  body: the ticket's text and comments, fenced
   round: 1 for the first round
   summary: the plan's summary
   criteria: the plan's Criteria, by id, that a reviewer will read
@@ -17,7 +17,7 @@ slots:
   quick: how to run the tests near one file
   open: what the last review left open, each with why and where. Empty on round 1
   how_to_close: how to close what is open - for review findings, tea's reproduce-or-dispute line; for failed checks, CI or a merge conflict, fix it at its root
-  decided: marked ticket sections and triage answers
+  decided: marked sections of the ticket and its comments, and triage answers
   finish: çırak's lines that end the step - the report file, `cirak built` or `cirak fixed`, and the Stuck record line
 ---
 

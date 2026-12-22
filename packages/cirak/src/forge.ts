@@ -20,7 +20,23 @@ export const repoText = (repo: Repo) => `${repo.owner}/${repo.name}`;
 /** One issue in a list: enough to tell if another is the same. */
 export type IssueLine = { readonly number: number; readonly title: string; readonly open: boolean };
 
-export type IssueInfo = { readonly title: string; readonly body: string; readonly url: string; readonly open: boolean };
+export type IssueComment = {
+  /** The author's login; null when GitHub no longer has the account. */
+  readonly login: string | null;
+  /** GitHub's `author_association`, as sent: OWNER, MEMBER, COLLABORATOR, CONTRIBUTOR, NONE, … */
+  readonly association: string;
+  /** When it was posted, as GitHub sends it (ISO 8601). */
+  readonly at: string;
+  readonly body: string;
+};
+export type IssueInfo = {
+  readonly title: string;
+  readonly body: string;
+  readonly url: string;
+  readonly open: boolean;
+  /** Every comment, oldest first, çırak's own included; the prompts leave those out. Missing: none. */
+  readonly comments?: ReadonlyArray<IssueComment>;
+};
 export type PrInfo = {
   readonly url: string;
   readonly head: string;
@@ -63,6 +79,7 @@ export class Forge extends Context.Service<
     ) => Effect.Effect<number, ForgeError>;
     /** The open PR from the repo's own branch `head`, or null: a retried step finds the PR it opened before. */
     readonly prFor: (repo: Repo, head: string) => Effect.Effect<number | null, ForgeError>;
+    /** The issue with all its comments. Fails if any page of them does: never a partial list. */
     readonly issue: (repo: Repo, n: number) => Effect.Effect<IssueInfo, ForgeError>;
     /** The newest `max` issues, open and closed, newest first. Pull requests are left out. */
     readonly issues: (repo: Repo, max: number) => Effect.Effect<ReadonlyArray<IssueLine>, ForgeError>;
@@ -137,6 +154,19 @@ const GetIssue = GitHub.route("GET /repos/{owner}/{repo}/issues/{issue_number}",
     html_url: Schema.String,
     state: Schema.String,
   }),
+});
+const ListComments = GitHub.route("GET /repos/{owner}/{repo}/issues/{issue_number}/comments", {
+  query: { per_page: Schema.Int, page: Schema.Int },
+  success: Schema.Array(
+    Schema.Struct({
+      user: Schema.NullOr(Schema.Struct({ login: Schema.String })),
+      author_association: Schema.optionalKey(
+        Schema.Literals(["COLLABORATOR", "CONTRIBUTOR", "FIRST_TIMER", "FIRST_TIME_CONTRIBUTOR", "MANNEQUIN", "MEMBER", "NONE", "OWNER"]),
+      ),
+      created_at: Schema.String,
+      body: Schema.optionalKey(Schema.String),
+    }),
+  ),
 });
 const AddComment = GitHub.route("POST /repos/{owner}/{repo}/issues/{issue_number}/comments", {
   payload: Schema.Struct({ body: Schema.String }),
@@ -310,9 +340,19 @@ const make = Effect.gen(function* () {
         Effect.map((open) => open[0]?.number ?? null),
       ),
     issue: (repo, n) =>
-      run(GitHub.call(GetIssue, { params: { ...params(repo), issue_number: n } })).pipe(
-        Effect.map((issue) => ({ title: issue.title, body: issue.body ?? "", url: issue.html_url, open: issue.state === "open" })),
-      ),
+      Effect.gen(function* () {
+        const at = { ...params(repo), issue_number: n };
+        const issue = yield* run(GitHub.call(GetIssue, { params: at }));
+        const comments: Array<IssueComment> = [];
+        // GitHub lists an issue's comments oldest first.
+        for (let page = 1; ; page++) {
+          const got = yield* run(GitHub.call(ListComments, { params: at, query: { per_page: 100, page } }));
+          // One sent without an association counts as NONE: nothing shows that its author may decide.
+          for (const c of got) comments.push({ login: c.user?.login ?? null, association: c.author_association ?? "NONE", at: c.created_at, body: c.body ?? "" });
+          if (got.length < 100) break;
+        }
+        return { title: issue.title, body: issue.body ?? "", url: issue.html_url, open: issue.state === "open", comments };
+      }),
     issues: (repo, max) =>
       Effect.gen(function* () {
         const found: Array<IssueLine> = [];

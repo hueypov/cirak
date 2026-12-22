@@ -2,8 +2,8 @@
 step: exam
 answer: ExamWritten
 slots:
-  decided: marked ticket sections and triage answers
-  ticket: the ticket's title and text
+  decided: marked sections of the ticket and its comments, and triage answers
+  ticket: the ticket's title, text and comments
   changes: each rule change the approved plan lists, with its path, the change and why
   sent_back: on a redo, what the pull request was sent back for, a line each; else "None."
   folder: what your working folder holds, main or the pull request's head, and how a redo fixes what was sent back

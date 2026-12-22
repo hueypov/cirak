@@ -439,7 +439,7 @@ export const readAnswered = (
 /** What the writer is sent for its mutants job: briefs/test-writer-mutants.md (tea: brief.ts, `mutantsWriter`). Pure. */
 export const mutantsPrompt = (ask: {
   readonly issue: string;
-  /** The issue's title and text, from the forge. */
+  /** The issue's title, text and comments, from the forge. */
   readonly ticket?: Ticket;
   readonly head: string;
   readonly survived: ReadonlyArray<Survived>;

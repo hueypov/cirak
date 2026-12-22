@@ -106,7 +106,7 @@ export const readExam = (
 /** What the exam writer is sent: briefs/exam.md, each change, and on a redo what it was sent back for. Pure. */
 export const examPrompt = (ask: {
   readonly issue: string;
-  /** The issue's title and text, from the forge. */
+  /** The issue's title, text and comments, from the forge. */
   readonly ticket?: Ticket;
   readonly decisions?: ReadonlyArray<Decision>;
   readonly changes: ReadonlyArray<ExamChange>;

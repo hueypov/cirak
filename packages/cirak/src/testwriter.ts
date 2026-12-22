@@ -238,14 +238,14 @@ const listed = (items: ReadonlyArray<string>) => (items.length ? items.map((i) =
 export const testCommandWords = (command: ReadonlyArray<string> | null | undefined): string =>
   `\`${command && command.length ? command.join(" ") : "the repo's tests"}\``;
 
-/** The ticket slot: the issue's title and text, fenced; an ask with none names the issue only. Pure. */
+/** The ticket slot: the issue's title, text and comments, fenced; an ask with none names the issue only. Pure. */
 export const ticketSlot = (ask: { readonly issue: string; readonly ticket?: Ticket }): string =>
   ask.ticket === undefined ? ask.issue : ticketWords(ask.ticket);
 
 /** What the test writer is sent: briefs/test-writer.md. Pure. */
 export const writerPrompt = (ask: {
   readonly issue: string;
-  /** The issue's title and text, from the forge. */
+  /** The issue's title, text and comments, from the forge. */
   readonly ticket?: Ticket;
   readonly plan: string;
   readonly base: string;
