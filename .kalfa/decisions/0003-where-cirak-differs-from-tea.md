@@ -39,3 +39,9 @@ Tea parity is the rule (0001). The owner chose these differences; a parity check
 - Tea's plan form asks for stories and for how each criterion is checked (`programs/pipeline/briefs/plan.md:45,50,56`).
   çırak's does not: its plan already says which test or reading covers each done-when line, and more fields would make
   every plan longer (owner, 2026-12-22, #53).
+- Tea's pipeline stops fixing only when its rounds are spent (`pipeline/machine.ts:88-95,577`). Its older lane code has
+  a stall rule: two rounds in a row no shorter, or three with no new lowest (`asks/rules.ts:83-118`). çırak keeps both a
+  cap and a rule of its own, which stops one round sooner: two rounds from the same place with no new lowest (#19).
+- Tea's ledger refuses each write under an old fence (`asks/claims.ts:11-17`). çırak checks that the operator still
+  holds the lane before each step, and before it opens or merges a PR. All lanes run on one machine, so a clash inside
+  a step is very unlikely (#21).
