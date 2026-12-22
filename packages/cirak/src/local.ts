@@ -47,6 +47,12 @@ export const fetchPr = (root: string, pr: number): string => fetchInto(root, `re
 export const fetchLane = (root: string, issue: number, branch: string): string =>
   fetchInto(root, `refs/heads/${branch}`, laneRef(issue));
 
+const rulesRef = (issue: number) => `refs/cirak/rules/${issue}`;
+
+/** The tip of the issue's rule branch on origin, kept at `refs/cirak/rules/<issue>`; null when origin has no such branch. */
+export const fetchRules = (root: string, issue: number, branch: string): string | null =>
+  must(root, "ls-remote", "origin", `refs/heads/${branch}`) === "" ? null : fetchInto(root, `refs/heads/${branch}`, rulesRef(issue));
+
 /**
  * Where a lane's commits live. Until its PR is opened they are only on this machine, at `refs/cirak/lane/<issue>`:
  * checks and review run there, and nothing reaches GitHub. Once `published`, the branch on origin leads, since a person
@@ -300,10 +306,11 @@ const guard = (root: string, at: string): void => {
   must(at, "config", "--worktree", "remote.origin.pushurl", NO_PUSH);
 };
 
-/** Removes every step worktree of one issue, and its PR's ref. Run when its lane is finished. */
+/** Removes every step worktree of one issue, and the refs kept for it. Run when its lane is finished. */
 export const sweep = (root: string, repo: Repo, issue: number, pr: number | null): number => {
   if (pr !== null) git(root, "update-ref", "-d", `refs/cirak/pr/${pr}`);
   git(root, "update-ref", "-d", `refs/cirak/lane/${issue}`);
+  git(root, "update-ref", "-d", rulesRef(issue));
   if (!existsSync(workRoot())) return 0;
   const gone = readdirSync(workRoot()).filter((name) => name.startsWith(stemOf(repo, issue)));
   stopLeftIn(gone.map((name) => join(workRoot(), name)));

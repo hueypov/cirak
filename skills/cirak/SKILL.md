@@ -60,7 +60,11 @@ Its answer is one line of JSON from `cirak next` (or `cirak failed: …`). Act o
   or more than 5 properties).
 - **person, step AwaitExamOk** — the plan's rule changes are open as their own PR, and its checks and review passed. Give the owner its link and the
   changes (`ask`), and ask: "Merge these first?" On yes, `cirak approve --issue <N>`; on changes,
-  `cirak changes --issue <N> --note "<their words>"`. Then continue the operator.
+  `cirak changes --issue <N> --note "<their words>"`. When the owner rules a listed change out, drop it:
+  `cirak cut --issue <N> --note "<their words>" --drop <path,path>`. Never send that as a note to the writer, who must
+  hand back every listed file. The writer then writes the others again; when none is left, the PR is closed and the work
+  starts. When the plan itself is wrong, `cirak changes --issue <N> --replan --note "<their words>"` closes the PR and
+  goes back to planning. Then continue the operator.
 - **person, step AwaitTestsOk** — the tests written first (or for a review's findings) surprised: a new property's test already passes, an
   existing one's fails, or the writer says no test can check one. Show `ask` as it is. On "build on them", run
   `cirak approve --issue <N>`; on what the writer should do instead, `cirak changes --issue <N> --note "<their words>"`.

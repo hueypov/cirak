@@ -66,9 +66,17 @@ export interface LocalCiForge {
   readonly postStatus: (repo: Repo, sha: string, status: CheckStatus) => Effect.Effect<void, ForgeError>;
 }
 
+/** What the rule changes' PR needs once the owner changes the list it was opened with. */
+export interface RulesPrForge {
+  /** Closes PR `pr` without merging it. */
+  readonly closePr: (repo: Repo, pr: number) => Effect.Effect<void, ForgeError>;
+  /** Replaces PR `pr`'s text. */
+  readonly editPr: (repo: Repo, pr: number, body: string) => Effect.Effect<void, ForgeError>;
+}
+
 export class Forge extends Context.Service<
   Forge,
-  Partial<LocalCiForge> & {
+  Partial<LocalCiForge & RulesPrForge> & {
     /** The repo's name as GitHub has it now, so a renamed or moved repo keeps one lane key. */
     readonly canonical: (repo: Repo) => Effect.Effect<Repo, ForgeError>;
     readonly defaultBranch: (repo: Repo) => Effect.Effect<string, ForgeError>;
@@ -195,6 +203,14 @@ const GetPull = GitHub.route("GET /repos/{owner}/{repo}/pulls/{pull_number}", {
     merge_commit_sha: Schema.NullOr(Schema.String),
     head: Schema.Struct({ sha: Schema.String, ref: Schema.String }),
   }),
+});
+const ClosePull = GitHub.route("PATCH /repos/{owner}/{repo}/pulls/{pull_number}", {
+  payload: Schema.Struct({ state: Schema.Literal("closed") }),
+  success: Schema.Struct({ number: Schema.Int }),
+});
+const EditPull = GitHub.route("PATCH /repos/{owner}/{repo}/pulls/{pull_number}", {
+  payload: Schema.Struct({ body: Schema.String }),
+  success: Schema.Struct({ number: Schema.Int }),
 });
 const rollupQuery = `query($owner:String!, $name:String!, $pr:Int!) {
   repository(owner:$owner, name:$name) {
@@ -395,6 +411,10 @@ const make = Effect.gen(function* () {
           merged: p.merged ? p.merge_commit_sha : null,
         })),
       ),
+    closePr: (repo, pr) =>
+      run(GitHub.call(ClosePull, { params: { ...params(repo), pull_number: pr }, payload: { state: "closed" } })).pipe(Effect.asVoid),
+    editPr: (repo, pr, body) =>
+      run(GitHub.call(EditPull, { params: { ...params(repo), pull_number: pr }, payload: { body } })).pipe(Effect.asVoid),
     merge: (repo, ready, method) =>
       run(GitHub.call(MergePull, { params: { ...params(repo), pull_number: ready.pr }, payload: { sha: ready.sha, merge_method: method } })).pipe(
         Effect.flatMap((m) =>

@@ -12,6 +12,7 @@ import {
   textAt,
   contains,
   fetchBase,
+  fetchRules,
   replays,
   testedOn,
   headOf,
@@ -95,6 +96,22 @@ describe("workspace", () => {
     expect(existsSync(one)).toBe(false);
     expect(existsSync(two)).toBe(true);
     expect(sh(project, "for-each-ref", "--format=%(refname)", "refs/cirak/lane")).toBe("refs/cirak/lane/2");
+  });
+});
+
+describe("the rule branch on origin", () => {
+  it("answers its tip, or null when origin has none, and sweep drops its ref", () => {
+    const { project } = world();
+    expect(fetchRules(project, 1, "lane-1")).toBe(sh(project, "rev-parse", "origin/lane-1"));
+    expect(fetchRules(project, 2, "no-such-branch")).toBeNull();
+    sweep(project, repo, 1, null);
+    expect(sh(project, "for-each-ref", "refs/cirak/rules")).toBe("");
+  });
+
+  it("fails when origin cannot be read, rather than saying there is no branch", () => {
+    const { project } = world();
+    sh(project, "remote", "set-url", "origin", join(project, "gone.git"));
+    expect(() => fetchRules(project, 1, "lane-1")).toThrow("ls-remote");
   });
 });
 

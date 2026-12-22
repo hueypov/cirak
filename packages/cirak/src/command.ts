@@ -5,8 +5,10 @@
  *   cirak next --issue N                     run code steps, then print the step an agent or a person must take (JSON)
  *   cirak record --issue N --step S --event  an agent's result for its step
  *   cirak approve|resume --issue N           what a person says; `changes --note` asks for a new plan
+ *   cirak changes --issue N --replan --note W  at the rule changes' PR: back to planning
  *   cirak approve --issue N --size S         the yes to a plan, with the owner's own call on its size: small or full
  *   cirak cut --issue N --note W [--drop c2,c3]  at a stop: leave part of the scope out, and fix the rest once
+ *   cirak cut --issue N --note W --drop P,P  at the rule changes' PR: drop those listed rule changes
  *   cirak answer --issue N --text T          the owner's answer to triage's question
  *   cirak status --issue N                   the lane and its history (JSON)
  *   cirak check --pr N                       run the repo's checks at a PR's head, no lane
@@ -242,11 +244,15 @@ const changes = Command.make(
   {
     repo: repoFlag,
     issue: issueFlag,
-    note: Flag.String("note").pipe(Flag.withDescription("what to change in the plan")),
+    note: Flag.String("note").pipe(Flag.withDescription("what to change in what the lane waits on, or with --replan what to plan instead")),
+    replan: Flag.Boolean("replan").pipe(
+      Flag.withDescription("while the rule changes' PR waits on the owner: go back to planning with the note"),
+      Flag.withDefault(false),
+    ),
   },
-  ({ repo, issue, note }) =>
+  ({ repo, issue, note, replan }) =>
     target(repo, issue).pipe(
-      Effect.flatMap((t) => Work.say(t, { changes: note })),
+      Effect.flatMap((t) => Work.say(t, { changes: note, ...(replan && { replan }) })),
       Effect.flatMap((lane) => Console.log(`the lane is at ${lane._tag}`)),
       Effect.provide(live),
     ),
@@ -257,8 +263,11 @@ const cut = Command.make(
   {
     repo: repoFlag,
     issue: issueFlag,
-    note: Flag.String("note").pipe(Flag.withDescription("what to leave out, in the owner's words")),
-    drop: Flag.String("drop").pipe(Flag.withDescription("done-when ids to drop, such as c2,c3"), Flag.withDefault("")),
+    note: Flag.String("note").pipe(Flag.withDescription("what to leave out and why, in the owner's words")),
+    drop: Flag.String("drop").pipe(
+      Flag.withDescription("what to drop, with commas: at a stop, done-when ids such as c2,c3; at the rule changes' PR, listed paths"),
+      Flag.withDefault(""),
+    ),
   },
   ({ repo, issue, note, drop }) =>
     target(repo, issue).pipe(
