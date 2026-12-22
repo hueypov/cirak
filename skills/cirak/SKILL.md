@@ -14,10 +14,10 @@ When the plan has properties and
 the repo sets `[tests] run`, a lean test writer writes one test per property before any build, and code runs them on the
 default branch: a new property's test must fail there, an existing one's must pass. After the checks pass, code mutates
 the added lines (Stryker); every mutant that lives goes back to the test writer. A failed review goes to the test
-writer first too: one test per finding, which must fail, and the fix may not change them. The work stays on this machine
-until checks and review pass (a small issue skips the test writer and the mutants, before the build and after a
-failed review); only then does code push it and open the PR. Before the checks, code merges the default
-branch into the work; a conflict becomes a fix round.
+writer first too: one test per finding, which must fail, and the fix may not change them. A small issue skips
+the test writer both times, and the mutants. The work stays on this machine until checks and review pass; only then does
+code push it and open the PR. Before the checks, code merges the default branch into the work; a conflict becomes a fix
+round.
 
 ## Before anything
 

@@ -722,12 +722,14 @@ const transition = (lane: Lane, event: Event, rules: Rules, legacyFoundIds: bool
         : refuse();
     case "AwaitPlanOk":
       if (event._tag === "PlanApproved") {
-        const small = event.size === undefined ? lane.size?.small === true : event.size === "small";
+        const planned = lane.size?.small === true;
+        const small = event.size === undefined ? planned : event.size === "small";
         if (small && smallProblems(lane).length > 0) return refuse();
         const brief: Brief = {
           criteria: lane.criteria,
           nextCriterionId: lane.nextCriterionId,
-          plan: lane.plan,
+          // The plan's text opens with the planner's size, so say when the owner's word replaced it.
+          plan: small === planned ? lane.plan : `**The owner changed the size to ${small ? "small" : "full"}.** This replaces the size below.\n\n${lane.plan}`,
           tasks: lane.tasks,
           deviations: [],
           properties: lane.properties,

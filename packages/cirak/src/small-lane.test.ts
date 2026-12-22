@@ -22,6 +22,17 @@ describe("a small lane", () => {
     expect(() => apply(fold(planned(6, false), rules), { _tag: "PlanApproved", size: "small" }, rules)).toThrow(Refused);
   });
 
+  it("says in the plan the builder reads when the owner changed the size, and only then", () => {
+    const planFor = (small: boolean, size: "small" | "full") => {
+      const lane = apply(fold(planned(2, small), rules), { _tag: "PlanApproved", size }, { ...rules, testsFirst: false });
+      return lane._tag === "Build" ? lane.brief.plan : null;
+    };
+    expect(planFor(true, "full")).toMatch(/changed the size to full[^]*\n\np$/);
+    expect(planFor(false, "small")).toMatch(/changed the size to small[^]*\n\np$/);
+    expect(planFor(true, "small")).toBe("p");
+    expect(planFor(false, "full")).toBe("p");
+  });
+
   it("tells the builder, the fixer and the follow-up to write the tests, and a full lane's builder not", () => {
     const build = fold([...planned(1, true), { _tag: "PlanApproved" }], rules);
     const fix = fold([...planned(1, true), { _tag: "PlanApproved" }, { _tag: "Built" }, { _tag: "ChecksPassed", sha: A }, { _tag: "ReviewFailed", sha: A, findings: ["f"] }], rules);
