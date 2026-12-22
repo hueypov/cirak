@@ -21,6 +21,7 @@ slots:
   plan: the plan the builder followed, fenced
   kinds: the kinds of review this change has, one per rubric
   noise: this lane's review points the owner rated noise, or None.
+  open: the lane's findings still open, each with its id and the fields to copy, fenced, or None.
 ---
 
 <!-- why: çırak's `plan` and `kinds` slots are new. çırak's reviewer reads the plan the builder followed (review.ts reviewPrompt), and a finding's `kind` must be one of this change's rubrics (review.ts Found). -->
@@ -124,6 +125,18 @@ Use the judgment each asks for. Leave out its steps about posting and labels. Wh
 {noise}
 
 Do not raise these again. The owner already rated them noise.
+
+<!-- why: tea's review brief never shows an earlier finding, and no tea code closes one. In çırak a finding the next review does not raise is closed (findings.ts `findingsOf`). Its id is made from its words, so the reviewer needs the old words to keep it open (issue #33). -->
+# Findings still open
+
+{open}
+
+These are claims from a review of an earlier commit. The work may have changed since. Check each one in the code as it is now.
+
+- If it still holds, raise it again under `findings`, with the same `kind`, `source`, `ref` and `file`, the same file in `at`, and the `fault` copied word for word. The lines, `proof` and `wants` may change. Judge `blocking` and `breaks` as for any finding.
+- If it no longer holds, leave it out. Code then closes it.
+
+The id at the top of each is code's. Do not write it in the form.
 
 # The diff
 

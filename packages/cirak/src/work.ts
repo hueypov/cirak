@@ -56,6 +56,7 @@ import {
 } from "./local.ts";
 import { deviationsText, prBodyOf, type Report } from "./report.ts";
 import { eventOfPlan, eventOfTriage, MAX_OTHERS, packIntake, planForm, planPrompt, triageForm, triagePrompt } from "./intake.ts";
+import { findingsOf, idsRaisedAs } from "./findings.ts";
 import { briefOf as reviewBriefOf, decisionsOf, gateReview, packReview, readSheet, reviewForm, reviewPrompt, ruleOf, type Ticket, verdictOf } from "./review.ts";
 import { foundOf, type Found, mergedOf, modeOf, noiseOf, NONE, type RatingWord, talliesOf } from "./ratings.ts";
 import { KINDS, rubricFor } from "./rubric.ts";
@@ -546,6 +547,8 @@ const review = (t: Target, lane: Extract<Lane, { _tag: "Review" }>, issue: { tit
   Effect.gen(function* () {
     const store = yield* Store;
     const noise = noiseOf(t.issue, events, yield* store.ratings(t.repo).pipe(Effect.mapError((e) => e.why)));
+    // By id: a point raised again after its noise rating has another text when its lines moved.
+    const noisy = idsRaisedAs(events, noise);
     const pack = yield* tryOr(() =>
       packReview(t.root, {
         issue: { number: t.issue, title: issue.title, body: issue.body },
@@ -560,6 +563,7 @@ const review = (t: Target, lane: Extract<Lane, { _tag: "Review" }>, issue: { tit
         decisions: decisionsOf(events),
         checks: t.config.checks.map((c) => c.name),
         noise,
+        open: findingsOf(events).filter((f) => !noisy.has(f.id)),
       }),
     );
     const stop = gateReview(pack);

@@ -49,6 +49,7 @@
 import { Schema } from "effect";
 import { type Criteria, Criterion, CriterionId, criteriaOf, type Judged, nextOf, withFound } from "./criteria.ts";
 import { ExamChange } from "./exam.ts";
+import { Raised } from "./findings.ts";
 import { Lives, type Survived, Survived as SurvivedSchema } from "./mutant.ts";
 import { Job, Pointer } from "./guides.ts";
 import { Checked, Found, Property } from "./testwriter.ts";
@@ -242,6 +243,8 @@ export const Event = Schema.Union([
     skipped: Schema.optionalKey(Schema.Array(Text)),
     /** What the brief or the repo's notes left unclear to the reviewer, and what it did (tea's `gaps`). */
     gaps: Schema.optionalKey(Schema.Array(Text)),
+    /** Every finding on the sheet, each under its id (findings.ts). Missing: none, or an event from before issue #33. */
+    raised: Schema.optionalKey(Schema.Array(Raised)),
   }),
   /**
    * `findings`: what must change. `rows`: the review's grade on each line it could see, every verdict kept. `found`:
@@ -262,6 +265,8 @@ export const Event = Schema.Union([
     disputes: Schema.optionalKey(Schema.NonEmptyArray(Text)),
     skipped: Schema.optionalKey(Schema.Array(Text)),
     gaps: Schema.optionalKey(Schema.Array(Text)),
+    /** Every finding on the sheet, each under its id (findings.ts). Missing: none, or an event from before issue #33. */
+    raised: Schema.optionalKey(Schema.Array(Raised)),
   }),
   /** The owner kept the decisions a review questioned: the review's own outcome goes on. */
   Schema.TaggedStruct("DecisionKept", {}),
@@ -381,8 +386,17 @@ const openOf = (problem: Fault): number => (problem.from === "review" ? problem.
 export type Fault =
   | { readonly from: "checks"; readonly output: string }
   | { readonly from: "ci"; readonly output: string }
-  /** `tests`: the test writer's tests for these findings, on the lane, which the fix makes pass and does not change (tea). */
-  | { readonly from: "review"; readonly findings: ReadonlyArray<string>; readonly tests?: { readonly sha: string; readonly files: ReadonlyArray<string> } }
+  /**
+   * `ids`: each finding's id, in the order of `findings`; null for a line that is not a review's finding. Missing: the
+   * review is from before issue #33. `tests`: the test writer's tests for these findings, on the lane, which the fix
+   * makes pass and does not change (tea).
+   */
+  | {
+      readonly from: "review";
+      readonly findings: ReadonlyArray<string>;
+      readonly ids?: ReadonlyArray<string | null>;
+      readonly tests?: { readonly sha: string; readonly files: ReadonlyArray<string> };
+    }
   | { readonly from: "main"; readonly files: ReadonlyArray<string> };
 
 /** Why a fix round was started. */
@@ -469,8 +483,8 @@ export type Lane =
   | ({ readonly _tag: "AwaitShipOk"; readonly reasons: ReadonlyArray<string> } & Shipping)
   /**
    * A review says one of the owner's decisions is wrong (tea: the review's end waits on the owner's answer). `then`:
-   * where the review's own verdict takes the lane if the decision stands. `review` and `findings`: the review round, to
-   * fix from if the owner sides with the review.
+   * where the review's own verdict takes the lane if the decision stands. `review`, `findings` and `ids`: the review
+   * round, to fix from if the owner sides with the review.
    */
   | {
       readonly _tag: "AwaitDecision";
@@ -478,6 +492,7 @@ export type Lane =
       readonly then: Lane;
       readonly review: Looping & { readonly sha: string };
       readonly findings: ReadonlyArray<string>;
+      readonly ids?: ReadonlyArray<string | null>;
       readonly breaks: ReadonlyArray<boolean>;
     }
   /**
@@ -726,6 +741,10 @@ const testsBroke = (
     : again;
 };
 
+/** The ids of a review's blocking findings, in the order of its `findings`; none on an event from before ids. Pure. */
+const blockingIds = (event: Extract<Event, { _tag: "ReviewPassed" | "ReviewFailed" }>): { readonly ids?: ReadonlyArray<string> } =>
+  event.raised === undefined ? {} : { ids: event.raised.filter((r) => r.role === "blocks").map((r) => r.id) };
+
 /** An old review's findings no line covers (`found`), as lines of their own; under the task under review, when there is one (tea). Pure. */
 const withFoundIn = (brief: Brief, found: ReadonlyArray<string>, task: number | null, first: number): Brief => {
   const criteria = withFound(brief.criteria, found, first);
@@ -921,7 +940,7 @@ const transition = (lane: Lane, event: Event, rules: Rules, legacyFoundIds: bool
       if (event._tag === "HeadMoved") return checkAgain(lane);
       if (event._tag !== "ReviewPassed" && event._tag !== "ReviewFailed") return refuse();
       const after = (lane: Extract<Lane, { _tag: "Review" }>): Lane => {
-        if (event._tag === "ReviewFailed") return fix(lane, { from: "review", findings: event.findings }, rules, reviewStop(lane.sha, event.findings, event.breaks));
+        if (event._tag === "ReviewFailed") return fix(lane, { from: "review", findings: event.findings, ...blockingIds(event) }, rules, reviewStop(lane.sha, event.findings, event.breaks));
         if (event.sha !== lane.sha) return checkAgain(lane);
         if (lane.task !== null)
           return lane.task < buildsOf(lane.brief) - 1
@@ -938,13 +957,15 @@ const transition = (lane: Lane, event: Event, rules: Rules, legacyFoundIds: bool
       const then = after(reviewed);
       if (!event.disputes) return then;
       const { findings, breaks = [] } = event._tag === "ReviewFailed" ? event : { findings: [] };
-      return { _tag: "AwaitDecision", disputes: event.disputes, then, review: reviewed, findings, breaks };
+      return { _tag: "AwaitDecision", disputes: event.disputes, then, review: reviewed, findings, ...blockingIds(event), breaks };
     }
     case "AwaitDecision":
       if (event._tag === "DecisionKept") return lane.then;
       if (event._tag === "DecisionChanged") {
         const findings = [...lane.findings, `The owner changed a decision the review questioned: ${event.note}`];
-        return fix(lane.review, { from: "review", findings }, rules, reviewStop(lane.review.sha, findings, lane.breaks));
+        // The owner's new decision is a line for the fixer, not a finding: it has no id.
+        const ids = lane.ids && { ids: [...lane.ids, null] };
+        return fix(lane.review, { from: "review", findings, ...ids }, rules, reviewStop(lane.review.sha, findings, lane.breaks));
       }
       return refuse();
     case "Fix":

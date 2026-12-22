@@ -183,9 +183,9 @@ If you cannot finish, instead: ${r([])}`,
  */
 const closeOf = (problem: Problem): string => {
   if (problem.from === "owner" && problem.last !== null) return closeOf(problem.last);
-  return problem.from === "review"
-    ? "Each of these is a claim. Reproduce it first, because a reviewer can be wrong. If it does not hold, say so under `disputed`, with what you ran to see that, and leave that code alone. Close the rest. Change only what closing them needs."
-    : "Fix it at its root. Change only what fixing it needs.";
+  if (problem.from !== "review") return "Fix it at its root. Change only what fixing it needs.";
+  const named = problem.ids?.some((id) => id !== null) ? " When your report names a finding, use its id." : "";
+  return `Each of these is a claim. Reproduce it first, because a reviewer can be wrong. If it does not hold, say so under \`disputed\`, with what you ran to see that, and leave that code alone. Close the rest. Change only what closing them needs.${named}`;
 };
 
 type FixLane = PromptLane<"Fix">;
@@ -205,7 +205,7 @@ const problemOf = (problem: Problem): string => {
     case "ci":
       return `GitHub's CI failed on the PR (the checks on this machine passed, so look for what differs there: OS, versions, env, secrets). The failed jobs, with the end of each log:\n\`\`\`\n${problem.output}\n\`\`\`\nFix the cause in the code. Do not change the workflow to hide it.`;
     case "review":
-      return `The review asked for these fixes:\n${list(problem.findings)}${
+      return `The review asked for these fixes:\n${list(problem.findings.map((text, i) => (problem.ids?.[i] ? `${problem.ids[i]}: ${text}` : text)))}${
         problem.tests
           ? `\n\nThe test writer wrote a test for them first, on the lane (${problem.tests.files.join(", ")}): they fail now. Make them pass. ${KEEP_TESTS}`
           : ""
