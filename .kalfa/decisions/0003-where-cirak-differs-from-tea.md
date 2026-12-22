@@ -45,3 +45,7 @@ Tea parity is the rule (0001). The owner chose these differences; a parity check
 - Tea's ledger refuses each write under an old fence (`asks/claims.ts:11-17`). çırak checks that the operator still
   holds the lane before each step, and before it opens or merges a PR. All lanes run on one machine, so a clash inside
   a step is very unlikely (#21).
+- Tea's agents never load the worked-on repo's own Claude settings, hooks, tools or skills
+  (`frozen/packages/fabrika/src/agents/claude/rules.ts:6-14`). çırak's build and fix chats are normal T3 chats, and T3
+  has no switch for this, so they may load them. The owner runs çırak only on repos they trust, instead of building a
+  launcher of our own (owner, 2026-12-22, #24).
