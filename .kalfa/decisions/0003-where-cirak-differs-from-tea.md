@@ -6,9 +6,6 @@ Tea parity is the rule (0001). The owner chose these differences; a parity check
 - A repo with no CODEOWNERS needs no approval before merge: the owner works alone.
 - An added `Stryker disable` comment asks the owner once, at merge, not at the mutation step as tea does
   (`mutation/machine.ts:186`): one question fewer for the owner, and the comment is still caught.
-- After a failed review with findings, tea starts the test writer right away (`pipeline/routes.ts:332`).
-  By default, çırak waits for the owner's approval first. The owner can rate findings as noise or add a note
-  before the writer's tests bind the fixer. A repo can turn off the wait so lanes can run without an owner.
 - Tea keeps the body from the first `filed` fact (`pipeline/program.ts:1957,1998`). Owner decisions reach steps
   through asks and notes (`pipeline/machine.ts:1285-1293`). In çırak each step reads the issue's title, body and
   comments when it starts. An edit made while a step runs is not seen until the next step, and nothing is dropped or
@@ -39,3 +36,6 @@ Tea parity is the rule (0001). The owner chose these differences; a parity check
   (`exam/machine.ts:112-121`), and `no` at `exam_merge` asks again (`pipeline/machine.ts:784-785`). In çırak the
   owner can drop a listed change, or send the lane back to planning, while the rule changes' PR waits on them. In #50
   a ruled-out change could not leave the list, and the lane had to restart (#77).
+- Tea's plan form asks for stories and for how each criterion is checked (`programs/pipeline/briefs/plan.md:45,50,56`).
+  çırak's does not: its plan already says which test or reading covers each done-when line, and more fields would make
+  every plan longer (owner, 2026-12-22, #53).
