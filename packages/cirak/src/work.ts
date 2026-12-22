@@ -16,7 +16,7 @@ import { addedLines } from "./exam.ts";
 import { checkHead, localAt } from "./local-checks.ts";
 import { ciOf, githubVerdict, joinedVerdict, noneRequired, redNames, redText } from "./ci.ts";
 import { approvalOf, CODEOWNERS_FILES, ownerRulesOf } from "./codeowners.ts";
-import { examCriteria, examForm, examPrompt, examReasons, isRuleOf, readExam } from "./exam.ts";
+import { examCriteria, examForm, examPrompt, type ExamChange, examReasons, isRuleOf, readExam } from "./exam.ts";
 import { criteriaOf, listOf } from "./criteria.ts";
 import { readyRules, readyToMerge } from "./ready.ts";
 import { Lean, type LeanAsk, type LeanError, READ_TOOLS } from "./lean.ts";
@@ -39,6 +39,7 @@ import {
   type LaneHome,
   laneRef,
   fetchBase,
+  fetchRules,
   onBase,
   prHasMain,
   putBack,
@@ -62,7 +63,7 @@ import { foundOf, type Found, mergedOf, modeOf, noiseOf, NONE, type RatingWord, 
 import { KINDS, rubricFor } from "./rubric.ts";
 import { type AgentStep, type Config, rulesOf, type Target as T3Target, targetOf } from "./config.ts";
 import { Forge, ForgeError, type Repo } from "./forge.ts";
-import { agentEvents, buildsOf, cutProblem, type Event, judgedIds, type Lane, type Left, moverOf, personEvents, smallProblems, type Step, unbuiltOf } from "./lane.ts";
+import { agentEvents, buildsOf, cutProblem, type Event, examCutProblem, judgedIds, type Lane, type Left, moverOf, personEvents, smallProblems, type Step, unbuiltOf } from "./lane.ts";
 import { type Kept, Store, StoreError } from "./store.ts";
 
 export type Target = {
@@ -240,6 +241,10 @@ export const commentOf = (event: Event, lane: Lane): string => {
         return "Rule changes approved. Checking and merging them.";
       case "ExamRedo":
         return `Rule changes sent back to their writer: ${event.note}${event.advice?.length ? `\n\nAdvice, not blocking:\n${numbered(event.advice, event.findings?.length ?? 0)}` : ""}`;
+      case "ExamCut":
+        return `The owner dropped these rule changes: ${event.note}\n${event.drop.map((path) => `- ${path}`).join("\n")}\n\n${
+          lane._tag === "Exam" ? "The writer writes the others again." : `No rule change is left. ${lane._tag === "Tests" ? "Writing a test for each property first." : "Building."}`
+        }`;
       case "ExamCaughtUp":
         return `Took main into the rule changes at ${short(event.sha)}; the files you said yes to are unchanged.`;
       case "ExamMerged":
@@ -807,7 +812,16 @@ const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, S
     }
     if (lane._tag === "PutBack") return yield* move(t, kept, yield* restore(t, lane));
     if (lane._tag === "Publish") return yield* move(t, kept, yield* publish(t, kept, lane, guard));
-    if (lane._tag === "Exam") return yield* move(t, kept, yield* writeExam(t, lane, yield* forge.issue(t.repo, t.issue), decisionsOf(kept.events), guard));
+    if (lane._tag === "Exam") {
+      const wrote = yield* writeExam(t, lane, yield* forge.issue(t.repo, t.issue), decisionsOf(kept.events), guard);
+      const next = yield* move(t, kept, wrote);
+      // The PR may have been open before this version, with another list in its text.
+      if (wrote._tag === "ExamLanded" && forge.editPr)
+        yield* forge
+          .editPr(t.repo, wrote.pr, rulesPrBody(t, lane.changes))
+          .pipe(Effect.catch((e) => Effect.logWarning(`kept the rule changes, but could not rewrite PR #${wrote.pr}'s text: ${e.why}`)));
+      return next;
+    }
     if (lane._tag === "ExamReview") return yield* move(t, kept, yield* reviewExam(t, lane, yield* forge.issue(t.repo, t.issue), kept.events));
     if (lane._tag === "ExamMerge") {
       const done = yield* mergeExam(t, lane, guard);
@@ -904,6 +918,13 @@ const WRITER_ASKS = 2;
 /** The branch the rule changes' PR is opened from. */
 const rulesBranchOf = (t: Target): string => `${t.config.prefix}cirak-${t.issue}-rules`;
 
+/** The rule changes, one line each with its why. */
+const changeLines = (changes: ReadonlyArray<ExamChange>): string => changes.map((c) => `- ${c.path}: ${c.change} (why: ${c.why})`).join("\n");
+
+/** The text of the rule changes' PR. */
+const rulesPrBody = (t: Target, changes: ReadonlyArray<ExamChange>): string =>
+  `Rule changes for #${t.issue}, landed first: they merge before any test or code for it, once the owner says yes.\n\n${changeLines(changes)}\n\nFor #${t.issue}\n`;
+
 /** Each file of `files` as it reads at `sha`; one gone there is left out. */
 const filesOf = (t: Target, sha: string, files: ReadonlyArray<string>) =>
   files.flatMap((path) => {
@@ -914,7 +935,8 @@ const filesOf = (t: Target, sha: string, files: ReadonlyArray<string>) =>
 /**
  * The exam step (tea: stages/exam): the rule changes the plan lists, written whole by a lean writer that builds
  * nothing, committed on main's tip by code, and opened as a PR of their own. A redo is committed on the PR's head with
- * main's tip as a second parent, so the branch only moves forward and always holds main.
+ * main's tip as a second parent, so the branch only moves forward and always holds main. So is a new plan's first
+ * version, on the branch an earlier plan left on origin. The files always start from main's.
  */
 const writeExam = (t: Target, lane: Extract<Lane, { _tag: "Exam" }>, issue: Ticket, decisions: ReturnType<typeof decisionsOf>, guard: Effect.Effect<void, StoreError, Store>) =>
   Effect.gen(function* () {
@@ -935,14 +957,15 @@ const writeExam = (t: Target, lane: Extract<Lane, { _tag: "Exam" }>, issue: Tick
     const ran = yield* leanRead(t, "Exam", "plan", { cwd, tools: READ_TOOLS, prompt, form: examForm }, (form) => readExam(form, lane.changes), WRITER_ASKS);
     if ("stuck" in ran) return ran.stuck;
     const files = ran.value;
-    const why = lane.changes.map((c) => `- ${c.path}: ${c.change} (why: ${c.why})`).join("\n");
-    const sha = yield* tryOr(() => commitFiles(t.root, tip, files, `Rule changes for #${t.issue}\n\n${why}`, redo === null ? [tip] : [redo.sha, tip]));
     const branch = rulesBranchOf(t);
+    const sha = yield* tryOr(() => {
+      const before = redo === null ? fetchRules(t.root, t.issue, branch) : redo.sha;
+      return commitFiles(t.root, tip, files, `Rule changes for #${t.issue}\n\n${changeLines(lane.changes)}`, before === null ? [tip] : [before, tip]);
+    });
     yield* guard.pipe(Effect.mapError((e) => e.why));
     yield* tryOr(() => pushTo(t.root, branch, sha));
     const into = yield* forge.defaultBranch(t.repo).pipe(Effect.mapError((e) => e.why));
     const look = forge.prFor(t.repo, branch).pipe(Effect.mapError((e) => e.why));
-    const body = `Rule changes for #${t.issue}, landed first: they merge before any test or code for it, once the owner says yes.\n\n${why}\n\nFor #${t.issue}\n`;
     const pr = yield* once(
       t.repo,
       t.issue,
@@ -951,7 +974,7 @@ const writeExam = (t: Target, lane: Extract<Lane, { _tag: "Exam" }>, issue: Tick
         look,
         send: look.pipe(
           Effect.flatMap((found) =>
-            found !== null ? Effect.succeed(found) : forge.openPr(t.repo, { title: `Rule changes for #${t.issue}: ${issue.title}`, head: branch, base: into, body }).pipe(Effect.mapError((e) => e.why)),
+            found !== null ? Effect.succeed(found) : forge.openPr(t.repo, { title: `Rule changes for #${t.issue}: ${issue.title}`, head: branch, base: into, body: rulesPrBody(t, lane.changes) }).pipe(Effect.mapError((e) => e.why)),
           ),
         ),
         encode: String,
@@ -1479,8 +1502,13 @@ const answer = (t: Target, kept: Kept) =>
           mover: "person",
           step: lane._tag,
           at,
-          ask: `The plan's rule changes are open as #${lane.pr}. They merge first, before any test or code:\n${lane.changes.map((c) => `- ${c.path}: ${c.change} (why: ${c.why})`).join("\n")}\n\nMerge them?`,
-          say: ["approve", "changes --note <what to change>"],
+          ask: `The plan's rule changes are open as #${lane.pr}. They merge first, before any test or code:\n${changeLines(lane.changes)}\n\nMerge them?`,
+          say: [
+            "approve",
+            "changes --note <what to change>",
+            "cut --note <why> --drop <listed paths, with commas> (drop those rule changes)",
+            "changes --replan --note <what to plan instead> (back to planning)",
+          ],
         } satisfies Next;
       case "AwaitTestsOk":
         return {
@@ -1866,6 +1894,14 @@ const changesAt = (lane: Lane, note: string): Event => {
   }
 };
 
+/** Closes the rule changes' PR after an answer that leaves nothing in it to merge. A refusal never undoes the answer. */
+const closeRulesPr = (t: Target, pr: number) =>
+  Effect.gen(function* () {
+    const forge = yield* Forge;
+    if (forge.closePr)
+      yield* forge.closePr(t.repo, pr).pipe(Effect.catch((e) => Effect.logWarning(`kept the owner's answer, but could not close PR #${pr}: ${e.why}`)));
+  });
+
 /** What a person says. `approve` and `changes` answer whatever the lane waits on. */
 export const say = (
   t: Target,
@@ -1875,8 +1911,10 @@ export const say = (
     | "recheck"
     /** Approve the plan, with the owner's own call on its size. */
     | { readonly approve: "small" | "full" }
+    /** `drop`: listed paths while the rule changes' PR waits on the owner; done-when ids at a stop. */
     | { readonly cut: string; readonly drop: ReadonlyArray<string> }
-    | { readonly changes: string }
+    /** `replan`: back to planning, from the rule changes' PR. */
+    | { readonly changes: string; readonly replan?: true }
     | { readonly answer: string }
     | { readonly close: string; readonly keepIssue: boolean },
 ) =>
@@ -1901,8 +1939,25 @@ export const say = (
       return yield* refuse(
         `fixing is over on this lane, so ${words} does not go on. Choose one: ${choicesOf(stop).map((c) => `${c.name} (cirak ${c.say})`).join("; ")}. Only if the fault was outside the work: cirak resume --recheck.`,
       );
+    if (typeof words === "object" && "cut" in words && kept.lane._tag === "AwaitExamOk") {
+      const { pr, changes } = kept.lane;
+      const problem = words.cut.trim() ? examCutProblem(changes, words.drop) : "say in the note why to drop them";
+      if (problem !== null) return yield* refuse(problem);
+      const [first, ...rest] = words.drop;
+      const { lane } = yield* move(t, kept, { _tag: "ExamCut", note: words.cut, drop: [first!, ...rest] });
+      if (lane._tag !== "Exam") yield* closeRulesPr(t, pr);
+      return lane;
+    }
+    if (typeof words === "object" && "changes" in words && words.replan) {
+      if (kept.lane._tag !== "AwaitExamOk")
+        return yield* refuse(`the lane is at ${kept.lane._tag}; --replan is only for when the rule changes' PR waits on the owner`);
+      const { lane } = yield* move(t, kept, { _tag: "PlanChangesAsked", note: words.changes });
+      yield* closeRulesPr(t, kept.lane.pr);
+      return lane;
+    }
     if (typeof words === "object" && "cut" in words) {
-      if (kept.lane._tag !== "Parked") return yield* refuse(`the lane is at ${kept.lane._tag}; the scope is cut only at a stop`);
+      if (kept.lane._tag !== "Parked")
+        return yield* refuse(`the lane is at ${kept.lane._tag}; the scope is cut only at a stop, and rule changes are dropped only while their PR waits on the owner`);
       const problem = words.cut.trim() ? cutProblem(kept.lane, words.drop) : "say in the note what to leave out";
       if (problem !== null) return yield* refuse(problem);
       return (yield* move(t, kept, { _tag: "ScopeCut", note: words.cut, ...(words.drop.length ? { drop: words.drop } : {}) })).lane;

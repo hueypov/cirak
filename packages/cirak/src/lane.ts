@@ -18,7 +18,9 @@
  *
  * Rule changes first (tea's exam step): rule files the plan lists are written by a lean writer that builds nothing, land
  * in a PR of their own, are checked and reviewed by code against one line per change (tea's exam_review), and merge
- * only after the owner's yes, before any test or code.
+ * only after the owner's yes, before any test or code. While their PR waits on the owner, the owner may also drop some of
+ * them (ExamCut: the rest is written again, or the work starts when none is left) or go back to Plan with a note
+ * (PlanChangesAsked).
  *
  * Tests first (tea's test writer, testwriter.ts): when the plan has properties and the repo has a test command, a lean
  * writer writes one test each before any build, and code runs them on the default branch: a `new` property's must fail
@@ -146,6 +148,8 @@ export const Event = Schema.Union([
     advice: Schema.optionalKey(Schema.Array(Text)),
     owner: Schema.optionalKey(Schema.Literal(true)),
   }),
+  /** The owner drops these listed rule changes, with why: the writer writes only the rest again. */
+  Schema.TaggedStruct("ExamCut", { note: Text, drop: Schema.NonEmptyArray(Text) }),
   /** Code took main into the rule changes' PR, cleanly, as `sha`: the files the owner said yes to are unchanged. */
   Schema.TaggedStruct("ExamCaughtUp", { sha: Sha }),
   /** The rule changes are on main. */
@@ -197,6 +201,7 @@ export const Event = Schema.Union([
   Schema.TaggedStruct("MutantsLive", {}),
   /** The owner wants tests for them after all: back to the writer with the note. */
   Schema.TaggedStruct("MutantsRedo", { note: Text }),
+  /** The owner wants another plan: asked at the plan, or while its rule changes' PR waits on them. */
   Schema.TaggedStruct("PlanChangesAsked", { note: Text }),
   /** One task of a split plan is built and pushed to the lane's branch; the next task's builder starts from it. */
   Schema.TaggedStruct("TaskBuilt", {
@@ -544,6 +549,28 @@ const examAgain = (lane: Examining & { readonly pr: number; readonly sha: string
   return again.tries >= EXAM_TRIES ? { _tag: "Parked", reason: `the rule changes went back to their writer ${again.tries} times: ${note}`, from: again } : again;
 };
 
+/** Why these rule changes cannot be dropped, or null when they can. Pure. */
+export const examCutProblem = (changes: ReadonlyArray<ExamChange>, drop: ReadonlyArray<string>): string | null => {
+  const listed = changes.map((c) => c.path);
+  const unknown = drop.filter((path) => !listed.includes(path));
+  if (unknown.length) return `${unknown.join(", ")}: not one of the listed rule changes (${listed.join(", ")})`;
+  if (drop.length === 0) return `name the rule changes to drop, from ${listed.join(", ")}`;
+  return null;
+};
+
+/**
+ * The rule changes without the ones the owner dropped: the rest back to the writer, or on to the work when none is left.
+ * Not a failed try, so `tries` stays. The plan's text still lists the dropped ones, so it opens with the owner's word.
+ */
+const examCut = (lane: Extract<Lane, { _tag: "AwaitExamOk" }>, { note, drop }: Extract<Event, { _tag: "ExamCut" }>, rules: Rules): Lane => {
+  const dropped = `The owner dropped these rule changes: ${drop.join(", ")}.`;
+  const brief: Brief = { ...lane.brief, plan: `**${dropped}** This replaces the list of rule changes below. The owner's note: ${note}\n\n${lane.brief.plan}` };
+  const changes = lane.changes.filter((c) => !drop.includes(c.path));
+  if (changes.length === 0) return toWork(brief, rules);
+  const redo = { note: `${dropped} Write the others again without them. The owner's note: ${note}`, pr: lane.pr, sha: lane.sha };
+  return { _tag: "Exam", brief, changes, tries: lane.tries, redo };
+};
+
 /**
  * What a lane carries from a passing review to the merge. `asIs`: no review passed; the owner took `sha` as it is, so
  * `judged` is empty.
@@ -838,6 +865,9 @@ const transition = (lane: Lane, event: Event, rules: Rules, legacyFoundIds: bool
     case "AwaitExamOk":
       if (event._tag === "ExamApproved") return { ...lane, _tag: "ExamMerge" };
       if (event._tag === "ExamRedo") return examAgain(lane, event.note);
+      if (event._tag === "ExamCut" && examCutProblem(lane.changes, event.drop) === null) return examCut(lane, event, rules);
+      if (event._tag === "PlanChangesAsked")
+        return { _tag: "Plan", criteria: lane.brief.criteria, nextCriterionId: lane.brief.nextCriterionId, note: event.note };
       return refuse();
     case "ExamMerge":
       if (event._tag === "ExamCaughtUp") return { ...lane, sha: event.sha };
@@ -1084,7 +1114,7 @@ export const personEvents = {
   AwaitPlanOk: ["PlanApproved", "PlanChangesAsked"],
   AwaitShipOk: ["ShipApproved"],
   AwaitDecision: ["DecisionKept", "DecisionChanged"],
-  AwaitExamOk: ["ExamApproved", "ExamRedo"],
+  AwaitExamOk: ["ExamApproved", "ExamRedo", "ExamCut", "PlanChangesAsked"],
   AwaitTestsOk: ["TestsOk", "TestsRedo"],
   AwaitMutantsOk: ["MutantsLive", "MutantsRedo"],
   AwaitTouchedOk: ["TouchedOk", "TouchedRedo"],
