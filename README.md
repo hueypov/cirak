@@ -53,6 +53,12 @@ For a hand-opened PR, run `cirak check --pr N`. The short `cirak/checks` status 
 GitHub. A posting error leaves the verified local result intact. In this repo keep hosted CI through
 installation, then use the newly installed `cirak ci local --github none` and merge the PR it opens.
 
+## Only on repos you trust
+
+çırak's build and fix chats may load the repo's own Claude settings: `.claude/` (hooks, skills, commands) and
+`.mcp.json`. Those can run commands on your Mac. Use çırak on your own repos. Before you use it on another one, or
+merge a PR that changes those files, read them first.
+
 ## Skills
 
 `skills/adr` and `skills/domain-modeling` come from [kamp-us/tea-fabrika](https://github.com/kamp-us/tea-fabrika)
