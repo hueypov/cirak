@@ -437,10 +437,28 @@ const cleanUp = (t: Target, lane: Lane) =>
   }).pipe(Effect.catch((why) => Effect.logWarning(`the lane has ended, but could not clean up its step folders: ${why}`)));
 
 /**
- * Keeps one event, removes the step folders if it ended the lane, then leaves its comment and label. GitHub failing
+ * Labels the issue with the newest lane on the ledger. It reads again after each write, because a later move may finish
+ * while the write is slow, and writes until the two agree. Each extra write needs a new event, so it ends. Failing
+ * never undoes the event.
+ */
+const labelNewest = (t: Target, event: Event) =>
+  Effect.gen(function* () {
+    const store = yield* Store;
+    const forge = yield* Forge;
+    const newest = store.read(t.repo, t.issue, rulesOf(t.config)).pipe(Effect.map((kept) => labelOf(kept.lane)));
+    let written: string | null = null;
+    for (let label = yield* newest; label !== written; label = yield* newest) {
+      yield* forge.setLabel(t.repo, t.issue, label, LABEL_PREFIX);
+      written = label;
+    }
+  }).pipe(Effect.catch((e) => Effect.logWarning(`kept ${event._tag}, but could not label the issue: ${e.why}`)));
+
+/**
+ * Keeps one event, removes the step folders if it ended the lane, then leaves its comment and the label. GitHub failing
  * to take those never undoes the event.
  * If the PR comment fails, the full review text falls back onto the issue. One move awaits its own PR then
- * issue posts in order; concurrent moves share no queue, so cross-move issue order is best-effort.
+ * issue posts in order; concurrent moves share no queue, so cross-move issue order is best-effort. The label is not
+ * this move's own: it follows the newest lane on the ledger, also when GitHub took no comment.
  */
 export const move = (t: Target, kept: Kept, event: Event) =>
   Effect.gen(function* () {
@@ -463,8 +481,8 @@ export const move = (t: Target, kept: Kept, event: Event) =>
           yield* forge.comment(t.repo, t.issue, issueLineOf(event, next.lane, pr, onPr.success.url));
         }
       }
-      yield* forge.setLabel(t.repo, t.issue, labelOf(next.lane), LABEL_PREFIX);
     }).pipe(Effect.catch((e) => Effect.logWarning(`kept ${event._tag}, but GitHub did not take the note: ${e.why}`)));
+    yield* labelNewest(t, event);
     return next;
   });
 
