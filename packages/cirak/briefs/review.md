@@ -134,7 +134,7 @@ Do not raise these again. The owner already rated them noise.
 `rows`: one for every criterion, by its id.
 
 - `pass`: the whole criterion is met. `where`: the lines. `says`: how you know. `limit`: null. If part is not met, it is a `fail`. If you could not see part, it is `unseen`.
-- `fail`: it is not met. `where`: the lines, or empty when what it asks for is not there. It needs a finding from that criterion with `blocking: true` and `breaks: "line"`.
+- `fail`: it is not met. `where`: the lines, or empty when what it asks for is not there. It needs a finding from that criterion with `blocking: true` and `breaks: "line"`, or `"run"` when a normal run breaks too.
 - `unseen`: you could not see what you needed. Never fail a row because you could not look.
 
 `findings`: what must change before this can land, and advice that does not. A finding against a decision goes to the person and blocks nothing.
@@ -153,6 +153,8 @@ Do not raise these again. The owner already rated them noise.
 - `blocking`: `true` when the point is one of the three kinds that block, so it must be fixed before this can land; `false` for advice, which is everything else.
 <!-- why: tea has no such field. The reviewer must name the kind, and code takes a finding with none as advice (review.ts `blocks`; issue #93, owner decision 2026-12-22). -->
 - `breaks`: which of the three kinds it is, or null for advice. Code takes a `blocking: true` finding with null here as advice.
+<!-- why: when fixing is over, the owner reads for each finding whether it breaks a normal run, taken from this field (issue #96). A line not met that also breaks a normal run must not read as harmless. -->
+  - If more than one fits, `"run"` comes first: use it whenever a normal run breaks, also for a done-when line that is not met.
   - `"line"`: a done-when line is not met. Its `source` is `"criterion"`, and that line's row is a `fail`.
   - `"run"`: a normal run breaks. `proof` gives the input a person would really give, and what came out.
   - `"work"`: accepted work is lost. `proof` names what was already accepted and is now gone.

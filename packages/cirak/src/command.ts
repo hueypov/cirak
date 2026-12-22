@@ -5,6 +5,7 @@
  *   cirak next --issue N                     run code steps, then print the step an agent or a person must take (JSON)
  *   cirak record --issue N --step S --event  an agent's result for its step
  *   cirak approve|resume --issue N           what a person says; `changes --note` asks for a new plan
+ *   cirak cut --issue N --note W [--drop c2,c3]  at a stop: leave part of the scope out, and fix the rest once
  *   cirak answer --issue N --text T          the owner's answer to triage's question
  *   cirak status --issue N                   the lane and its history (JSON)
  *   cirak check --pr N                       run the repo's checks at a PR's head, no lane
@@ -233,6 +234,22 @@ const changes = Command.make(
     ),
 );
 
+const cut = Command.make(
+  "cut",
+  {
+    repo: repoFlag,
+    issue: issueFlag,
+    note: Flag.String("note").pipe(Flag.withDescription("what to leave out, in the owner's words")),
+    drop: Flag.String("drop").pipe(Flag.withDescription("done-when ids to drop, such as c2,c3"), Flag.withDefault("")),
+  },
+  ({ repo, issue, note, drop }) =>
+    target(repo, issue).pipe(
+      Effect.flatMap((t) => Work.say(t, { cut: note, drop: drop.split(",").map((id) => id.trim()).filter(Boolean) })),
+      Effect.flatMap((lane) => Console.log(`the lane is at ${lane._tag}`)),
+      Effect.provide(live),
+    ),
+);
+
 const rate = Command.make(
   "rate",
   {
@@ -379,6 +396,7 @@ export const command = Command.make("cirak").pipe(
     person("approve"),
     changes,
     person("resume"),
+    cut,
     close,
     status,
     check,

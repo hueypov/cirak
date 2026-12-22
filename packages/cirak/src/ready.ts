@@ -1,7 +1,7 @@
 /**
  * "Ready to merge" as a value that can only exist with its proof. Ship merges only a `ReadyToMerge`, and the only way
  * to make one is `readyToMerge`, which checks the proof: the PR is still at the commit checks and review passed, and
- * the review passed every done-when line at its current version, CI there is green (or hosted CI is absent),
+ * the review passed every done-when line at its current version (or the owner took the work as it is), CI there is green (or hosted CI is absent),
  * and the head was tested on main as main is now (tea's second brand, `OnMain`: a straight merge never lands a head
  * that was not tested with what landed on main since). A summary word ("passed") is never trusted.
  */
@@ -19,6 +19,8 @@ export type Proof = {
   readonly sha: string;
   readonly criteria: Criteria;
   readonly judged: ReadonlyArray<Judged>;
+  /** The owner took the work at `sha` as it is: the done-when rows are not asked for. Every other rule is. */
+  readonly asIs?: boolean;
   /** The PR's head on GitHub now. */
   readonly head: string;
   /** The joined verdict at `head`. Only hosted CI can return None. */
@@ -50,7 +52,7 @@ const answerOf = (pr: number, sha: string, not: ReadonlyArray<string>): Readines
 export const readyToMerge = (proof: Proof): Readiness => {
   const not = ruleBreaks(proof);
   if (proof.criteria.length === 0) not.push("the lane has no done-when line to prove");
-  for (const c of proof.criteria) {
+  for (const c of proof.asIs ? [] : proof.criteria) {
     const passed = proof.judged.find((j) => j.id === c.id);
     if (!passed) not.push(`no passing review row for ${c.id}`);
     else if (passed.version !== c.version) not.push(`${c.id} passed at v${passed.version}, but it is v${c.version} now`);

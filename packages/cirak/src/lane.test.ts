@@ -149,10 +149,10 @@ describe("lane", () => {
     const going = fold([...toBuild, { _tag: "Built", pr: 7 }, ...review(5), ...review(4), ...review(3)], rules);
     expect(going).toMatchObject({ _tag: "Check", round: 3, opens: [{ from: "review", open: 5 }, { from: "review", open: 4 }, { from: "review", open: 3 }] });
     const capped = fold([...toBuild, { _tag: "Built", pr: 7 }, ...review(5), ...review(4), ...review(3), ...review(2).slice(0, 2)], rules);
-    expect(capped).toMatchObject({ _tag: "Parked", reason: "rounds spent: the build and 3 fixes, and it still fails. Resume for one more round, or close it." });
+    expect(capped).toMatchObject({ _tag: "Parked", reason: "rounds spent: the build and 3 fixes, and it still fails.", stop: { mergeable: true, sha: A } });
   });
 
-  it("gives one more round per resume once the rounds are spent, as tea's `again`", () => {
+  it("still reads a resume on the ledger as one more round once the rounds are spent, as older lanes have it", () => {
     const review = (n: number): ReadonlyArray<Event> => [
       { _tag: "ChecksPassed", sha: A },
       { _tag: "ReviewFailed", sha: A, findings: Array.from({ length: n }, (_, i) => `f${i}`) as [string, ...string[]] },

@@ -108,7 +108,7 @@ const buildBrief = (
     // tea: the mutation step's test command. çırak's is `tests.run`.
     quick: config.tests.run === null ? "the repo's tests" : config.tests.run.join(" "),
     // tea: carry.open, what the last review left open. çırak's Fix lane carries its problem.
-    open: lane._tag === "Fix" ? problemOf(lane) : "None.",
+    open: lane._tag === "Fix" ? `${problemOf(lane)}${lane.cut ? CUT : ""}` : "None.",
     how_to_close: closeOf(lane),
     // tea: decidedWords(carry).
     decided: ownerWords(info ?? undefined, decisions),
@@ -165,6 +165,9 @@ const closeOf = (lane: AgentLane): string => {
 };
 
 type FixLane = PromptLane<"Fix">;
+
+const CUT =
+  "\n\nThe owner cut the scope since: the last owner decision says what is out, and the done-when list is what is left. Leave what was cut alone. If nothing is left to fix, commit nothing, and report as below.";
 
 const problemOf = (lane: FixLane) => {
   const problem = lane.problem;

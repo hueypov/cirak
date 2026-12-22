@@ -33,6 +33,11 @@
  * GitHub will not merge because the default branch moved (MainMoved), and to a fix round when GitHub's CI fails on the
  * PR (CiFailed).
  *
+ * When the fix rounds are spent, or fixing stalls, the lane parks with a `Stop`: what is left, and whether the checks
+ * passed there. The owner then takes the work as it is (TakenAsIs: checks again, then Publish and Ship with no mutation
+ * and no review), cuts the scope for one more fix round (ScopeCut), or closes it. A plain resume is refused where the
+ * owner's words are read (work.ts, `say`), not here: older lanes on the ledger were resumed from such a stop.
+ *
  * Any step can end Parked (a person must look) or Closed (triage found nothing to do, or the owner closed it).
  */
 import { Schema } from "effect";
@@ -205,6 +210,8 @@ export const Event = Schema.Union([
   Schema.TaggedStruct("ReviewFailed", {
     sha: Sha,
     findings: Schema.NonEmptyArray(Text),
+    /** One per finding, in the order of `findings`: whether it breaks a normal run. Missing: not said. */
+    breaks: Schema.optionalKey(Schema.Array(Schema.Boolean)),
     rows: Schema.optionalKey(Schema.Array(Schema.Struct({ id: CriterionId, version: Schema.Int, grade: Schema.Literals(["pass", "fail"]) }))),
     found: Schema.optionalKey(Schema.Array(Text)),
     /** Older records allocated from the live list. Later judgments refer to those exact ids. */
@@ -242,6 +249,10 @@ export const Event = Schema.Union([
   Schema.TaggedStruct("WentOn", {}),
   /** `recheck`: the person fixed what was outside the PR (main, a check); run the checks again before anything else. */
   Schema.TaggedStruct("Resumed", { recheck: Schema.optionalKey(Schema.Boolean) }),
+  /** The owner takes the work as it is, at a stop where a review failed and the checks had passed. */
+  Schema.TaggedStruct("TakenAsIs", {}),
+  /** The owner cuts the scope at a stop: `drop` leaves the done-when list, and the rest gets one fix round. */
+  Schema.TaggedStruct("ScopeCut", { note: Text, drop: Schema.optionalKey(Schema.Array(CriterionId)) }),
   /** The owner ends the lane at any step before it is done, and says why. `keepIssue`: the issue stays open for a new lane. */
   Schema.TaggedStruct("ClosedByOwner", { why: Text, keepIssue: Schema.optionalKey(Schema.Boolean) }),
 ]);
@@ -380,16 +391,18 @@ export type Lane =
   /** `task`: which build this is, from 0, below `buildsOf(brief)`. */
   | { readonly _tag: "Build"; readonly brief: Brief; readonly task: number }
   /** `pr`: null until Publish opens it. `task`: the task whose review this loop works toward, or null for the last review over every line. */
-  | ({ readonly _tag: "Check" } & Looping)
+  /** `taken`: the commit the owner took as it is. Passing checks there skip mutation and review. */
+  | ({ readonly _tag: "Check"; readonly taken?: string } & Looping)
   | ({ readonly _tag: "Mutate"; readonly sha: string } & Looping)
   /** `note`: why the writer's last answers were sent back, if they were. */
   | ({ readonly _tag: "AnswerMutants"; readonly sha: string; readonly survived: ReadonlyArray<Survived>; readonly tries: number; readonly note: string | null } & Looping)
   /** The writer says no test can tell these apart, at `sha`: the owner lets them live, or asks for tests. */
   | ({ readonly _tag: "AwaitMutantsOk"; readonly sha: string; readonly moved: boolean; readonly cannot: ReadonlyArray<Lives>; readonly survived: ReadonlyArray<Survived> } & Looping)
   | ({ readonly _tag: "Review"; readonly sha: string } & Looping)
-  | ({ readonly _tag: "Fix"; readonly problem: Problem } & Looping)
-  /** Checks and review passed at `sha`, on this machine: code pushes it and opens the PR. */
-  | { readonly _tag: "Publish"; readonly brief: Brief; readonly round: number; readonly opens: Opens; readonly sha: string; readonly judged: ReadonlyArray<Judged> }
+  /** `cut`: the owner cut the scope for this round, so there may be nothing left to change. */
+  | ({ readonly _tag: "Fix"; readonly problem: Problem; readonly cut?: true } & Looping)
+  /** Checks and review passed at `sha` (or the owner took it as it is), on this machine: code pushes it and opens the PR. */
+  | ({ readonly _tag: "Publish" } & Omit<Shipping, "pr">)
   /** `judged`: what the passing review graded, at `sha`. `approved`: the owner said yes to merging this head. */
   | ({ readonly _tag: "Ship"; readonly approved: boolean } & Shipping)
   /** `reasons`: why this merge needs the owner; empty when the repo asks before every merge. */
@@ -403,13 +416,29 @@ export type Lane =
       readonly _tag: "AwaitDecision";
       readonly disputes: ReadonlyArray<string>;
       readonly then: Lane;
-      readonly review: Looping;
+      readonly review: Looping & { readonly sha: string };
       readonly findings: ReadonlyArray<string>;
+      readonly breaks: ReadonlyArray<boolean>;
     }
   | { readonly _tag: "Done"; readonly pr: number; readonly sha: string }
   | { readonly _tag: "Closed"; readonly reason: string }
-  /** `goOn`: parked because the builder changed nothing; the owner may go on with the work as it is (WentOn). */
-  | { readonly _tag: "Parked"; readonly reason: string; readonly from: Resumable; readonly goOn?: true };
+  /**
+   * `goOn`: parked because the builder changed nothing; the owner may go on with the work as it is (WentOn). `stop`: set
+   * only when the fix rounds are spent or fixing has stalled on failing work.
+   */
+  | { readonly _tag: "Parked"; readonly reason: string; readonly from: Resumable; readonly goOn?: true; readonly stop?: Stop };
+
+/** One point still open at a stop, and whether it breaks a normal run; null: not said. */
+export type Left = { readonly text: string; readonly breaks: boolean | null };
+
+/**
+ * What the owner chooses on when fixing is over. `mergeable`: a review stopped the lane, so the checks passed, at `sha`.
+ * Only then may the owner take the work as it is.
+ */
+export type Stop = { readonly left: ReadonlyArray<Left> } & (
+  | { readonly mergeable: true; readonly sha: string }
+  | { readonly mergeable: false }
+);
 
 /** A fix round for a review's findings. */
 export type Fixing = Extract<Lane, { _tag: "Fix" }> & { readonly problem: { readonly from: "review" } };
@@ -427,7 +456,10 @@ const examAgain = (lane: Examining & { readonly pr: number; readonly sha: string
   return again.tries >= EXAM_TRIES ? { _tag: "Parked", reason: `the rule changes went back to their writer ${again.tries} times: ${note}`, from: again } : again;
 };
 
-/** What a lane carries from a passing review to the merge. */
+/**
+ * What a lane carries from a passing review to the merge. `asIs`: no review passed; the owner took `sha` as it is, so
+ * `judged` is empty.
+ */
 type Shipping = {
   readonly brief: Brief;
   readonly pr: number;
@@ -435,11 +467,12 @@ type Shipping = {
   readonly opens: Opens;
   readonly sha: string;
   readonly judged: ReadonlyArray<Judged>;
+  readonly asIs?: true;
 };
 
 /** To the merge: straight to Ship, or through the owner's yes when the repo asks before every merge. */
 const toShip = (s: Shipping, rules: Rules): Lane => {
-  const shipping: Shipping = { brief: s.brief, pr: s.pr, round: s.round, opens: s.opens, sha: s.sha, judged: s.judged };
+  const shipping: Shipping = { brief: s.brief, pr: s.pr, round: s.round, opens: s.opens, sha: s.sha, judged: s.judged, ...(s.asIs && { asIs: true }) };
   return rules.askBeforeShip ? { _tag: "AwaitShipOk", ...shipping, reasons: [] } : { _tag: "Ship", ...shipping, approved: false };
 };
 
@@ -450,7 +483,7 @@ export type Step = Lane["_tag"];
 export const start: Lane = { _tag: "Triage", answers: [] };
 
 export type Rules = {
-  /** Fix rounds before a person is asked, as tea's `rounds_spent` (machine.ts:577): each resume gives one more. */
+  /** Fix rounds before the lane stops and the owner chooses, as tea's `rounds_spent` (machine.ts:577). */
   readonly rounds: number;
   /** Ask a person before merging, even when checks and review pass. */
   readonly askBeforeShip: boolean;
@@ -476,8 +509,8 @@ type Looping = { readonly brief: Brief; readonly pr: number | null; readonly rou
 /** A loop as a step hands it on: after Publish there is no task left (`task` missing means null). */
 type LoopFrom = Omit<Looping, "task"> & { readonly task?: number | null };
 
-/** Back to the checks, keeping the loop's count and history. */
-const checkAgain = (lane: LoopFrom, brief: Brief = lane.brief): Lane => ({
+/** Back to the checks, keeping the loop's count and history. An earlier yes to the work as it is ends here (`stillTaken`). */
+const checkAgain = (lane: LoopFrom, brief: Brief = lane.brief): Extract<Lane, { _tag: "Check" }> => ({
   _tag: "Check",
   brief,
   pr: lane.pr,
@@ -486,27 +519,87 @@ const checkAgain = (lane: LoopFrom, brief: Brief = lane.brief): Lane => ({
   task: lane.task ?? null,
 });
 
+/** Back to the checks on the same commit, for a reason outside the work: the owner's yes to it as it is, if any, still holds. */
+const stillTaken = (lane: LoopFrom & { readonly taken?: string; readonly asIs?: true; readonly sha?: string }): Lane => {
+  const taken = lane.asIs ? lane.sha : lane.taken;
+  return { ...checkAgain(lane), ...(taken !== undefined && { taken }) };
+};
+
 /** The done-when ids a review judges: one task's, or every line when `task` is null. Pure. */
 export const judgedIds = (brief: Brief, task: number | null): ReadonlyArray<string> =>
   task === null ? brief.criteria.map((c) => c.id) : (brief.tasks[task]?.criteria ?? []);
 
-const fix = (lane: LoopFrom, problem: Problem, rules: Rules): Lane => {
+/** A stop on red checks or CI: one point, which breaks a normal run. */
+const redStop = (what: string): Stop => ({ mergeable: false, left: [{ text: `${what} still fail`, breaks: true }] });
+
+/** A stop on a failed review of `sha`, where the checks had passed. */
+const reviewStop = (sha: string, findings: ReadonlyArray<string>, breaks: ReadonlyArray<boolean> = []): Stop => ({
+  mergeable: true,
+  sha,
+  left: findings.map((text, i) => ({ text, breaks: breaks[i] ?? null })),
+});
+
+/**
+ * A fix round for `problem`, or Parked when the rounds are spent or fixing has stalled. `stop`: what the owner then
+ * chooses on; null for a conflict with main, which is not failing work, so a plain resume goes on.
+ */
+const fix = (lane: LoopFrom, problem: Problem, rules: Rules, stop: Stop | null): Lane => {
   const opens = [...lane.opens, { from: problem.from, open: openOf(problem) }];
   const fixing: Resumable = { _tag: "Fix", brief: lane.brief, pr: lane.pr, round: lane.round + 1, opens, task: lane.task ?? null, problem };
   const next: Resumable =
     rules.testsFirst && fixing.problem.from === "review" ? { _tag: "TestFindings", fixing: { ...fixing, problem: fixing.problem }, redo: null } : fixing;
-  if (fixing.round > rules.rounds) return { _tag: "Parked", reason: `rounds spent: the build and ${rules.rounds} fixes, and it still fails. Resume for one more round, or close it.`, from: next };
+  const parked = (why: string, resume: string): Lane =>
+    stop === null ? { _tag: "Parked", reason: `${why} ${resume}`, from: next } : { _tag: "Parked", reason: why, from: next, stop };
+  if (fixing.round > rules.rounds)
+    return parked(`rounds spent: the build and ${rules.rounds} ${rules.rounds === 1 ? "fix" : "fixes"}, and it still fails.`, "Resume for one more round, or close it.");
   if (stalled(opens)) {
     const counts = opens.filter((o) => o.from === problem.from).map((o) => o.open);
     const where = { review: "review", main: "merge with main", checks: "checks", ci: "GitHub CI" }[problem.from];
-    return {
-      _tag: "Parked",
-      reason: `fixing has stalled: the ${where} left ${counts.join(", ")} open over its rounds, with no new lowest in the last two. Resume to give it one more round.`,
-      from: next,
-    };
+    return parked(
+      `fixing has stalled: the ${where} left ${counts.join(", ")} open over its rounds, with no new lowest in the last two.`,
+      "Resume to give it one more round.",
+    );
   }
   return next;
 };
+
+type Parked = Extract<Lane, { _tag: "Parked" }>;
+
+/** The fix round a stop holds back; null when the lane did not park at one. */
+const heldFix = (lane: Parked): Extract<Lane, { _tag: "Fix" }> | null => {
+  if (lane.stop === undefined) return null;
+  return lane.from._tag === "TestFindings" ? lane.from.fixing : lane.from._tag === "Fix" ? lane.from : null;
+};
+
+/** The plan's tasks no builder has started, at a stop on an earlier task's work, with each one's number from 1. Pure. */
+export const unbuiltOf = (lane: Parked): ReadonlyArray<{ readonly n: number; readonly title: string }> => {
+  const held = heldFix(lane);
+  if (held === null || held.task === null) return [];
+  const from = held.task + 1;
+  return held.brief.tasks.slice(from).map((t, i) => ({ n: from + i + 1, title: t.title }));
+};
+
+/** Why these done-when lines cannot be cut at this stop, or null when they can. Pure. */
+export const cutProblem = (lane: Parked, drop: ReadonlyArray<string>): string | null => {
+  const held = heldFix(lane);
+  if (held === null) return "the scope can be cut only when the fix rounds are spent or fixing has stalled";
+  const ids = held.brief.criteria.map((c) => c.id);
+  const unknown = drop.filter((id) => !ids.includes(id));
+  if (unknown.length) return `${unknown.join(", ")}: not one of the done-when ids (${ids.join(", ")})`;
+  if (ids.every((id) => drop.includes(id))) return "that drops every done-when line; close the lane instead";
+  return null;
+};
+
+/** The brief without the dropped lines. A task not built yet that loses all its lines goes too. Pure. */
+const withoutLines = (brief: Brief, drop: ReadonlyArray<string>, task: number | null): Brief => ({
+  ...brief,
+  criteria: brief.criteria.filter((c) => !drop.includes(c.id)),
+  tasks: brief.tasks.flatMap((t, i) => {
+    const criteria = t.criteria.filter((id) => !drop.includes(id));
+    const unbuilt = task !== null && i > task;
+    return unbuilt && t.criteria.length > 0 && criteria.length === 0 ? [] : [{ ...t, criteria }];
+  }),
+});
 
 /** The fix round, with the test writer's tests for its findings. Pure. */
 const withTests = (fixing: Fixing, tests: { readonly sha: string; readonly files: ReadonlyArray<string> }): Lane => ({
@@ -680,10 +773,18 @@ const transition = (lane: Lane, event: Event, rules: Rules, legacyFoundIds: bool
       return refuse();
     }
     case "Check":
-      if (event._tag === "ChecksPassed") return { ...lane, _tag: rules.mutation ? "Mutate" : "Review", sha: event.sha };
-      if (event._tag === "ChecksFailed") return fix(lane, { from: "checks", output: event.output }, rules);
-      if (event._tag === "CaughtUp") return lane;
-      if (event._tag === "MainConflicts") return fix(lane, { from: "main", files: event.files }, rules);
+      if (event._tag === "ChecksPassed") {
+        const { taken, ...loop } = lane;
+        if (taken !== event.sha) return { ...loop, _tag: rules.mutation ? "Mutate" : "Review", sha: event.sha };
+        const shipping = { brief: lane.brief, round: lane.round, opens: lane.opens, sha: event.sha, judged: [], asIs: true } as const;
+        return lane.pr === null ? { _tag: "Publish", ...shipping } : toShip({ ...shipping, pr: lane.pr }, rules);
+      }
+      if (event._tag === "ChecksFailed") return fix(lane, { from: "checks", output: event.output }, rules, redStop("the checks"));
+      // Main merged in, cleanly: the work the owner took is still that work.
+      if (event._tag === "CaughtUp") return lane.taken === undefined ? lane : { ...lane, taken: event.sha };
+      if (event._tag === "MainConflicts") return fix(lane, { from: "main", files: event.files }, rules, null);
+      // Someone pushed after the owner took the work as it is: that yes was not for this commit.
+      if (event._tag === "HeadMoved" && lane.taken !== undefined) return checkAgain(lane);
       return refuse();
     case "Mutate":
       if (event._tag === "HeadMoved") return checkAgain(lane);
@@ -720,7 +821,7 @@ const transition = (lane: Lane, event: Event, rules: Rules, legacyFoundIds: bool
       if (event._tag === "HeadMoved") return checkAgain(lane);
       if (event._tag !== "ReviewPassed" && event._tag !== "ReviewFailed") return refuse();
       const after = (lane: Extract<Lane, { _tag: "Review" }>): Lane => {
-        if (event._tag === "ReviewFailed") return fix(lane, { from: "review", findings: event.findings }, rules);
+        if (event._tag === "ReviewFailed") return fix(lane, { from: "review", findings: event.findings }, rules, reviewStop(lane.sha, event.findings, event.breaks));
         if (event.sha !== lane.sha) return checkAgain(lane);
         if (lane.task !== null)
           return lane.task < buildsOf(lane.brief) - 1
@@ -736,13 +837,15 @@ const transition = (lane: Lane, event: Event, rules: Rules, legacyFoundIds: bool
       const reviewed = found.length ? { ...lane, brief: withFoundIn(lane.brief, found, lane.task, first) } : lane;
       const then = after(reviewed);
       if (!event.disputes) return then;
-      const findings = event._tag === "ReviewFailed" ? event.findings : [];
-      return { _tag: "AwaitDecision", disputes: event.disputes, then, review: reviewed, findings };
+      const { findings, breaks = [] } = event._tag === "ReviewFailed" ? event : { findings: [] };
+      return { _tag: "AwaitDecision", disputes: event.disputes, then, review: reviewed, findings, breaks };
     }
     case "AwaitDecision":
       if (event._tag === "DecisionKept") return lane.then;
-      if (event._tag === "DecisionChanged")
-        return fix(lane.review, { from: "review", findings: [...lane.findings, `The owner changed a decision the review questioned: ${event.note}`] }, rules);
+      if (event._tag === "DecisionChanged") {
+        const findings = [...lane.findings, `The owner changed a decision the review questioned: ${event.note}`];
+        return fix(lane.review, { from: "review", findings }, rules, reviewStop(lane.review.sha, findings, lane.breaks));
+      }
       return refuse();
     case "Fix":
       return event._tag === "Fixed"
@@ -759,8 +862,10 @@ const transition = (lane: Lane, event: Event, rules: Rules, legacyFoundIds: bool
       return refuse();
     case "Ship":
       if (event._tag === "Merged") return { _tag: "Done", pr: lane.pr, sha: event.sha };
-      if (event._tag === "HeadMoved" || event._tag === "MainMoved") return checkAgain(lane);
-      if (event._tag === "CiFailed") return event.sha === lane.sha ? fix(lane, { from: "ci", output: event.output }, rules) : checkAgain(lane);
+      if (event._tag === "HeadMoved") return checkAgain(lane);
+      if (event._tag === "MainMoved") return stillTaken(lane);
+      if (event._tag === "CiFailed")
+        return event.sha === lane.sha ? fix(lane, { from: "ci", output: event.output }, rules, redStop("GitHub's CI checks")) : checkAgain(lane);
       if (event._tag === "MergeAsked" && !lane.approved) {
         const { approved: _, ...shipping } = lane;
         return { ...shipping, _tag: "AwaitShipOk", reasons: event.reasons };
@@ -776,11 +881,16 @@ const transition = (lane: Lane, event: Event, rules: Rules, legacyFoundIds: bool
       // Parked because the builder changed nothing: the owner may go on with the work as it is (tea).
       if (event._tag === "WentOn" && lane.goOn === true && from._tag === "Build")
         return apply(from, from.task === buildsOf(from.brief) - 1 ? { _tag: "Built" } : { _tag: "TaskBuilt" }, rules);
+      const held = heldFix(lane);
+      if (event._tag === "TakenAsIs" && held !== null && lane.stop?.mergeable) return { ...checkAgain(held), taken: lane.stop.sha };
+      // One fix round on the work already there, with no test writer: the cut spends any rounds a stall left.
+      if (event._tag === "ScopeCut" && held !== null && cutProblem(lane, event.drop ?? []) === null)
+        return { ...held, brief: withoutLines(held.brief, event.drop ?? [], held.task), round: Math.max(held.round, rules.rounds), cut: true };
       if (event._tag !== "Resumed") return refuse();
       if (event.recheck !== true) return from;
       // Parked from TestFindings has no top-level round; the fix round under it does (tea-style recheck).
       if (from._tag === "TestFindings") return checkAgain(from.fixing);
-      return "round" in from ? checkAgain({ pr: null, task: null, ...from }) : refuse();
+      return "round" in from ? stillTaken({ pr: null, task: null, ...from }) : refuse();
     }
     case "Done":
     case "Closed":
@@ -847,5 +957,5 @@ export const personEvents = {
   AwaitExamOk: ["ExamApproved", "ExamRedo"],
   AwaitTestsOk: ["TestsOk", "TestsRedo"],
   AwaitMutantsOk: ["MutantsLive", "MutantsRedo"],
-  Parked: ["Resumed", "MutantsLive", "WentOn"],
+  Parked: ["Resumed", "MutantsLive", "WentOn", "TakenAsIs", "ScopeCut"],
 } as const satisfies Partial<Record<Step, ReadonlyArray<EventTag>>>;
