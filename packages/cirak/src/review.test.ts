@@ -68,6 +68,7 @@ describe("eventOfReview", () => {
     wants: "E160B keeps its B",
     seen: "ran",
     blocking: true,
+    breaks: source === "criterion" ? "line" : source === "decision" ? null : "run",
     ...more,
   });
   const review = (form: object) => eventOfReview(form, sha, brief);
@@ -82,7 +83,7 @@ describe("eventOfReview", () => {
     });
   });
 
-  it("fails on a failed row, keeps every row's grade, and makes each finding no line covers a line of its own", () => {
+  it("fails on a failed row, keeps every row's grade, and adds no done-when line for a finding no line covers", () => {
     const answer = review({
       rows: [pass("c1"), { ...pass("c2"), grade: "fail", where: [] }],
       findings: [found("criterion", "c2", { at: null, fault: "no test", wants: "a test fails without the change" }), found("check", "bug")],
@@ -100,7 +101,6 @@ describe("eventOfReview", () => {
           { id: "c1", version: 1, grade: "pass" },
           { id: "c2", version: 1, grade: "fail" },
         ],
-        found: ["E160B keeps its B"],
         skipped: ["the iPad layout — no simulator"],
       },
     });

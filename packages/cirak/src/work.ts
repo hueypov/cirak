@@ -326,13 +326,16 @@ export const reviewPrOf = (event: Event, lane: Lane): number | null => {
   }
 };
 
-/** The one short line the issue gets in place of a review comment posted on `pr` at `url`. */
+/**
+ * What the issue gets in place of a review comment posted on `pr` at `url`: one short line, and under it a passed
+ * review's advice, which no fix round brings back. The list is the full comment's, so `rate` takes the same numbers.
+ */
 export const issueLineOf = (event: Event, lane: Lane, pr: number, url: string): string => {
   const on = `on [#${pr}](${url})`;
   const line = (() => {
     switch (event._tag) {
       case "ReviewPassed":
-        return `Review passed at ${short(event.sha)}${event.advice?.length ? `: ${event.advice.length} advice` : ""}, ${on}.`;
+        return `Review passed at ${short(event.sha)}${event.advice?.length ? `: ${event.advice.length} advice` : ""}, ${on}.${event.advice?.length ? adviceBlock(event.advice) : ""}`;
       case "ReviewFailed":
         return `Review failed at ${short(event.sha)}: ${event.findings.length} findings, ${on}.`;
       case "ExamReviewed":
@@ -352,8 +355,10 @@ export const issueLineOf = (event: Event, lane: Lane, pr: number, url: string): 
         ? `\n\nNeeds you: the review questions a decision you made (details ${on}). Say in your chat which stands.`
         : "";
   const round = "round" in lane && lane.round > 0 ? ` (fix round ${lane.round})` : "";
-  const end = round === "" ? "" : parked !== "" ? `\n${round}` : round;
-  return `**çırak** · ${line}${parked}${end}`;
+  const body = `${line}${parked}`;
+  // On its own last line under a longer body, so it never sticks to the last piece of advice.
+  const end = round !== "" && body.includes("\n") ? `\n${round}` : round;
+  return `**çırak** · ${body}${end}`;
 };
 
 /**

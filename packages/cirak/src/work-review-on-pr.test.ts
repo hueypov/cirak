@@ -121,7 +121,7 @@ describe("review results go on the PR", () => {
     expect(line).toContain(onPr[0]!.url);
   });
 
-  it("p3: a passed review with 2 pieces of advice goes in full on PR #12, with one short passed line on the issue linking to it", async () => {
+  it("p3: a passed review with 2 pieces of advice goes in full on PR #12, with a passed line on the issue that links to it and lists the advice", async () => {
     const advice = ["split the long function", "rename the flag"];
     const passed: Event = { _tag: "ReviewPassed", sha: SHA, advice };
     const { value, posted } = await run(moveOnce(reviewWithPr, passed));
@@ -134,7 +134,7 @@ describe("review results go on the PR", () => {
     expect(onIssue).toHaveLength(1);
     expect(onIssue[0]!.body).toMatch(/pass/i);
     expect(onIssue[0]!.body).toContain(onPr[0]!.url);
-    for (const a of advice) expect(onIssue[0]!.body).not.toContain(a);
+    expect(onIssue[0]!.body).toContain(`\n1. ${advice[0]}\n2. ${advice[1]}`);
   });
 
   it("p4: checks passed, a failed review, then a fix leave three issue comments in order, the second the short review line", async () => {

@@ -9,8 +9,9 @@
  *   skipped   what the reviewer did not look at, and why
  *   gaps      what the brief or the repo's notes left unclear, and what the reviewer did (tea's `gaps`)
  *
- * A finding no line covers becomes a line of its own (criteria.ts, `withFound`). A finding against an owner's decision
- * fails nothing: the owner hears both sides and says which stands.
+ * A finding blocks only when it is one of three kinds (`BREAKS`): a done-when line not met, a normal run that breaks, or
+ * accepted work lost. Every other finding is advice, and no finding adds a done-when line (ADR 0003, issue #93). A
+ * finding against an owner's decision fails nothing: the owner hears both sides and says which stands.
  *
  * The reviewer is a different session from the builder, sees the code at the head in its own folder, and can only
  * read: Read, Grep, Glob. It never approves on GitHub; code keeps its verdict on the lane.
@@ -190,6 +191,9 @@ const FormRow = Schema.Struct({
 
 const SOURCES = ["criterion", "check", "deviation", "rule", "decision"] as const;
 
+/** The kinds of finding that block: a done-when line not met, a normal run that breaks, accepted work lost (ADR 0003). */
+const BREAKS = ["line", "run", "work"] as const;
+
 const Found = Schema.Struct({
   kind: Schema.Literals(KINDS),
   source: Schema.Literals(SOURCES),
@@ -201,6 +205,8 @@ const Found = Schema.Struct({
   wants: Schema.String,
   seen: Schema.NullOr(Schema.Literals(["ran", "read"])),
   blocking: Schema.Boolean,
+  // The runner requires it. Read as optional, so a form from before it still fits: missing counts as null.
+  breaks: Schema.optionalKey(Schema.NullOr(Schema.Literals(BREAKS))),
 });
 
 const Skipped = Schema.Struct({ what: Schema.String, why: Schema.String });
@@ -256,8 +262,9 @@ export const reviewForm = {
           wants: { type: "string" },
           seen: { anyOf: [{ type: "string", enum: ["ran", "read"] }, { type: "null" }] },
           blocking: { type: "boolean" },
+          breaks: { anyOf: [{ type: "string", enum: [...BREAKS] }, { type: "null" }] },
         },
-        required: ["kind", "source", "ref", "file", "fault", "at", "proof", "wants", "seen", "blocking"],
+        required: ["kind", "source", "ref", "file", "fault", "at", "proof", "wants", "seen", "blocking", "breaks"],
         additionalProperties: false,
       },
     },
@@ -336,6 +343,12 @@ const fromOf = (f: Form["findings"][number]): From => {
 };
 
 /**
+ * Whether a finding blocks: the reviewer marks it so and names one of the three kinds. One against an owner's decision
+ * needs no kind: it fails nothing, and goes to the owner as a dispute. Pure.
+ */
+const blocks = (f: Form["findings"][number]): boolean => f.blocking && (f.source === "decision" || (f.breaks ?? null) !== null);
+
+/**
  * Every reason a form does not hold together against the brief, one sentence each (tea's `formProblems`). This is
  * about the form, never about whether the review is right. Pure.
  */
@@ -346,7 +359,7 @@ export const formProblems = (form: Form, brief: Brief): ReadonlyArray<string> =>
     const count = form.rows.filter((r) => r.id === id).length;
     if (count !== 1) problems.push(count === 0 ? `${id} has no row.` : `${id} has ${count} rows.`);
   }
-  const fromLine = (id: string) => form.findings.filter((f) => f.source === "criterion" && f.ref.trim() === id && f.blocking).length;
+  const fromLine = (id: string) => form.findings.filter((f) => f.source === "criterion" && f.ref.trim() === id && blocks(f)).length;
   for (const row of form.rows) {
     if (!ids.includes(row.id)) problems.push(`row ${row.id} is not a done-when id (${ids.join(", ")}).`);
     if (row.where.some(badPlace)) problems.push(`the row for ${row.id} names lines that are not lines.`);
@@ -354,7 +367,7 @@ export const formProblems = (form: Form, brief: Brief): ReadonlyArray<string> =>
     if (row.grade === "pass" && row.where.length === 0) problems.push(`${row.id} passes with nothing in where: point to the lines that meet it.`);
     if (row.grade === "pass" && row.limit !== null)
       problems.push(`${row.id} passes with a limit (${JSON.stringify(row.limit)}). A limit is never a pass: grade it fail, with a finding for what is not met, or unseen.`);
-    if (row.grade === "fail" && fromLine(row.id) === 0) problems.push(`${row.id} is graded fail, and needs a finding that blocks saying what has to change.`);
+    if (row.grade === "fail" && fromLine(row.id) === 0) problems.push(`${row.id} is graded fail, and needs a finding that blocks (\`blocking\` true, and \`breaks\` not null) saying what has to change.`);
     if (row.grade === "pass" && fromLine(row.id) > 0) problems.push(`${row.id} is graded pass, and a finding comes from it.`);
   }
   const owed = brief.rubrics.map((r) => r.kind);
@@ -429,7 +442,7 @@ export const readSheet = (form: unknown, brief: Brief): { readonly value: Sheet 
       proof: f.proof.trim(),
       wants: f.wants.trim(),
       seen: f.seen,
-      blocking: f.blocking,
+      blocking: blocks(f),
     };
     const key = JSON.stringify([finding.kind, finding.from, finding.at?.file ?? null, finding.fault.toLowerCase().replace(/\s+/g, " ")]);
     const kept = findings.get(key);
@@ -448,10 +461,10 @@ export const readSheet = (form: unknown, brief: Brief): { readonly value: Sheet 
 
 /**
  * The verdict, worked out from the sheet by code (tea's `verdictOf`, `criteriaOf`, `rowsOf`): a failed row, or a
- * blocking finding not against a decision, sends the work to a fix round. The reviewer's `blocking: false` points
- * become advice, including a non-blocking note on an owner decision (ratings never soften this). A blocking point
- * against a decision goes to the owner as a dispute. Each blocking finding no line covers becomes a line of its own.
- * With none, a row nobody could see stops for the owner. Otherwise it passes, at each line's current version. Pure.
+ * blocking finding not against a decision, sends the work to a fix round. Findings that do not block (`blocks`) become
+ * advice, including a non-blocking note on an owner decision (ratings never soften this). A blocking point against a
+ * decision goes to the owner as a dispute. No finding adds a done-when line, unlike tea (ADR 0003). With no blocking
+ * finding, a row nobody could see stops for the owner. Otherwise it passes, at each line's current version. Pure.
  */
 export const verdictOf = (sheet: Sheet, sha: string, brief: Pick<Brief, "criteria" | "decisions">): Event => {
   const against = sheet.findings.filter((f) => f.from.source === "decision" && f.blocking);
@@ -469,14 +482,13 @@ export const verdictOf = (sheet: Sheet, sha: string, brief: Pick<Brief, "criteri
   };
   const [first, ...rest] = blocking.map(findingText);
   if (first !== undefined) {
-    const found = [...new Set(blocking.filter((f) => f.from.source !== "criterion").map((f) => f.wants))];
     const rows = brief.criteria.flatMap((c) => {
       const row = sheet.rows.find((r) => r.id === c.id);
       if (!row || row.grade === "unseen") return [];
       const held = blocking.some((f) => f.from.source === "criterion" && f.from.id === c.id);
       return [{ id: c.id, version: c.version, grade: row.grade === "pass" && !held ? ("pass" as const) : ("fail" as const) }];
     });
-    return { _tag: "ReviewFailed", sha, findings: [first, ...rest], rows, ...(found.length ? { found } : {}), ...extra };
+    return { _tag: "ReviewFailed", sha, findings: [first, ...rest], rows, ...extra };
   }
   const unseen = sheet.rows.filter((r) => r.grade === "unseen");
   if (unseen.length)

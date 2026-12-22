@@ -84,7 +84,7 @@ describe("a finding's words, trimmed", () => {
   it("a failed row backed by a blocking finding whose ref has spaces round it is accepted", () => {
     const form = {
       rows: [row("c1"), row("c2", "fail")],
-      findings: [point({ source: "criterion", ref: " c2 ", fault: "the comment does not name the operator", wants: "the comment names the operator", blocking: true })],
+      findings: [point({ source: "criterion", ref: " c2 ", fault: "the comment does not name the operator", wants: "the comment names the operator", blocking: true, breaks: "line" })],
       skipped: [],
       gaps: [],
     } as unknown as Form;
@@ -106,12 +106,12 @@ describe("a finding's words, trimmed", () => {
     expect(answer.event.advice ?? []).toHaveLength(1);
   });
 
-  it("two blocking findings that want the same thing, one with spaces round it, add that want once", () => {
+  it("two blocking findings that want the same thing, one with spaces round it, are both kept and add no done-when line", () => {
     const form = {
       rows: [row("c1"), row("c2")],
       findings: [
-        point({ ref: "bug", fault: "the lease never expires", wants: "an expired lease frees the lane at once", blocking: true }),
-        point({ ref: "bug", fault: "the lease timer is never started", wants: " an expired lease frees the lane at once ", blocking: true }),
+        point({ ref: "bug", fault: "the lease never expires", wants: "an expired lease frees the lane at once", blocking: true, breaks: "run" }),
+        point({ ref: "bug", fault: "the lease timer is never started", wants: " an expired lease frees the lane at once ", blocking: true, breaks: "run" }),
       ],
       skipped: [],
       gaps: [],
@@ -121,6 +121,8 @@ describe("a finding's words, trimmed", () => {
     if (!("event" in answer)) return;
     expect(answer.event._tag).toBe("ReviewFailed");
     if (answer.event._tag !== "ReviewFailed") return;
-    expect(answer.event.found ?? []).toEqual(["an expired lease frees the lane at once"]);
+    expect(answer.event.findings).toHaveLength(2);
+    for (const f of answer.event.findings) expect(f.endsWith("wants: an expired lease frees the lane at once")).toBe(true);
+    expect(answer.event).not.toHaveProperty("found");
   });
 });

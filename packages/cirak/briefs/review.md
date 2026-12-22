@@ -57,9 +57,16 @@ If you think a decision is wrong, you may say so: write a finding whose `source`
 Read and think freely first. Read the diff, open the files around it, follow what calls what, and read the tests. Do not fill the form as you go. Fill it once, at the very end, when you know what you think.
 
 <!-- why: tea's review brief says each finding blocks and to leave out what does not (programs/pipeline/briefs/review.md:112), and counts a test that does not check its Property as a finding (:72). çırak goes past that: a point is a finding only when the code is wrong or a done-when line is not met by behavior; a stricter test while the behavior is right is advice (`blocking: false`). Owner decision 2026-12-19 on issue #62. -->
-A point is a finding only when the code is wrong, or a done-when line is not met by behavior. A test that could be stricter while the behavior is right is advice, not a finding. So are wording, notes, nits, out-of-scope points, and edge cases the real inputs never produce. Mark those `blocking: false`.
+<!-- why: in tea every finding blocks, and one that no criterion covers becomes a criterion. çırak goes past that: only three kinds block, and no finding adds a done-when line, or reviews do not end. Owner decision 2026-12-22 on issue #93 (ADR 0003). -->
+A point is a finding that blocks only when it is one of these three:
 
-The rows are not the whole job. A change can meet every criterion and still be wrong. So look for these in every change:
+- **A done-when line is not met** by behavior.
+- **A normal run breaks**: an input or step a person would really give goes wrong.
+- **Accepted work is lost**: something already accepted is gone.
+
+Everything else is advice: it gets no fix round and no test. That covers a broken repo rule, a weaker or missing test, a rare timing case, wording, notes, nits, out-of-scope points, and edge cases the real inputs never produce, unless the point is also one of the three. Mark advice `blocking: false`.
+
+The rows are not the whole job. A change can meet every criterion and still break a normal run or lose accepted work. So look for these in every change. What you find blocks only when it is one of the three kinds. The rest is advice:
 
 <!-- why: çırak's rubrics add a `bug` check that tea's do not have; a finding for a bug no row names goes under it (ADR 0003). -->
 - **Bugs a person would hit.** Name a concrete input and what comes out. Try what a user would try first, and what they would try next.
@@ -127,7 +134,7 @@ Do not raise these again. The owner already rated them noise.
 `rows`: one for every criterion, by its id.
 
 - `pass`: the whole criterion is met. `where`: the lines. `says`: how you know. `limit`: null. If part is not met, it is a `fail`. If you could not see part, it is `unseen`.
-- `fail`: it is not met. `where`: the lines, or empty when what it asks for is not there. It needs a blocking finding.
+- `fail`: it is not met. `where`: the lines, or empty when what it asks for is not there. It needs a finding from that criterion with `blocking: true` and `breaks: "line"`.
 - `unseen`: you could not see what you needed. Never fail a row because you could not look.
 
 `findings`: what must change before this can land, and advice that does not. A finding against a decision goes to the person and blocks nothing.
@@ -143,8 +150,13 @@ Do not raise these again. The owner already rated them noise.
 - `seen`: `ran` if you ran it and saw it, `read` if you worked it out by reading. A `read` finding also says what run would settle it.
 - `wants`: what must be true for it to close, not how to write the fix.
 <!-- why: tea's brief says each finding blocks (programs/pipeline/briefs/review.md:112) and has no `blocking` field; tea's SOFT list is only in an unused study path (frozen/packages/pipeline/src/verdict.ts:220-256). çırak requires an explicit `blocking` boolean and does not guess from soft words (issue #62, owner decision 2026-12-19). -->
-- `blocking`: `true` when the point must be fixed before this can land; `false` for advice (stricter tests while behavior is right, wording, nits, out-of-scope, edge cases the real inputs never produce).
-- A finding against a decision (`source: "decision"`) is `blocking: true`: it goes to the person, who keeps the decision or changes it. A remark about a decision that needs no answer is `blocking: false`.
+- `blocking`: `true` when the point is one of the three kinds that block, so it must be fixed before this can land; `false` for advice, which is everything else.
+<!-- why: tea has no such field. The reviewer must name the kind, and code takes a finding with none as advice (review.ts `blocks`; issue #93, owner decision 2026-12-22). -->
+- `breaks`: which of the three kinds it is, or null for advice. Code takes a `blocking: true` finding with null here as advice.
+  - `"line"`: a done-when line is not met. Its `source` is `"criterion"`, and that line's row is a `fail`.
+  - `"run"`: a normal run breaks. `proof` gives the input a person would really give, and what came out.
+  - `"work"`: accepted work is lost. `proof` names what was already accepted and is now gone.
+- A finding against a decision (`source: "decision"`) is `blocking: true` with `breaks: null`: it goes to the person, who keeps the decision or changes it. It is the one finding that needs no kind. A remark about a decision that needs no answer is `blocking: false`.
 
 `skipped`: what you did not look at, and why.
 

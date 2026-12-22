@@ -36,8 +36,8 @@ describe("advice never weakens a real finding", () => {
   it("p1: a duplicate advice entry never cancels a blocking finding, in either order, and a failed line never passes", () => {
     const same = { source: "criterion", ref: "c1", fault: "the lease never expires", proof: "ran it past the lease", wants: "an expired lease frees the lane", seen: "ran" };
     const orders = [
-      [point({ ...same, blocking: false }), point({ ...same, blocking: true })],
-      [point({ ...same, blocking: true }), point({ ...same, blocking: false })],
+      [point({ ...same, blocking: false }), point({ ...same, blocking: true, breaks: "line" })],
+      [point({ ...same, blocking: true, breaks: "line" }), point({ ...same, blocking: false })],
     ];
     for (const [i, findings] of orders.entries()) {
       const form = { rows: [row("c1", "fail"), row("c2"), row("c3")], findings, skipped: [], gaps: [] };
