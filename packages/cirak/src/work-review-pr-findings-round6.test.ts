@@ -183,8 +183,8 @@ describe("review on the PR: round 6 findings", () => {
     const onIssue = comments.filter((c) => c.n === ISSUE);
     expect(onPr).toHaveLength(1);
     expect(onIssue).toHaveLength(1);
-    expect(onIssue[0]!.body).toContain(onPr[0]!.url);
-    expect(onIssue[0]!.body).not.toContain("]()");
+    const targets = [...onIssue[0]!.body.matchAll(/\]\(([^)]*)\)/g)].map((m) => m[1]);
+    expect(targets).toEqual([onPr[0]!.url]);
   });
 
   it("p5: through the real GitHub adapter, an empty html_url for the PR comment sends the full review to the issue", async () => {

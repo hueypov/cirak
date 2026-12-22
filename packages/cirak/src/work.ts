@@ -95,6 +95,17 @@ const labelOf = (lane: Lane): string => {
 
 const short = (sha: string) => sha.slice(0, 7);
 const numbered = (lines: ReadonlyArray<string>, from = 0) => lines.map((line, i) => `${from + i + 1}. ${line}`).join("\n");
+/**
+ * As `numbered`, with an item's later lines indented to its text, so a code fence it leaves open ends with the item and
+ * hides nothing after it.
+ */
+const numberedNested = (lines: ReadonlyArray<string>) =>
+  lines
+    .map((line, i) => {
+      const marker = `${i + 1}. `;
+      return `${marker}${line.replace(/\n/g, `\n${" ".repeat(marker.length)}`)}`;
+    })
+    .join("\n");
 /** The rating invite for a numbered list: it names only the numbers `rate` accepts (bracketed rubric checks), or is empty. */
 const rateInvite = (lines: ReadonlyArray<string>, from = 0): string => {
   const rateable = lines.flatMap((line, i) => (ruleOf(line) !== null ? [from + i + 1] : []));
@@ -218,6 +229,15 @@ const parkedWords = (lane: Parked, listed: boolean): string =>
     ? "\n\nNeeds you: say **resume** in your chat when it can go on."
     : `\n\nNeeds you. Stopped: ${lane.reason}\n\n${stopWords(lane, lane.stop, listed)}`;
 
+/** The ask on the issue line of a review on a PR, or empty: short, since the full comment on the PR says the rest. */
+const issueAsk = (lane: Lane): string => {
+  if (lane._tag === "AwaitDecision") return " Needs you: the review questions a decision you made. Say in your chat which stands.";
+  if (lane._tag !== "Parked") return "";
+  if (lane.stop === undefined) return " Needs you: say **resume** in your chat when it can go on.";
+  const names = choicesOf(lane.stop).map((c) => `**${c.name}**`);
+  return ` Needs you. Stopped: ${lane.reason} Choose in your chat: ${names.slice(0, -1).join(", ")} or ${names.at(-1)}.`;
+};
+
 /** The one comment each event leaves on the issue, so its history stays there. */
 export const commentOf = (event: Event, lane: Lane): string => {
   const line = (() => {
@@ -237,7 +257,7 @@ export const commentOf = (event: Event, lane: Lane): string => {
       case "ExamLanded":
         return `Rule changes written and opened as #${event.pr}:\n${event.files.map((f) => `- ${f}`).join("\n")}\n\nThey merge first, before any test or code. Checking and reviewing them before you read them.`;
       case "ExamReviewed":
-        return `The checks and a review passed on the rule changes at ${short(event.sha)}.${event.advice?.length ? `\n\nAdvice, not blocking:\n${numbered(event.advice)}` : ""}\n\nRead #${lane._tag === "AwaitExamOk" ? lane.pr : "?"}, then say **ok** in your chat, or ask for **changes**.`;
+        return `The checks and a review passed on the rule changes at ${short(event.sha)}.${event.advice?.length ? `\n\nAdvice, not blocking:\n${numberedNested(event.advice)}` : ""}\n\nRead #${lane._tag === "AwaitExamOk" ? lane.pr : "?"}, then say **ok** in your chat, or ask for **changes**.`;
       case "ExamApproved":
         return "Rule changes approved. Checking and merging them.";
       case "ExamRedo":
@@ -388,15 +408,16 @@ export const reviewPrOf = (event: Event, lane: Lane): number | null => {
 };
 
 /**
- * What the issue gets in place of a review comment posted on `pr` at `url`: one short line, and under it a passed
- * review's advice, which no fix round brings back. The list is the full comment's, so `rate` takes the same numbers.
+ * What the issue gets in place of a review comment posted on `pr` at `url`: one line with the only link and,
+ * when the lane waits on the owner, the ask. Under it comes only a passed review's advice, which no fix round brings
+ * back. The list is the full comment's, so `rate` takes the same numbers.
  */
 export const issueLineOf = (event: Event, lane: Lane, pr: number, url: string): string => {
   const on = `on [#${pr}](${url})`;
   const line = (() => {
     switch (event._tag) {
       case "ReviewPassed":
-        return `Review passed at ${short(event.sha)}${event.advice?.length ? `: ${event.advice.length} advice` : ""}, ${on}.${event.advice?.length ? adviceBlock(event.advice) : ""}`;
+        return `Review passed at ${short(event.sha)}${event.advice?.length ? `: ${event.advice.length} advice` : ""}, ${on}.`;
       case "ReviewFailed":
         return `Review failed at ${short(event.sha)}: ${event.findings.length} findings, ${on}.`;
       case "ExamReviewed":
@@ -408,15 +429,9 @@ export const issueLineOf = (event: Event, lane: Lane, pr: number, url: string): 
         return `${event._tag}, ${on}.`;
     }
   })();
-  // The full comment, with the questioned decision, is on the PR; the issue still says the lane waits on the owner.
-  const parked =
-    lane._tag === "Parked"
-      ? parkedWords(lane, true)
-      : lane._tag === "AwaitDecision"
-        ? `\n\nNeeds you: the review questions a decision you made (details ${on}). Say in your chat which stands.`
-        : "";
+  const advice = event._tag === "ReviewPassed" && event.advice?.length ? adviceBlock(event.advice) : "";
   const round = "round" in lane && lane.round > 0 ? ` (fix round ${lane.round})` : "";
-  const body = `${line}${parked}`;
+  const body = `${line}${issueAsk(lane)}${advice}`;
   // On its own last line under a longer body, so it never sticks to the last piece of advice.
   const end = round !== "" && body.includes("\n") ? `\n${round}` : round;
   return `${OWN_COMMENT}${body}${end}`;
@@ -1803,8 +1818,9 @@ export const fixed = (t: Target, at: string, report: Report) =>
 
 /**
  * The event index of the review a rating should bind to: for a carried ReviewPassed, walk each `carried` SHA back to
- * the non-carried original, matching advice and judged so two reviews that shared a commit stay distinct. Null when the
- * origin cannot be found — never the copy itself. Pure.
+ * the non-carried original, matching advice and judged so two reviews that shared a commit stay distinct. A match must
+ * record a base, since `carryOf` carries no review without one; its value is not compared, because a carry has the new
+ * main's. Null when the origin cannot be found — never the copy itself. Pure.
  */
 const ratingAt = (events: ReadonlyArray<Event>, from: number): number | null => {
   let at = from;
@@ -1821,6 +1837,7 @@ const ratingAt = (events: ReadonlyArray<Event>, from: number): number | null => 
         i < at &&
         e._tag === "ReviewPassed" &&
         e.sha === carried &&
+        e.base !== undefined &&
         JSON.stringify(e.advice ?? []) === advice &&
         JSON.stringify(e.judged ?? []) === judged,
     );
