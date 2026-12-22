@@ -20,19 +20,25 @@ confirmed.
 
 ## Where checks run
 
-Without `checks.github`, GitHub handles merge CI. The usual pre-review checks still run.
+Without `checks.github`, the default branch decides. If it has a `.github/workflows` folder, the merge needs the
+local checks and the GitHub checks marked required for the PR, as with `required`. If it has none, the local checks
+alone decide, as with `none`. An optional GitHub check never holds the merge in either case.
+A head that no check passed is never merged. The usual pre-review checks still run.
 Run one command in the checkout and commit the settings and workflow moves together.
 The lane and `cirak check --pr N` use the settings committed on the default branch.
 
 | Command | What must pass |
 | --- | --- |
-| `cirak ci hosted` | GitHub CI, if present |
+| `cirak ci hosted` (removes `checks.github`) | With workflows, the same as `required`; with none, the same as `none` |
 | `cirak ci local --github every` | Local checks and every external GitHub check and status |
 | `cirak ci local --github required` | Local checks and the checks and statuses GitHub marks required for this PR |
 | `cirak ci local --github none` | Local checks alone |
 
-Both GitHub selections wait if nothing matches. With `none`, çırak skips GitHub check reads and moves
-workflows whose first line is `# cirak: managed` to `.cirak/workflows/`. Other modes restore them unchanged.
+With `every`, çırak waits if GitHub shows no check. With `required`, it stops for you if GitHub has no required check:
+after 2 minutes when nothing is running there, or after 8 minutes when something is. Then require a check on GitHub
+(branch protection), or set `checks.github` to `every` or `none`. `cirak/checks` never counts.
+
+With `none`, çırak skips GitHub check reads and moves workflows whose first line is `# cirak: managed` to `.cirak/workflows/`. Other modes restore them unchanged.
 Mutation and unmarked workflows stay active. If Git ignores the parked directory, force-add each moved
 file by name when staging the switch.
 

@@ -14,7 +14,7 @@ import { diagnosticOf, fileProblems, findingProperties, includedBy, loadBroke, r
 import { overviewOf } from "./overview.ts";
 import { addedLines } from "./exam.ts";
 import { checkHead, localAt } from "./local-checks.ts";
-import { type Ci, ciOf, githubVerdict, joinedVerdict, redText } from "./ci.ts";
+import { ciOf, githubVerdict, joinedVerdict, noneRequired, redNames, redText } from "./ci.ts";
 import { approvalOf, CODEOWNERS_FILES, ownerRulesOf } from "./codeowners.ts";
 import { examCriteria, examForm, examPrompt, examReasons, isRuleOf, readExam } from "./exam.ts";
 import { criteriaOf, listOf } from "./criteria.ts";
@@ -655,52 +655,67 @@ const untilHeadIs = (t: Target, pr: number, sha: string) =>
 /** How often, and how long, one `next` watches CI; the operator runs `next` again after that. */
 const CI_POLL = "20 seconds";
 const CI_WATCH_MS = 8 * 60_000;
-/** A repo with workflows that has no check run on the PR this long after it was pushed runs none on PRs. */
+/** GitHub may list a required check late. With none listed and nothing running this long into the watch, none will come. */
 const CI_START_MS = 2 * 60_000;
 
-/** One local run per watch. Only GitHub can make progress while we wait. */
+/** What one watch ended in. Only a check that passed gives Green: a head nothing checked waits or stops. */
+type Watched =
+  | { readonly _tag: "Green" }
+  | { readonly _tag: "Pending"; readonly names: ReadonlyArray<string> }
+  | { readonly _tag: "Red"; readonly output: string }
+  | { readonly _tag: "Stuck"; readonly reason: string };
+
+/** The end of the logs of the red checks called `names`, or nothing when GitHub does not give its check runs. */
+const redLogs = (t: Target, sha: string, names: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const runs = yield* (yield* Forge).checkRuns(t.repo, sha).pipe(Effect.orElseSucceed(() => []));
+    const ci = ciOf(runs.filter((run) => names.includes(run.name)));
+    return ci._tag === "Red" ? redText(t.root, t.repo, ci.failed) : "";
+  });
+
+/**
+ * Watches the local checks joined with the GitHub checks that count. With no `[checks] github`, a repo with workflows
+ * counts the required ones, and a repo with none has only its local checks. The caller has just fetched the default
+ * branch. One local run per watch: only GitHub can make progress while we wait.
+ */
 const watchCi = (t: Target, pr: number, sha: string) =>
   Effect.gen(function* () {
     const forge = yield* Forge;
-    const mode = t.config.github;
-    if (mode !== null) {
-      const run = yield* checkHead(t.root, t.repo, pr, sha, t.config);
-      if (run.statusWarning) yield* Effect.logWarning(run.statusWarning);
-      if (run.why) yield* Effect.logWarning(run.why);
-      const local = localAt([run], sha);
-      const started = Date.now();
-      for (;;) {
-        const evidence = mode === "none" || !forge.githubChecks ? null :
-          yield* forge.githubChecks(t.repo, pr, sha).pipe(Effect.orElseSucceed(() => null));
-        const github = mode === "none" ? null : githubVerdict(evidence, mode);
-        switch (joinedVerdict(local, github)) {
-          case "green": return { _tag: "Green" } satisfies Ci;
-          case "red": {
-            const failures = run.results.filter((r) => r.state === "red").map((r) => r.name);
-            if (github === "red") failures.push("GitHub checks on PR #" + pr);
-            return { _tag: "Red", failed: [], output: "Failed: " + failures.join(", ") } as const;
-          }
-          case "stuck": return { _tag: "Stuck", reason: "Incomplete or unreadable GitHub checks on PR #" + pr } as const;
-          case "pending":
-            if (local === "pending" || Date.now() - started >= CI_WATCH_MS)
-              return { _tag: "Pending", names: [run.why ?? "waiting for selected GitHub checks"] } satisfies Ci;
-            yield* Effect.sleep(CI_POLL);
-        }
-      }
-    }
-    const workflows = yield* tryOr(() => {
-      fetchBase(t.root);
-      return onBase(t.root, ".github/workflows");
-    }).pipe(Effect.orElseSucceed(() => true));
-    if (!workflows) return { _tag: "None" } satisfies Ci;
+    const mode = t.config.github ?? (onBase(t.root, ".github/workflows") ? "required" : "none");
+    const run = yield* checkHead(t.root, t.repo, pr, sha, t.config);
+    if (run.statusWarning) yield* Effect.logWarning(run.statusWarning);
+    if (run.why) yield* Effect.logWarning(run.why);
+    const local = localAt([run], sha);
     const started = Date.now();
     for (;;) {
-      const ci = ciOf(yield* forge.checkRuns(t.repo, sha));
-      const waited = Date.now() - started;
-      if (ci._tag === "Red" || ci._tag === "Green") return ci;
-      if (ci._tag === "None" && waited >= CI_START_MS) return ci;
-      if (waited >= CI_WATCH_MS) return ci._tag === "None" ? ({ _tag: "Pending", names: [] } satisfies Ci) : ci;
-      yield* Effect.sleep(CI_POLL);
+      const evidence = mode === "none" || !forge.githubChecks ? null :
+        yield* forge.githubChecks(t.repo, pr, sha).pipe(Effect.orElseSucceed(() => null));
+      const github = mode === "none" ? null : githubVerdict(evidence, mode);
+      switch (joinedVerdict(local, github)) {
+        case "green": return { _tag: "Green" } satisfies Watched;
+        case "red": {
+          const hosted = mode === "none" ? [] : redNames(evidence, mode);
+          const failed = [
+            ...run.results.filter((r) => r.state === "red").map((r) => r.name),
+            ...hosted.map((name) => `${name} (GitHub check on PR #${pr})`),
+          ];
+          const logs = hosted.length ? yield* redLogs(t, sha, hosted) : "";
+          return { _tag: "Red", output: `Failed: ${failed.join(", ")}${logs && `\n\n${logs}`}` } satisfies Watched;
+        }
+        case "stuck": return { _tag: "Stuck", reason: "Incomplete or unreadable GitHub checks on PR #" + pr } satisfies Watched;
+        case "pending": {
+          const waited = Date.now() - started;
+          const none = local === "green" && mode === "required" ? noneRequired(evidence) : null;
+          if (none !== null && waited >= (none === "idle" ? CI_START_MS : CI_WATCH_MS))
+            return {
+              _tag: "Stuck",
+              reason: `GitHub has no required check on PR #${pr}, so nothing on GitHub says it may merge. Require a check on GitHub (branch protection), or set \`[checks] github\` to \`every\` or \`none\` in \`.cirak.toml\` on the default branch, then resume.`,
+            } satisfies Watched;
+          if (local === "pending" || waited >= CI_WATCH_MS)
+            return { _tag: "Pending", names: [run.why ?? "waiting for selected GitHub checks"] } satisfies Watched;
+          yield* Effect.sleep(CI_POLL);
+        }
+      }
     }
   });
 
@@ -821,7 +836,7 @@ const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, S
       if (main.tested !== main.tip) return yield* move(t, kept, { _tag: "MainMoved" });
       const ci = yield* watchCi(t, lane.pr, lane.sha);
       if (ci._tag === "Stuck") return yield* move(t, kept, ci);
-      if (ci._tag === "Red") return yield* move(t, kept, { _tag: "CiFailed", sha: lane.sha, output: "output" in ci ? ci.output : redText(t.root, t.repo, ci.failed) });
+      if (ci._tag === "Red") return yield* move(t, kept, { _tag: "CiFailed", sha: lane.sha, output: ci.output });
       if (ci._tag === "Pending")
         return { waiting: `CI is pending on #${lane.pr}${ci.names.length ? `: ${ci.names.join(", ")}` : ""}` };
       const asked = yield* approvalAt(t, lane.pr, lane.sha, lane.approved).pipe(Effect.result);
@@ -1039,15 +1054,9 @@ const mergeExam = (t: Target, lane: Extract<Lane, { _tag: "ExamMerge" }>, guard:
       yield* untilHeadIs(t, lane.pr, merged);
       return { _tag: "ExamCaughtUp", sha: merged } satisfies Event;
     }
-    if (t.config.github === null) {
-      const checked = checkAt(t.root, lane.sha, t.config);
-      if (checked._tag === "Red") return { _tag: "ExamRedo", note: `the checks failed on the rule changes:\n${checked.output}` } satisfies Event;
-      if (checked._tag === "MainRed") return { _tag: "Stuck", reason: `main is already red: ${checked.name} fails on the default branch too.\n\n${checked.output}` } satisfies Event;
-      if (checked._tag === "Broken") return { _tag: "Stuck", reason: checked.why } satisfies Event;
-    }
-    const ci = yield* watchCi(t, lane.pr, lane.sha).pipe(Effect.mapError((e) => e.why));
+    const ci = yield* watchCi(t, lane.pr, lane.sha);
     if (ci._tag === "Stuck") return ci;
-    if (ci._tag === "Red") return { _tag: "ExamRedo", note: `CI failed on the rule changes:\n${"output" in ci ? ci.output : redText(t.root, t.repo, ci.failed)}` } satisfies Event;
+    if (ci._tag === "Red") return { _tag: "ExamRedo", note: `CI failed on the rule changes:\n${ci.output}` } satisfies Event;
     if (ci._tag === "Pending") return null;
     const proof = readyRules({ pr: lane.pr, sha: lane.sha, head: pr.head, ci: ci._tag, ...main });
     if ("not" in proof) return { _tag: "Stuck", reason: `not merging the rule changes' PR #${lane.pr}: ${proof.not.join("; ")}` } satisfies Event;
