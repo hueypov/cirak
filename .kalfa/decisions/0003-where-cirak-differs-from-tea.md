@@ -13,3 +13,7 @@ Tea parity is the rule (0001). The owner chose these differences; a parity check
   through asks and notes (`pipeline/machine.ts:1285-1293`). çırak keeps the issue title and body live so the owner
   can change a decision while a step runs. If either changes during the step, çırak drops the result, logs why
   on the lane and retries the step with the new text. Retries are limited so repeated edits cannot loop forever.
+- In tea every review finding blocks, and one that no criterion covers becomes a criterion of its own. In çırak
+  only three kinds block: a done-when line that is not met, a normal run that breaks, or accepted work that is
+  lost. Everything else is advice, with no fix round and no test, and no finding adds a done-when line. Otherwise
+  reviews do not end (owner, 2026-12-22).
