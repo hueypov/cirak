@@ -59,7 +59,7 @@ describe("advice from the reviewer", () => {
     const form = {
       rows: [row("c1"), row("c2"), row("c3")],
       findings: [
-        point({ ref: "bug", fault: "the lease never expires", proof: "ran it past the lease", wants: "an expired lease frees the lane at once", seen: "ran", blocking: true }),
+        point({ ref: "bug", fault: "the lease never expires", proof: "ran it past the lease", wants: "an expired lease frees the lane at once", seen: "ran", blocking: true, breaks: "run" }),
         point({ fault: "wording of the error", proof: "the error says 'took it over'", wants: "the error reads more plainly", blocking: false }),
       ],
       skipped: [],

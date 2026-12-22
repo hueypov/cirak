@@ -188,7 +188,7 @@ export const Event = Schema.Union([
     /** Set when no reviewer ran: the review at this head, carried here because only main moved (tea's carry). */
     carried: Schema.optionalKey(Sha),
     judged: Schema.optionalKey(Schema.Array(Schema.Struct({ id: CriterionId, version: Schema.Int }))),
-    /** Points the reviewer marked `blocking: false`: shown, never failing the review, never new done-when lines. */
+    /** Findings that do not block (review.ts, `blocks`): shown, never failing the review. */
     advice: Schema.optionalKey(Schema.Array(Text)),
     /** Findings that say one of the owner's decisions is wrong, both sides: the owner says which stands. */
     disputes: Schema.optionalKey(Schema.NonEmptyArray(Text)),
@@ -199,7 +199,8 @@ export const Event = Schema.Union([
   }),
   /**
    * `findings`: what must change. `rows`: the review's grade on each line it could see, every verdict kept. `found`:
-   * what has to be true for each finding no line covers: each becomes a line of its own (criteria.ts, `withFound`).
+   * only on events from before issue #93, which replay needs: what has to be true for each finding no line covers, each
+   * a line of its own (criteria.ts, `withFound`). A review now adds no line.
    */
   Schema.TaggedStruct("ReviewFailed", {
     sha: Sha,
@@ -208,7 +209,7 @@ export const Event = Schema.Union([
     found: Schema.optionalKey(Schema.Array(Text)),
     /** Older records allocated from the live list. Later judgments refer to those exact ids. */
     foundIds: Schema.optionalKey(Schema.Literal("lane")),
-    /** Points marked `blocking: false`: shown with the findings, never new done-when lines. */
+    /** Findings that do not block (review.ts, `blocks`): shown with the findings that do. */
     advice: Schema.optionalKey(Schema.Array(Text)),
     disputes: Schema.optionalKey(Schema.NonEmptyArray(Text)),
     skipped: Schema.optionalKey(Schema.Array(Text)),
@@ -539,7 +540,7 @@ const testsBroke = (
     : again;
 };
 
-/** A review's findings no line covers, as lines of their own; under the task under review, when there is one (tea). Pure. */
+/** An old review's findings no line covers (`found`), as lines of their own; under the task under review, when there is one (tea). Pure. */
 const withFoundIn = (brief: Brief, found: ReadonlyArray<string>, task: number | null, first: number): Brief => {
   const criteria = withFound(brief.criteria, found, first);
   const added = criteria.slice(brief.criteria.length).map((c) => c.id);

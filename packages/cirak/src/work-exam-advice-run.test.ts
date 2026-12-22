@@ -132,7 +132,7 @@ const passing = {
 };
 const failing = {
   rows: [{ id: "c1", grade: "fail", where: [], says: "read the changed line", limit: null }],
-  findings: [point({ fault: "the rule says the opposite of the plan", wants: "the rule the plan lists", blocking: true }), point({})],
+  findings: [point({ fault: "the rule says the opposite of the plan", wants: "the rule the plan lists", blocking: true, breaks: "line" }), point({})],
   skipped: [],
   gaps: [],
 };

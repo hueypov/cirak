@@ -34,8 +34,8 @@ const point = (more: object) => ({
 
 describe("a duplicate advice entry beside a blocking finding", () => {
   for (const [name, findings] of [
-    ["advice first", [point({ blocking: false }), point({ blocking: true })]],
-    ["blocking first", [point({ blocking: true }), point({ blocking: false })]],
+    ["advice first", [point({ blocking: false }), point({ blocking: true, breaks: "line" })]],
+    ["blocking first", [point({ blocking: true, breaks: "line" }), point({ blocking: false })]],
   ] as const) {
     it(`p4: ${name}: the form is accepted, the review fails, keeps the blocking finding and the failed c1 row`, () => {
       const form = { rows: [row("c1", "fail"), row("c2"), row("c3")], findings, skipped: [], gaps: [] };

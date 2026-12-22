@@ -70,7 +70,7 @@ export type Overview = {
     readonly fix: number;
     readonly noise: number;
     readonly open: number;
-    /** Whether the check has earned blocking (ratings.ts). Every finding blocks either way. */
+    /** Whether the check has earned blocking (ratings.ts). It never changes whether a finding blocks. */
     readonly mode: Mode;
   }>;
   /** Runs on a model other than the step's own in the settings: a backup took over, or the settings changed. */

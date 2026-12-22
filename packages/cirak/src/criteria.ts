@@ -2,15 +2,15 @@
  * A lane's done-when lines, each under an id it keeps for life (`c3`) and a version that goes up when its words change
  * (`c3 v2`). Review grades each id at its current version, and merge needs a pass for every one (see ready.ts).
  *
- * As in tea's criteria book (criteria/book.ts): a problem a review finds that no line covers becomes a line of its own,
- * `by: "review"`, under the next id, failed at that head. It blocks the merge like any other line until a later review
- * passes it.
+ * A review adds no line (ADR 0003). Before issue #93 it did, as in tea's criteria book (criteria/book.ts): a problem no
+ * line covered became a line of its own, `by: "review"`, under the next id. Lanes from then keep those lines, and each
+ * blocks the merge like any other line until a later review passes it.
  */
 import { Schema } from "effect";
 
 export const CriterionId = Schema.String.pipe(Schema.check(Schema.isPattern(/^c[1-9][0-9]*$/)));
 
-/** Who made a criterion: the plan (triage's lines), the owner (a plan note), or a review that found a problem no line covered. */
+/** Who made a criterion: the plan (triage's lines), the owner (a plan note), or, on lanes from before issue #93, a review that found a problem no line covered. */
 export const By = Schema.Literals(["plan", "owner", "review"]);
 export type By = typeof By.Type;
 
@@ -38,8 +38,8 @@ export const nextOf = (criteria: Criteria, next = 1): number =>
   criteria.reduce((n, c) => Math.max(n, Number(c.id.slice(1)) + 1), next);
 
 /**
- * What a review found that no criterion covers, each as what has to be true, added as criteria of their own (tea's
- * `withRound`). One a review already added in the same words is not added twice: its row decides it. Pure.
+ * What a review from before issue #93 found that no criterion covers, each as what has to be true, added as criteria of
+ * their own (tea's `withRound`). Only old events carry these. One a review already added in the same words is not added twice: its row decides it. Pure.
  */
 export const withFound = (criteria: Criteria, found: ReadonlyArray<string>, next = nextOf(criteria)): Criteria => {
   const out = [...criteria];
