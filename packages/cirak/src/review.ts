@@ -58,7 +58,7 @@ export type ReviewPack = {
 export const RULE_FILES = ["AGENTS.md", "CLAUDE.md", ".kalfa/kalfa.toml"];
 
 /** A diff longer than this is not one review's work: the lane stops and asks. */
-export const MAX_DIFF = 300_000;
+export const MAX_DIFF = 400_000;
 
 const git = (root: string, ...args: ReadonlyArray<string>) => spawnSync("git", ["-C", root, ...args], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
 

@@ -114,7 +114,7 @@ const forge = () => {
     comment: () => Effect.succeed({ url: "https://github.com/acme/web/issues/58#issuecomment-1" }),
     closeIssue: no,
     setLabel: () => Effect.void,
-    pr: no,
+    pr: () => Effect.succeed({ url: "https://github.com/acme/web/pull/7", head: "", branch: "cirak-58", state: "open" as const, merged: null }),
     login: no,
     reviews: no,
     checkRuns: no,
