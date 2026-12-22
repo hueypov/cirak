@@ -305,7 +305,7 @@ export const Event = Schema.Union([
   Schema.TaggedStruct("BuiltNothing", { says: Text }),
   /** The owner says go on with the work as it is, after BuiltNothing: the build counts as done, and code's checks still run (tea machine.ts:887). */
   Schema.TaggedStruct("WentOn", {}),
-  /** `recheck`: the person fixed what was outside the PR (main, a check), or the parked work itself by hand; run the checks again before anything else. */
+  /** `recheck`: the person fixed what was outside the PR (main, a check), or finished a parked build by hand; run the checks again before anything else. From Build it counts the build as done. */
   Schema.TaggedStruct("Resumed", { recheck: Schema.optionalKey(Schema.Boolean) }),
   /** The owner takes the work as it is, at a stop where a review failed and the checks had passed. */
   Schema.TaggedStruct("TakenAsIs", {}),
