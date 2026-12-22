@@ -18,7 +18,7 @@ export type LaneFacts = {
 /** Where a lane ended up, read from its last deciding event. */
 export type Outcome = "merged" | "closed" | "parked" | "open";
 
-const ROUND_STARTS: ReadonlySet<Event["_tag"]> = new Set(["ChecksFailed", "ReviewFailed", "MainConflicts", "CiFailed"]);
+const ROUND_STARTS: ReadonlySet<Event["_tag"]> = new Set(["ChecksFailed", "ReviewFailed", "MainConflicts", "CiFailed", "FilesPutBack"]);
 
 const outcomeOf = (events: ReadonlyArray<Event>): Outcome => {
   const last = events.findLast((e) => e._tag === "Merged" || e._tag === "NotActionable" || e._tag === "Stuck" || e._tag === "Resumed");

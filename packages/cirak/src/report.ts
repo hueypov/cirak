@@ -5,9 +5,9 @@
 import { Schema } from "effect";
 
 /**
- * `deviations`: only what the builder wrote under `deviations`. These alone declare a change to the tests written
- * first (the exam guard, tests.ts silentTestChanges). `notes`: tea's `left`, `disputed` and `gaps`, labelled. They reach
- * the reviewer and the PR body too, but a test path named in them does not get a changed test past the guard.
+ * `deviations`: only what the builder wrote under `deviations`. `notes`: tea's `left`, `disputed` and `gaps`, labelled.
+ * Both reach the reviewer and the PR body. Neither lets a change to the test writer's files through: that waits on the
+ * owner (lane.ts, `AwaitTouchedOk`).
  */
 export type Report = { readonly summary: string; readonly deviations: ReadonlyArray<string>; readonly notes: ReadonlyArray<string> };
 
@@ -24,7 +24,7 @@ const trimmed = (lines: ReadonlyArray<string> | undefined) => (lines ?? []).map(
 
 /**
  * tea's `left`, `disputed` and `gaps` each say where the work did not go as the plan said, so they become notes,
- * labelled, and reach the reviewer and the PR body. They stay out of `deviations`, so they never declare a test change.
+ * labelled, and reach the reviewer and the PR body. They stay out of `deviations`, which holds only what the builder wrote there.
  * `ran` joins the summary: code runs the checks again itself, so it is what the builder saw, not the verdict.
  */
 const notesOf = (read: typeof Form.Type): ReadonlyArray<string> => [

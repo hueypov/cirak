@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { isTestPath, silentTestChanges } from "./tests.ts";
+import type { Event } from "./lane.ts";
+import { isTestPath, writtenFiles } from "./tests.ts";
 
 describe("isTestPath", () => {
   it("knows test files across languages, and not source", () => {
@@ -9,9 +10,16 @@ describe("isTestPath", () => {
   });
 });
 
-describe("silentTestChanges", () => {
-  it("names each changed test file no deviation mentions", () => {
-    expect(silentTestChanges(["a.test.ts", "b.test.ts"], ["changed b.test.ts: its fixture was wrong"])).toEqual(["a.test.ts"]);
-    expect(silentTestChanges([], [])).toEqual([]);
+describe("writtenFiles", () => {
+  it("names each file the test writer wrote in any round, once", () => {
+    const sha = "a".repeat(40);
+    const events: ReadonlyArray<Event> = [
+      { _tag: "TestsBroke", sha, files: ["a.test.ts"], output: "it crashed" },
+      { _tag: "TestsWritten", sha, files: ["a.test.ts", "b.test.ts"], checked: [] },
+      { _tag: "Built" },
+      { _tag: "MutantsAnswered", sha, files: ["c.test.ts"], killed: [], cannot: [], noise: [] },
+    ];
+    expect(writtenFiles(events)).toEqual(["a.test.ts", "b.test.ts", "c.test.ts"]);
+    expect(writtenFiles([])).toEqual([]);
   });
 });

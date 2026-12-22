@@ -7,7 +7,7 @@ import type { IssueInfo, Repo } from "./forge.ts";
 import { repoText } from "./forge.ts";
 import { listOf } from "./criteria.ts";
 import { pointersWords } from "./guides.ts";
-import { buildsOf, type Brief, type Lane } from "./lane.ts";
+import { buildsOf, type Brief, type Lane, type Problem } from "./lane.ts";
 import { EXAM_PATHS } from "./exam.ts";
 import { REPORT_SHAPE } from "./report.ts";
 import { fillBrief, loadBrief } from "./prompts.ts";
@@ -43,13 +43,16 @@ type BuildLane = PromptLane<"Build">;
 const OWN_TESTS =
   "This issue is small, so no test writer runs. Write the few tests the change needs yourself, with the plan's properties as the list: each must fail without your change. The reviewer judges them.";
 
+/** What a change to the test writer's files does (work.ts, `touchedIn`). */
+const KEEP_TESTS = "Do not change them: a change to one stops the lane for the owner, whether or not a deviation names it.";
+
 /** The tests a builder must make pass, written first by the test writer, and the names they import. Empty when none. */
 const testsOf = (lane: BuildLane) => {
   const tests = lane.brief.tests;
   if (lane.brief.small) return `${OWN_TESTS}\n`;
   const api = lane.brief.api ? `The tests import these names; build them as written:\n\`\`\`ts\n${lane.brief.api}\n\`\`\`\n` : "";
   if (tests === null) return api;
-  return `Tests come first: the lane starts with the test writer's commit (${tests.files.join(", ")}), one test per property of the plan. The new ones fail now; make them pass. Do not change them; if you truly must, list each changed test file in deviations with why, or code refuses your build.\n${api}`;
+  return `Tests come first: the lane starts with the test writer's commit (${tests.files.join(", ")}), one test per property of the plan. The new ones fail now; make them pass. ${KEEP_TESTS}\n${api}`;
 };
 
 /** Where the builder's copy starts, and what of the plan it builds. */
@@ -84,8 +87,11 @@ const buildBrief = (
   start: string,
   finish: string,
   decisions: ReadonlyArray<Decision>,
-): string =>
-  fillBrief(loadBrief("build"), {
+  written: ReadonlyArray<string>,
+): string => {
+  // Every file a change to which stops the lane, from any round, so no agent changes one nobody told it about.
+  const tests = [...new Set([...(lane.brief.tests?.files ?? []), ...written])];
+  return fillBrief(loadBrief("build"), {
     start,
     // tea: at.url, the ticket. çırak names it by number and title.
     ticket: info === null ? `#${issue}` : `#${issue} ${info.title}`,
@@ -97,9 +103,9 @@ const buildBrief = (
     // tea: the Properties as fenced JSON.
     properties: lane.brief.properties.length ? fenced(JSON.stringify(lane.brief.properties, null, 1), "json") : "None.",
     criteria: listOf(lane.brief.criteria),
-    // tea: listed(carry.exam), the test writer's files.
+    // tea: listed(carry.exam), the test writer's files, of every round.
     // On a small çırak issue no one else wrote any.
-    tests: lane.brief.small ? "None: this issue is small, so you write its tests." : listed(lane.brief.tests?.files ?? []),
+    tests: lane.brief.small ? "None: this issue is small, so you write its tests." : listed(tests),
     // tea: the plan's interface fenced as ts, else "None.".
     interface: lane.brief.api === null ? "None." : fenced(lane.brief.api, "ts"),
     // tea: listed(pointers.map((p) => `${p.at}: ${p.why}`)) (program.ts:1377).
@@ -108,21 +114,30 @@ const buildBrief = (
     // EXAM_PATHS), which judge the work too, so a change to them waits on the owner's yes. The owner decided on
     // 2026-12-14 ("build and review form fields, and the exam slot") that this slot may go past tea this way.
     // tea: listed(carry.exam), the test writer's and mutants' files (program.ts:1378).
-    exam: listed([...new Set([...(lane.brief.tests?.files ?? []), ...EXAM_PATHS, ...config.exam])]),
+    exam: listed([...new Set([...tests, ...EXAM_PATHS, ...config.exam])]),
     // tea: listed(settings.build.checks).
     checks: listed(config.checks.map((c) => `\`${c.run.join(" ")}\``)),
     // tea: the mutation step's test command. çırak's is `tests.run`.
     quick: config.tests.run === null ? "the repo's tests" : config.tests.run.join(" "),
     // tea: carry.open, what the last review left open. çırak's Fix lane carries its problem.
-    open: lane._tag === "Fix" ? `${problemOf(lane)}${lane.cut ? CUT : ""}` : "None.",
-    how_to_close: closeOf(lane),
+    open: lane._tag === "Fix" ? `${problemOf(lane.problem)}${lane.cut ? CUT : ""}` : "None.",
+    how_to_close: lane._tag === "Fix" ? closeOf(lane.problem) : "Nothing is open on the first build.",
     // tea: decidedWords(carry).
     decided: ownerWords(info ?? undefined, decisions),
     finish,
   });
+};
 
-/** `decisions`: what the owner decided before the plan (review.ts decisionsOf). */
-export const briefOf = (lane: AgentLane, repo: Repo, issue: number, info: IssueInfo, config: Config, decisions: ReadonlyArray<Decision>): string => {
+/** `decisions`: what the owner decided before the plan (review.ts decisionsOf). `written`: every file the test writer wrote (tests.ts writtenFiles). */
+export const briefOf = (
+  lane: AgentLane,
+  repo: Repo,
+  issue: number,
+  info: IssueInfo,
+  config: Config,
+  decisions: ReadonlyArray<Decision>,
+  written: ReadonlyArray<string> = [],
+): string => {
   const head = `You are one step of çırak's lane for ${info.url}\nIssue: ${info.title}\n\nFirst run \`cirak workspace --repo ${repoText(repo)} --issue ${issue} --step ${lane._tag}\` and \`cd\` into the folder it prints. It is your own fresh copy of the repo.`;
   const r = (events: ReadonlyArray<string>) => record(repo, issue, lane._tag, [...events, STUCK]);
 
@@ -143,6 +158,7 @@ It saves your commits on the lane. If it refuses, do what it says and run it aga
 
 If you cannot finish, instead: ${r([])}`,
         decisions,
+        written,
       );
 
     case "Fix":
@@ -154,6 +170,7 @@ If you cannot finish, instead: ${r([])}`,
         `${head}\n\nStep: FIX, round ${lane.round} of ${config.rounds}. Your copy is at the lane's head${lane.pr === null ? "" : ` (PR #${lane.pr})`}. Fix the problem under "What the last review left open" at its root, make the checks pass, and commit.${ownTests(lane)}`,
         `${fixedLine(repo, issue)}\n\nIf you cannot finish, instead: ${r([])}`,
         decisions,
+        written,
       );
   }
 };
@@ -161,11 +178,12 @@ If you cannot finish, instead: ${r([])}`,
 /**
  * How to close what is open. Only a review's findings are a reviewer's claims, to reproduce first and dispute if they
  * do not hold: this is tea's line (tea build.md:66). The report's `disputed` lines become notes (report.ts), which
- * reach the reviewer but never declare a test change. Failed checks, CI and a merge conflict are facts code saw, so they are fixed at their root.
+ * reach the reviewer. Failed checks, CI and a merge conflict are facts code saw, so they are fixed at their root. After a
+ * send-back, what the stopped round was fixing decides.
  */
-const closeOf = (lane: AgentLane): string => {
-  if (lane._tag === "Build") return "Nothing is open on the first build.";
-  return lane.problem.from === "review"
+const closeOf = (problem: Problem): string => {
+  if (problem.from === "owner" && problem.last !== null) return closeOf(problem.last);
+  return problem.from === "review"
     ? "Each of these is a claim. Reproduce it first, because a reviewer can be wrong. If it does not hold, say so under `disputed`, with what you ran to see that, and leave that code alone. Close the rest. Change only what closing them needs."
     : "Fix it at its root. Change only what fixing it needs.";
 };
@@ -174,11 +192,13 @@ type FixLane = PromptLane<"Fix">;
 
 const ownTests = (lane: FixLane) => (lane.brief.small ? ` ${OWN_TESTS}` : "");
 
-const CUT =
-  "\n\nThe owner cut the scope since: the last owner decision says what is out, and the done-when list is what is left. Leave what was cut alone. If nothing is left to fix, commit nothing, and report as below.";
+/** For the rounds `cirak fixed` takes with no new commit (work.ts, `fixed`). */
+const NOTHING_LEFT = "If nothing is left to fix, commit nothing, and report as below.";
 
-const problemOf = (lane: FixLane) => {
-  const problem = lane.problem;
+const CUT =
+  `\n\nThe owner cut the scope since: the last owner decision says what is out, and the done-when list is what is left. Leave what was cut alone. ${NOTHING_LEFT}`;
+
+const problemOf = (problem: Problem): string => {
   switch (problem.from) {
     case "checks":
       return `The checks failed:\n\`\`\`\n${problem.output}\n\`\`\``;
@@ -187,17 +207,22 @@ const problemOf = (lane: FixLane) => {
     case "review":
       return `The review asked for these fixes:\n${list(problem.findings)}${
         problem.tests
-          ? `\n\nThe test writer wrote a test for them first, on the lane (${problem.tests.files.join(", ")}): they fail now. Make them pass. Do not change them; if one is truly wrong, list it in deviations with why, or code refuses your fix.`
+          ? `\n\nThe test writer wrote a test for them first, on the lane (${problem.tests.files.join(", ")}): they fail now. Make them pass. ${KEEP_TESTS}`
           : ""
       }`;
     case "main":
       return `The default branch moved, and merging it into the work conflicts in:\n${list(problem.files)}\nRun \`git merge refs/cirak/base\`: code's copy of the default branch, as fetched when it found the conflict. Resolve only the conflicts: keep what both sides meant, change nothing else. Make the checks pass, and commit the merge.`;
+    case "owner":
+      return `The last round changed files the test writer wrote, and the owner sent that back. Code put these back as they were before that round:\n${list(problem.files)}\n\nThe owner's note:\n\n> ${problem.note.replace(/\n/g, "\n> ")}\n\nThe rest of that round's work is in your copy. Make the checks pass with those files as they are now.${
+        problem.last === null ? "" : `\n\nThis is what that round was fixing. Its work may have closed some of it; close the rest:\n\n${problemOf(problem.last)}`
+      }\n\n${NOTHING_LEFT}`;
   }
 };
 
 /**
  * A fix sent into the builder's own chat: it already knows the code and its folder. Only
- * when fix and build run on the same model, since a chat keeps one model and its cache is that model's.
+ * when fix and build run on the same model, since a chat keeps one model and its cache is that model's. Never after a
+ * send-back: that folder still holds the changed tests, not the ones code put back.
  */
 export const followUpOf = (
   lane: AgentLane,
@@ -206,14 +231,15 @@ export const followUpOf = (
   config: Config,
   decisions: ReadonlyArray<Decision>,
   ticket?: Ticket,
+  written: ReadonlyArray<string> = [],
 ): { readonly followUp?: { readonly chatOf: "Build"; readonly message: string } } => {
-  if (lane._tag !== "Fix" || config.agents.fix.model !== config.agents.build.model) return {};
+  if (lane._tag !== "Fix" || lane.problem.from === "owner" || config.agents.fix.model !== config.agents.build.model) return {};
   // tea tells build.md again each round (program.ts:1372), so the follow-up is the whole brief, in the build's chat.
   const start = `Step: FIX, round ${lane.round} of ${config.rounds}${lane.pr === null ? "" : `, on PR #${lane.pr}`}, from your build. Go back to the folder you built in (\`cd\` into it). Fix the problem under "What the last review left open" at its root, make the checks pass, and commit.${ownTests(lane)}`;
   return {
     followUp: {
       chatOf: "Build",
-      message: buildBrief(lane, issue, ticket ?? null, config, start, `${fixedLine(repo, issue)}\n\nIf you cannot finish, instead: ${record(repo, issue, "Fix", [STUCK])}`, decisions),
+      message: buildBrief(lane, issue, ticket ?? null, config, start, `${fixedLine(repo, issue)}\n\nIf you cannot finish, instead: ${record(repo, issue, "Fix", [STUCK])}`, decisions, written),
     },
   };
 };

@@ -69,8 +69,8 @@ These paths are the exam:
 
 {exam}
 
-<!-- why: tea says "say so under `left`". A çırak builder that stops hands back no report, so it records Stuck instead (briefs.ts COMMON). A test file çırak's builder truly must change goes in deviations, or code refuses the build (briefs.ts testsOf). -->
-You never add, change or delete a file there. If a test or law looks wrong or impossible, stop and record Stuck with why. Never work around it. If you truly must change a test file, list it in deviations with why, or code refuses your build.
+<!-- why: tea says "say so under `left`". A çırak builder that stops hands back no report, so it records Stuck instead (briefs.ts COMMON). tea's builder may never change the test writer's files; a change to one keeps the work and asks a person (program.ts:1407), and çırak does the same (work.ts touchedIn). -->
+You never add, change or delete a file there. If a test or law looks wrong or impossible, stop and record Stuck with why. Never work around it. A change to a test listed above stops the lane for the owner, whether or not a deviation names it.
 
 # What the last review left open
 

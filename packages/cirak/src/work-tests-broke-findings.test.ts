@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as MemoryLedger from "@kalfa/ledger/memory";
-import { Effect, Exit, Layer, Logger } from "effect";
+import { Effect, Layer, Logger } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Config } from "./config.ts";
 import { rulesOf } from "./config.ts";
@@ -232,7 +232,7 @@ describe("a writer's broken test goes back with its real error, and stays safe",
     expect(kept.lane._tag).toBe("Build");
   });
 
-  it("p3: after an owner redo and a broken retry, the builder may not change the findings test kept from before the redo", async () => {
+  it("p3: after an owner redo and a broken retry, a fix that changes the findings test kept from before the redo waits for the owner", async () => {
     const w = world();
     const t: Target = { repo, issue: ISSUE, root: w.root, config: configOf(w.runner) };
     // The findings writer's first tests, src/a.test.ts, on the published lane branch.
@@ -259,22 +259,20 @@ describe("a writer's broken test goes back with its real error, and stays safe",
         const atRedo = (yield* h.read()).lane;
         yield* h.runWith([draft("src/b.test.ts", body("@crash")), draft("src/b.test.ts", body("@asserts"))]);
         const lane = (yield* h.read()).lane;
-        if (lane._tag !== "Fix") return { atRedo: atRedo._tag, lane: lane._tag, exit: null };
+        if (lane._tag !== "Fix") return { atRedo: atRedo._tag, lane: lane._tag, after: null };
         // A builder's fix that changes the kept findings test, with no deviation.
         const at = join(w.dir, "fixer");
         sh(w.root, "worktree", "add", "--detach", "--quiet", at, `refs/cirak/lane/${ISSUE}`);
         writeFileSync(join(at, "src", "a.test.ts"), `import { it } from "vitest";\nit("p1 old", () => {});\n`);
         writeFileSync(join(at, "src", "posts.ts"), "export const post = () => 2;\n");
         commit(at, "the fix");
-        const exit = yield* Effect.exit(fixed(t, at, { summary: "fixed the guard", deviations: [], notes: [] }));
-        return { atRedo: atRedo._tag, lane: lane._tag, exit };
+        const after = yield* fixed(t, at, { summary: "fixed the guard", deviations: [], notes: [] });
+        return { atRedo: atRedo._tag, lane: lane._tag, after };
       }),
     );
     expect(result.atRedo).toBe("TestFindings");
     expect(result.lane).toBe("Fix");
-    expect(result.exit).not.toBeNull();
-    expect(Exit.isFailure(result.exit!)).toBe(true);
-    expect(String(JSON.stringify(result.exit))).toContain("src/a.test.ts");
+    expect(result.after).toMatchObject({ _tag: "AwaitTouchedOk", files: ["src/a.test.ts"] });
   });
 
   it("p4: after the lane parks on a broken draft and git prunes unreachable commits, resume still shows the writer that draft", async () => {
