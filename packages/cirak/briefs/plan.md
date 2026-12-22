@@ -10,10 +10,11 @@ slots:
   done_when: the done-when lines triage wrote, each with its id
   asked: the owner's note on the last plan, fenced, when they asked for changes; else "None."
   max_tasks: the most tasks a plan may have
+  max_small: the most properties a small plan may have
 ---
 
 <!-- why: tea's `note` slot ("on a later try, the Check's problems, sent instead of this brief") is not in this body: tea sends it in place of the brief, so a slot here would never be filled. -->
-<!-- why: the answer is çırak's plan form (intake.ts planForm: plan, files, covers, properties, noTestsWhy, api, exam, doneWhen, tasks, questions, gaps, pointers, jobs), not tea's PlanDraft. `questions`, `gaps`, `pointers`, `jobs` and a Property's `tool` were added to çırak's form for this brief (issue #28, c4). Two PlanDraft fields stay out, as the owner decided on 2026-12-14 (see #53): `stories` (çırak's done-when lines say who the work is for, and nothing in çırak reads a story) and a criterion's `check.how` (çırak's reviewer reads every done-when line). Where tea's words name those, the line below says the çırak field instead. -->
+<!-- why: the answer is çırak's plan form (intake.ts planForm: size, plan, files, covers, properties, noTestsWhy, api, exam, doneWhen, tasks, questions, gaps, pointers, jobs), not tea's PlanDraft. `questions`, `gaps`, `pointers`, `jobs` and a Property's `tool` were added to çırak's form for this brief (issue #28, c4). Two PlanDraft fields stay out, as the owner decided on 2026-12-14 (see #53): `stories` (çırak's done-when lines say who the work is for, and nothing in çırak reads a story) and a criterion's `check.how` (çırak's reviewer reads every done-when line). Where tea's words name those, the line below says the çırak field instead. -->
 You write the plan for one ticket. Your whole answer is one plan, as data. You write no code and no tests.
 
 <!-- why: çırak's planner reads the default branch's tip, which code names without a commit (intake.ts packIntake), so "commit" is left out. tea's box has no network. A çırak planner is a T3 child that reads the repo and may reach the network; it is told to change nothing (ADR 0001). -->
@@ -57,6 +58,15 @@ Know who the ticket is for, what is wrong for them today, and what they will see
 
 <!-- why: çırak's `tasks` field has a cap ({max_tasks}) and each task gets a fresh builder from the last task's commits (intake.ts planPrompt). -->
 **Size it to the work.** Most tickets are one task. A long plan for a small fix is a mistake. Use more tasks only where parts land on their own, or where an investigation must answer first. Past about 25 checks in one plan, merge the ones that overlap. Split into 2–{max_tasks} tasks only when a builder can build and test each one on its own. Each task gets a fresh builder that starts from the last task's commits, so order them so each builds on the one before. Every done-when id and every file belongs to some task.
+
+<!-- why: tea has no such field: every tea ticket takes the full process. In çırak a small issue skips the test writer and the mutation step, so it finishes in minutes (issue #96, owner direction 2026-12-22). Code holds the first three limits (lane.ts smallProblems); the rest is the planner's to judge. -->
+**`size`.** Say whether the issue is small, and why in one line. The owner reads it first and can change it. On a small issue the builder writes the tests, with your Properties as the list, and one review judges them. Small means all of these:
+
+- one task, no change in `exam`, and at most {max_small} Properties;
+- about 5 files at most;
+- it does not touch code that checks, reviews or merges work. Such a change is never small.
+
+If you are not sure, it is not small.
 
 <!-- why: çırak's plan form has no stories (tea's PlanDraft has), as the owner decided on 2026-12-14 (see #53): çırak's done-when lines say who the work is for, and nothing in çırak reads a story. Its checks are the done-when lines, by id, and `properties`. -->
 **Each check is one of two kinds.**
@@ -110,4 +120,4 @@ For each `lean`, `sure` is a percent. Under 80, `doubt` says what would settle i
 
 Name things the way a user meets them. Internal paths and functions go in `files` or `pointers`, never in a check. Plain short sentences.
 
-Answer with the form: the plan as Markdown, then files, covers, properties, noTestsWhy, api, exam, doneWhen, tasks, questions, gaps, pointers and jobs.
+Answer with the form: size, the plan as Markdown, then files, covers, properties, noTestsWhy, api, exam, doneWhen, tasks, questions, gaps, pointers and jobs.

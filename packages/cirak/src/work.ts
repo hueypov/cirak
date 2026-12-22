@@ -60,7 +60,7 @@ import { foundOf, type Found, mergedOf, modeOf, noiseOf, NONE, type RatingWord, 
 import { KINDS, rubricFor } from "./rubric.ts";
 import { type AgentStep, type Config, rulesOf, type Target as T3Target, targetOf } from "./config.ts";
 import { Forge, ForgeError, type Repo } from "./forge.ts";
-import { agentEvents, buildsOf, cutProblem, type Event, judgedIds, type Lane, type Left, moverOf, personEvents, type Step, unbuiltOf } from "./lane.ts";
+import { agentEvents, buildsOf, cutProblem, type Event, judgedIds, type Lane, type Left, moverOf, personEvents, smallProblems, type Step, unbuiltOf } from "./lane.ts";
 import { type Kept, Store, StoreError } from "./store.ts";
 
 export type Target = {
@@ -217,7 +217,7 @@ export const commentOf = (event: Event, lane: Lane): string => {
       case "Planned":
         return `Plan ready. Say **ok** in your chat (or \`cirak approve\`) to build it.\n\n${event.plan}`;
       case "PlanApproved":
-        return lane._tag === "Tests" ? "Plan approved. Writing a test for each property first." : "Plan approved. Building.";
+        return `Plan approved${event.size ? `, as ${event.size}` : ""}. ${lane._tag === "Tests" ? "Writing a test for each property first." : "Building."}`;
       case "ExamLanded":
         return `Rule changes written and opened as #${event.pr}:\n${event.files.map((f) => `- ${f}`).join("\n")}\n\nThey merge first, before any test or code. Checking and reviewing them before you read them.`;
       case "ExamReviewed":
@@ -535,6 +535,7 @@ const review = (t: Target, lane: Extract<Lane, { _tag: "Review" }>, issue: { tit
         criteria: lane.brief.criteria.filter((c) => judgedIds(lane.brief, lane.task).includes(c.id)),
         plan: lane.brief.plan,
         deviations: [...lane.brief.deviations, ...(lane.brief.notes ?? [])],
+        small: lane.brief.small === true,
         decisions: decisionsOf(events),
         checks: t.config.checks.map((c) => c.name),
         noise,
@@ -1406,7 +1407,7 @@ const answer = (t: Target, kept: Kept) =>
           step: lane._tag,
           at,
           ask: `Approve this plan?\n\n${lane.plan}`,
-          say: ["approve", "changes --note <what to change>"],
+          say: ["approve", "approve --size <small or full> (change the size)", "changes --note <what to change>"],
         } satisfies Next;
       case "AwaitShipOk":
         return {
@@ -1814,6 +1815,8 @@ export const say = (
     | "approve"
     | "resume"
     | "recheck"
+    /** Approve the plan, with the owner's own call on its size. */
+    | { readonly approve: "small" | "full" }
     | { readonly cut: string; readonly drop: ReadonlyArray<string> }
     | { readonly changes: string }
     | { readonly answer: string }
@@ -1846,6 +1849,12 @@ export const say = (
       if (problem !== null) return yield* refuse(problem);
       return (yield* move(t, kept, { _tag: "ScopeCut", note: words.cut, ...(words.drop.length ? { drop: words.drop } : {}) })).lane;
     }
+    if (typeof words === "object" && "approve" in words) {
+      if (kept.lane._tag !== "AwaitPlanOk") return yield* refuse(`the lane is at ${kept.lane._tag}; the size is set only with the yes to a plan`);
+      const problems = words.approve === "small" ? smallProblems(kept.lane) : [];
+      if (problems.length) return yield* refuse(`this plan cannot be small. ${problems.join(" ")}`);
+      return (yield* move(t, kept, { _tag: "PlanApproved", size: words.approve })).lane;
+    }
     const event: Event =
       words === "resume"
         ? { _tag: "Resumed" }
@@ -1870,7 +1879,7 @@ export const status = (t: Target) =>
     return yield* store.read(t.repo, t.issue, rulesOf(t.config));
   });
 
-/** Every lane on the ledger, summed up: outcomes, spend by step, fix rounds, stalls, findings by rule, runs off their model. */
+/** Every lane on the ledger, summed up: outcomes, minutes worked and waited, spend by step, fix rounds, stalls, findings by rule, runs off their model. */
 export const report = (config: Config) =>
   Effect.gen(function* () {
     const store = yield* Store;
@@ -1879,7 +1888,7 @@ export const report = (config: Config) =>
       Effect.gen(function* () {
         const [owner = "", name = ""] = l.repo.split("/");
         const repo = { owner, name };
-        return { ...l, events: yield* store.history(repo, l.issue), spends: yield* store.spent(repo, l.issue) };
+        return { ...l, events: yield* store.history(repo, l.issue), at: yield* store.times(repo, l.issue), spends: yield* store.spent(repo, l.issue) };
       }),
     );
     const repos = [...new Set(lanes.map((l) => l.repo))];

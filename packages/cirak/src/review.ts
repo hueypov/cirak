@@ -52,6 +52,8 @@ export type ReviewPack = {
   readonly rules: ReadonlyArray<{ readonly file: string; readonly text: string }>;
   /** One rubric for each kind of file the change touches. */
   readonly rubrics: ReadonlyArray<Rubric>;
+  /** The issue is small: no test writer ran, so the builder's own tests are the reviewer's to judge. */
+  readonly small?: boolean;
   /** This lane's points the owner rated noise, as their text. */
   readonly noise: ReadonlyArray<string>;
 };
@@ -142,6 +144,10 @@ export const ownerWords = (ticket?: Ticket, decisions: ReadonlyArray<Decision> =
   return decisions.length ? [rulings, decidedWords(decisions)].filter(Boolean).join("\n\n") : rulings || "None.";
 };
 
+/** What the reviewer of a small issue is told about its tests. */
+const SMALL =
+  "This issue is small, so no test writer ran: the builder wrote the tests. Judge them yourself. Look for a test of each Property in the plan, and check that it would fail if its code broke. What blocks does not change: a weak or missing test is advice, unless the point is also one of the three kinds.";
+
 /** What the reviewer is sent: briefs/review.md. Pure: the same pack gives the same text. */
 export const reviewPrompt = (pack: ReviewPack): string =>
   // tea program.ts:1542 (and :1164 for the rule changes' own PR) tells the review body, tools, checked and decided;
@@ -156,7 +162,7 @@ export const reviewPrompt = (pack: ReviewPack): string =>
     body: ticketWords(pack.issue),
     criteria: listOf(pack.criteria),
     // tea: "The checks below ran at this head."
-    checked: "The checks below ran at this head.",
+    checked: `The checks below ran at this head.${pack.small ? ` ${SMALL}` : ""}`,
     files: pack.files.map((f) => `- ${f.path} (+${f.added} -${f.removed}, ${f.kind})`).join("\n"),
     // çırak's words for none, which also asks the reviewer to check the diff against the plan.
     deviations: pack.deviations.length ? fenced(pack.deviations.map((d) => `- ${d}`).join("\n")) : "Nowhere, it says. Still check the diff against the plan.",

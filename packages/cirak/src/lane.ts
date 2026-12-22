@@ -26,6 +26,9 @@
  * Mutation (tea's, mutation.ts): after the checks pass, Stryker mutates the added lines. Every mutant that lives goes to
  * the test writer: a test that kills it, or why none can (the owner says) or should (noise, the owner rates it).
  *
+ * A small issue (the plan's `size`, or the owner's word with their yes) skips both: the builder and fixer write the few
+ * tests it needs, and the review judges them.
+ *
  * Until Publish the lane's commits stay on this machine: checks and review run there, and the PR is opened only for
  * work that passed both. A lane whose PR is open (`pr` set) skips Publish on later rounds.
  *
@@ -58,6 +61,26 @@ export type Task = typeof Task.Type;
 /** Most tasks a plan may split into. */
 export const MAX_TASKS = 4;
 
+/** Most properties a small plan may have. */
+export const MAX_SMALL_PROPERTIES = 5;
+
+/** Whether the plan calls the issue small, and why. A small lane skips the test writer and the mutation step. */
+export const Size = Schema.Struct({ small: Schema.Boolean, why: Text });
+export type Size = typeof Size.Type;
+
+/** Every limit a plan breaks that a small one must keep, one sentence each. Pure. */
+export const smallProblems = (plan: {
+  readonly tasks: ReadonlyArray<unknown>;
+  readonly exam: ReadonlyArray<unknown>;
+  readonly properties: ReadonlyArray<unknown>;
+}): ReadonlyArray<string> => [
+  ...(plan.tasks.length > 1 ? [`A small plan is one task, and this one has ${plan.tasks.length}.`] : []),
+  ...(plan.exam.length > 0 ? ["A small plan has no rule change, and this one has some in exam."] : []),
+  ...(plan.properties.length > MAX_SMALL_PROPERTIES
+    ? [`A small plan has at most ${MAX_SMALL_PROPERTIES} properties, and this one has ${plan.properties.length}.`]
+    : []),
+];
+
 /** Everything that can happen to a lane, as kept on the ledger. */
 export const Event = Schema.Union([
   Schema.TaggedStruct("Triaged", { doneWhen: Schema.NonEmptyArray(Text) }),
@@ -73,6 +96,8 @@ export const Event = Schema.Union([
    */
   Schema.TaggedStruct("Planned", {
     plan: Text,
+    /** Missing: a plan from before issue #96, which takes the full process. */
+    size: Schema.optionalKey(Size),
     /** The claims a test checks, `p1`…; missing when the plan says why it needs none. */
     properties: Schema.optionalKey(Schema.NonEmptyArray(Property)),
     /** The public names a `new` property's test compiles against, as a TypeScript block. */
@@ -86,7 +111,8 @@ export const Event = Schema.Union([
     /** Each task's whole job, and the plan's own. Missing: none, or a plan from before #28. */
     jobs: Schema.optionalKey(Schema.NonEmptyArray(Job)),
   }),
-  Schema.TaggedStruct("PlanApproved", {}),
+  /** `size`: the owner's own call; missing: the plan's. */
+  Schema.TaggedStruct("PlanApproved", { size: Schema.optionalKey(Schema.Literals(["small", "full"])) }),
   /** The rule changes are written and their PR is open at `sha`. */
   Schema.TaggedStruct("ExamLanded", { pr: Pr, sha: Sha, files: Schema.NonEmptyArray(Text) }),
   /** The checks passed on the rule changes at `sha`, and a review of them against the plan's changes did too. */
@@ -283,6 +309,8 @@ export type Brief = {
   readonly jobs?: ReadonlyArray<Job>;
   /** The test writer's commit, which the first build starts from; null when no tests were written first. */
   readonly tests: { readonly sha: string; readonly files: ReadonlyArray<string> } | null;
+  /** The issue is small: no test writer and no mutation step; the builder and fixer write the tests. */
+  readonly small?: true;
 };
 
 /** Times the rule changes may go back to their writer before a person looks. */
@@ -354,6 +382,7 @@ export type Lane =
       readonly exam: ReadonlyArray<ExamChange>;
       readonly pointers: ReadonlyArray<Pointer>;
       readonly jobs: ReadonlyArray<Job>;
+      readonly size?: Size;
     }
   /** The rule changes, written by a lean writer and landed in their own PR. `redo`: their PR, sent back with why. */
   | ({ readonly _tag: "Exam"; readonly redo: { readonly note: string; readonly pr: number; readonly sha: string } | null } & Examining)
@@ -448,7 +477,7 @@ type Examining = { readonly brief: Brief; readonly changes: ReadonlyArray<ExamCh
 
 /** After the plan's yes, or once the rule changes are on main: the tests first, or the build. */
 const toWork = (brief: Brief, rules: Rules): Lane =>
-  rules.testsFirst && brief.properties.length > 0 ? { _tag: "Tests", brief, redo: null } : { _tag: "Build", brief, task: 0 };
+  rules.testsFirst && !brief.small && brief.properties.length > 0 ? { _tag: "Tests", brief, redo: null } : { _tag: "Build", brief, task: 0 };
 
 /** The rule changes back to their writer, until the tries run out. */
 const examAgain = (lane: Examining & { readonly pr: number; readonly sha: string }, note: string): Lane => {
@@ -547,7 +576,7 @@ const fix = (lane: LoopFrom, problem: Problem, rules: Rules, stop: Stop | null):
   const opens = [...lane.opens, { from: problem.from, open: openOf(problem) }];
   const fixing: Resumable = { _tag: "Fix", brief: lane.brief, pr: lane.pr, round: lane.round + 1, opens, task: lane.task ?? null, problem };
   const next: Resumable =
-    rules.testsFirst && fixing.problem.from === "review" ? { _tag: "TestFindings", fixing: { ...fixing, problem: fixing.problem }, redo: null } : fixing;
+    rules.testsFirst && !lane.brief.small && fixing.problem.from === "review" ? { _tag: "TestFindings", fixing: { ...fixing, problem: fixing.problem }, redo: null } : fixing;
   const parked = (why: string, resume: string): Lane =>
     stop === null ? { _tag: "Parked", reason: `${why} ${resume}`, from: next } : { _tag: "Parked", reason: why, from: next, stop };
   if (fixing.round > rules.rounds)
@@ -688,10 +717,13 @@ const transition = (lane: Lane, event: Event, rules: Rules, legacyFoundIds: bool
             exam: event.exam ?? [],
             pointers: event.pointers ?? [],
             jobs: event.jobs ?? [],
+            ...(event.size && { size: event.size }),
           }
         : refuse();
     case "AwaitPlanOk":
       if (event._tag === "PlanApproved") {
+        const small = event.size === undefined ? lane.size?.small === true : event.size === "small";
+        if (small && smallProblems(lane).length > 0) return refuse();
         const brief: Brief = {
           criteria: lane.criteria,
           nextCriterionId: lane.nextCriterionId,
@@ -703,6 +735,7 @@ const transition = (lane: Lane, event: Event, rules: Rules, legacyFoundIds: bool
           pointers: lane.pointers,
           jobs: lane.jobs,
           tests: null,
+          ...(small && { small: true }),
         };
         return lane.exam.length > 0 ? { _tag: "Exam", brief, changes: lane.exam, tries: 0, redo: null } : toWork(brief, rules);
       }
@@ -775,7 +808,7 @@ const transition = (lane: Lane, event: Event, rules: Rules, legacyFoundIds: bool
     case "Check":
       if (event._tag === "ChecksPassed") {
         const { taken, ...loop } = lane;
-        if (taken !== event.sha) return { ...loop, _tag: rules.mutation ? "Mutate" : "Review", sha: event.sha };
+        if (taken !== event.sha) return { ...loop, _tag: rules.mutation && !lane.brief.small ? "Mutate" : "Review", sha: event.sha };
         const shipping = { brief: lane.brief, round: lane.round, opens: lane.opens, sha: event.sha, judged: [], asIs: true } as const;
         return lane.pr === null ? { _tag: "Publish", ...shipping } : toShip({ ...shipping, pr: lane.pr }, rules);
       }
@@ -959,3 +992,8 @@ export const personEvents = {
   AwaitMutantsOk: ["MutantsLive", "MutantsRedo"],
   Parked: ["Resumed", "MutantsLive", "WentOn", "TakenAsIs", "ScopeCut"],
 } as const satisfies Partial<Record<Step, ReadonlyArray<EventTag>>>;
+
+const OWNERS: ReadonlySet<EventTag> = new Set<EventTag>([...Object.values(personEvents).flat(), "ClosedByOwner"]);
+
+/** Whether the owner gave this event, so the time before it was spent waiting on them. A review's own ExamRedo is not theirs. Pure. */
+export const isOwners = (event: Event): boolean => (event._tag === "ExamRedo" ? event.owner === true : OWNERS.has(event._tag));

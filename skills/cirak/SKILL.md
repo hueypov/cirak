@@ -15,7 +15,8 @@ the repo sets `[tests] run`, a lean test writer writes one test per property bef
 default branch: a new property's test must fail there, an existing one's must pass. After the checks pass, code mutates
 the added lines (Stryker); every mutant that lives goes back to the test writer. A failed review goes to the test
 writer first too: one test per finding, which must fail, and the fix may not change them. The work stays on this machine
-until checks and review pass; only then does code push it and open the PR. Before the checks, code merges the default
+until checks and review pass (a small issue skips the test writer and the mutants, before the build and after a
+failed review); only then does code push it and open the PR. Before the checks, code merges the default
 branch into the work; a conflict becomes a fix round.
 
 ## Before anything
@@ -52,7 +53,10 @@ Its answer is one line of JSON from `cirak next` (or `cirak failed: …`). Act o
   operator: triage runs again with the answer.
 - **person, step AwaitPlanOk** — show the plan (`ask`) to the owner, short, and ask: "Build this?" On their yes, run
   `cirak approve --issue <N>`; on changes, `cirak changes --issue <N> --note "<their words>"`. Then continue the
-  operator.
+  operator. The plan opens with its size and why: say that first. Small means no test writer and no mutation step: the
+  builder writes the tests, then checks, one review, merge. If the owner wants the other size, their yes is
+  `cirak approve --issue <N> --size full` (or `--size small`, refused for a plan with more than one task, a rule change
+  or more than 5 properties).
 - **person, step AwaitExamOk** — the plan's rule changes are open as their own PR, and its checks and review passed. Give the owner its link and the
   changes (`ask`), and ask: "Merge these first?" On yes, `cirak approve --issue <N>`; on changes,
   `cirak changes --issue <N> --note "<their words>"`. Then continue the operator.
@@ -115,7 +119,8 @@ that is still running.
   `cirak rate --issue <N> --finding <K> --as noise` (or `--as fix`). Say in one line what it answered: the rule, its
   count, and whether it still blocks. A rule with more noise than fix, and at least 2 noise, only advises from then on.
 - "which rules block?": `cirak rules`, as a short table.
-- "how is çırak doing?" / "report": `cirak report`. Sum it up in a few lines: lanes merged, closed and parked, total
+- "how is çırak doing?" / "report": `cirak report`. Sum it up in a few lines: lanes merged, closed and parked, the
+  minutes each lane worked and waited on the owner (`workedMinutes`, `waitedMinutes`; null when there are no times), total
   and per-merge spend, the costliest step, fix rounds and stalls, the rules that found most, mutants that lived at
   the last mutation step, and any runs off their model.
 

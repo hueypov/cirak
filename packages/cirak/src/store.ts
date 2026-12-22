@@ -59,6 +59,8 @@ export class Store extends Context.Service<
     readonly lanes: () => Effect.Effect<ReadonlyArray<{ readonly repo: string; readonly issue: number }>, StoreError>;
     /** A lane's events, oldest first, not folded: what `cirak report` reads across repos with other settings. */
     readonly history: (repo: Repo, issue: number) => Effect.Effect<ReadonlyArray<Event>, StoreError>;
+    /** When each of the lane's events was kept, in milliseconds, in the order of `history`. */
+    readonly times: (repo: Repo, issue: number) => Effect.Effect<ReadonlyArray<number>, StoreError>;
     /** The lease on the issue's lane (lock.ts), and the revision it was read at. */
     readonly lease: (repo: Repo, issue: number) => Effect.Effect<{ readonly lease: Lease | null; readonly rev: number }, StoreError>;
     /** The rows of the lane's outside writes (writes.ts), oldest first. */
@@ -276,6 +278,12 @@ const make = Effect.gen(function* () {
         }),
       ),
     );
+  const times: Store["Service"]["times"] = (repo, issue) =>
+    ledger.read(streamOf(repo, issue), Revision.make(0)).pipe(
+      Stream.runCollect,
+      Effect.map((entries) => [...entries].map((entry) => entry.arrivedAt)),
+      Effect.mapError((e) => new StoreError({ why: `could not read the lane: ${e._tag}` })),
+    );
 
   const lease: Store["Service"]["lease"] = (repo, issue) =>
     ledger.read(lockOf(repo, issue), Revision.make(0)).pipe(
@@ -308,7 +316,7 @@ const make = Effect.gen(function* () {
         Effect.mapError((e) => new StoreError({ why: e._tag === "RevisionConflict" || e._tag === "IdReused" ? "another operator took the lane at the same moment" : `could not keep the lock: ${e._tag}` })),
       );
 
-  return Store.of({ read, append, spend, spent, rate, ratings, lanes, history, writes, wrote, lease, hold });
+  return Store.of({ read, append, spend, spent, rate, ratings, lanes, history, times, writes, wrote, lease, hold });
 });
 
 /** The store over whatever Ledger is given: the memory ledger in tests. */

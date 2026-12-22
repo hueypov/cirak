@@ -8,7 +8,7 @@ import type { IssueLine } from "./forge.ts";
 import { type Criteria, type Criterion, listOf, markOf, nextOf, revise } from "./criteria.ts";
 import { barText, NO_IDS, type NoRule, opensOf } from "./bar.ts";
 import type { Job, Pointer } from "./guides.ts";
-import { type Event, MAX_TASKS, type Task } from "./lane.ts";
+import { type Event, MAX_SMALL_PROPERTIES, MAX_TASKS, smallProblems, type Task } from "./lane.ts";
 import { fetchBase } from "./local.ts";
 import { fenced, RULE_FILES, ticketWords } from "./review.ts";
 import type { Property } from "./testwriter.ts";
@@ -103,6 +103,8 @@ export const planPrompt = (pack: IntakePack, criteria: Criteria, note: string | 
     done_when: `${listOf(criteria)}\n\nFor new lines, use null in doneWhen. In covers and tasks, number them in order starting at c${nextCriterionId}.`,
     asked: note ? fenced(note) : "None.",
     max_tasks: String(MAX_TASKS),
+    // tea has no small plans; every tea ticket takes the full process.
+    max_small: String(MAX_SMALL_PROPERTIES),
   });
 
 export const triageForm = {
@@ -123,6 +125,12 @@ export const triageForm = {
 export const planForm = {
   type: "object",
   properties: {
+    size: {
+      type: "object",
+      properties: { small: { type: "boolean" }, why: { type: "string" } },
+      required: ["small", "why"],
+      additionalProperties: false,
+    },
     plan: { type: "string" },
     files: {
       type: "array",
@@ -236,7 +244,7 @@ export const planForm = {
       },
     },
   },
-  required: ["plan", "files", "covers", "properties", "noTestsWhy", "api", "exam", "doneWhen", "tasks", "questions", "gaps", "pointers", "jobs"],
+  required: ["size", "plan", "files", "covers", "properties", "noTestsWhy", "api", "exam", "doneWhen", "tasks", "questions", "gaps", "pointers", "jobs"],
   additionalProperties: false,
 } as const;
 
@@ -260,6 +268,8 @@ const Question = Schema.Struct({
   doubt: Schema.NullOr(Schema.String),
 });
 const Plan = Schema.Struct({
+  // Missing in a form from before #96, which reads as not small.
+  size: Schema.optionalKey(Schema.Struct({ small: Schema.Boolean, why: Schema.String })),
   plan: Schema.String,
   files: Schema.Array(Schema.Struct({ path: Schema.String, new: Schema.Boolean })),
   covers: Schema.Array(Schema.Struct({ criterion: Schema.String, by: Schema.String })),
@@ -353,6 +363,8 @@ export const checkPlan = (form: PlanForm, criteria: Criteria, repo: RepoView): R
   if (!plan) problems.push("The plan is empty.");
   const lines = plan.split("\n").length;
   if (lines > MAX_PLAN_LINES) problems.push(`Keep the plan to 40 lines; this one has ${lines}.`);
+  if (form.size && !form.size.why.trim()) problems.push("size does not say why.");
+  if (form.size?.small) problems.push(...smallProblems(form).map((p) => `${p} Fix that, or set size.small to false.`));
   const ids = new Set(criteria.map((c) => c.id));
 
   const covered = new Set<string>();
@@ -418,7 +430,7 @@ export const checkPlan = (form: PlanForm, criteria: Criteria, repo: RepoView): R
   return problems;
 };
 
-/** The plan as the owner, the builder and the reviewer read it: the Markdown, then which part does each done-when line. Pure. */
+/** The plan as the owner, the builder and the reviewer read it: its size and why, the Markdown, then which part does each done-when line. Pure. */
 export const planTextOf = (form: PlanForm, criteria: Criteria): string => {
   const covers = criteria.map((c: Criterion) => {
     const by = form.covers.filter((cover) => cover.criterion === c.id).map((cover) => cover.by.trim());
@@ -430,7 +442,7 @@ export const planTextOf = (form: PlanForm, criteria: Criteria): string => {
       : "";
   const properties = propertiesOf(form);
   const props = properties.length
-    ? `\n\n**Properties**, each a test written before the build\n\n${properties.map((p) => `- ${p.id} (${p.behavior}): when ${p.when}, ${p.result}. Why: ${p.why}`).join("\n")}`
+    ? `\n\n**Properties**, each a test${form.size?.small ? "" : " written before the build"}\n\n${properties.map((p) => `- ${p.id} (${p.behavior}): when ${p.when}, ${p.result}. Why: ${p.why}`).join("\n")}`
     : "";
   const exam = form.exam.length
     ? `\n\n**Rule changes**, landed first in a PR of their own, after your yes\n\n${form.exam.map((e) => `- \`${pathOf(e.path)}\`: ${e.change.trim()} (why: ${e.why.trim()})`).join("\n")}`
@@ -441,7 +453,8 @@ export const planTextOf = (form: PlanForm, criteria: Criteria): string => {
     : "";
   const gaps = (form.gaps ?? []).map((g) => g.trim()).filter(Boolean);
   const gapped = gaps.length ? `\n\n**Gaps** the planner found\n\n${gaps.map((g) => `- ${g}`).join("\n")}` : "";
-  return `${form.plan.trim()}\n\n**Covers**\n\n${covers.join("\n")}${props}${exam}${tasks}${asked}${gapped}`;
+  const size = form.size ? `**Size: ${form.size.small ? "small" : "full"}.** ${form.size.why.trim()}\n\n` : "";
+  return `${size}${form.plan.trim()}\n\n**Covers**\n\n${covers.join("\n")}${props}${exam}${tasks}${asked}${gapped}`;
 };
 
 /** One open question as the owner reads it: the ask, the options, the lean and why, and what is unsure. Pure. */
@@ -511,6 +524,7 @@ export const eventOfPlan = (form: unknown, now: Criteria, ownerAsked: boolean, r
     event: {
       _tag: "Planned",
       plan: planTextOf(read, criteria),
+      ...(read.size ? { size: { small: read.size.small, why: read.size.why.trim() } } : {}),
       ...testsOf(read),
       ...examOf(read),
       ...guidesOf(read),
