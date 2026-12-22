@@ -34,7 +34,7 @@ describe("build brief, as the mutants found it", () => {
 
   it("names no PR in a follow-up fix before the PR is open", () => {
     const message = followUpOf({ ...fix, pr: null }, repo, 3, same, []).followUp!.message;
-    expect(message).toContain("Step: FIX, round 1 of 2, from your build.");
+    expect(message).toContain("Step: FIX, round 1 of 1, from your build.");
   });
 
   it("names the PR in a fix once it is open", () => {

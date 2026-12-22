@@ -77,7 +77,7 @@ With none, use tea's layout (`.kalfa/…`). Create a folder only when a file goe
   ask = false          # true: ask the owner before merging
 
   [fix]
-  rounds = 2          # fixes before the owner is asked (tea: 3 builds)
+  rounds = 1          # fix rounds before the lane stops and the owner chooses; 1 is the default
   ```
 
 - **`.cirak/rubrics/<kind>.md`** — only if the owner wants the review to hold more than çırak's default checks: one

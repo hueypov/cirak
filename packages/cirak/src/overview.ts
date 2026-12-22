@@ -2,7 +2,7 @@
  * `cirak report`: every lane on the ledger at a glance, for the chat to sum up. Read from the events and spends, not
  * from folded lanes, since each repo folds with its own settings. Pure: the store hands it what it kept.
  */
-import type { Event } from "./lane.ts";
+import { type Event, isOwners } from "./lane.ts";
 import { foundOf, mergedOf, modeOf, type Mode, NONE, type Rating, talliesOf } from "./ratings.ts";
 import type { Spend } from "./store.ts";
 
@@ -11,6 +11,8 @@ export type LaneFacts = {
   readonly issue: number;
   readonly events: ReadonlyArray<Event>;
   readonly spends: ReadonlyArray<Spend>;
+  /** When each event was kept, in milliseconds, in the order of `events`. */
+  readonly at?: ReadonlyArray<number>;
 };
 
 /** Where a lane ended up, read from its last deciding event. */
@@ -24,6 +26,25 @@ const outcomeOf = (events: ReadonlyArray<Event>): Outcome => {
   if (last?._tag === "NotActionable") return "closed";
   if (last?._tag === "Stuck" && events.at(-1)?._tag === "Stuck") return "parked";
   return "open";
+};
+
+const MINUTE = 60_000;
+
+/**
+ * The lane's minutes from its first event to its last. Time that ends in the owner's answer is waiting; the rest is
+ * work. Both null when there are no times.
+ */
+const minutesOf = ({ events, at }: LaneFacts): { readonly workedMinutes: number | null; readonly waitedMinutes: number | null } => {
+  if (!at?.length) return { workedMinutes: null, waitedMinutes: null };
+  let worked = 0;
+  let waited = 0;
+  events.slice(0, at.length).forEach((event, i) => {
+    if (i === 0) return;
+    const spent = at[i]! - at[i - 1]!;
+    if (isOwners(event)) waited += spent;
+    else worked += spent;
+  });
+  return { workedMinutes: Math.round(worked / MINUTE), waitedMinutes: Math.round(waited / MINUTE) };
 };
 
 const cents = (usd: number) => Math.round(usd * 100) / 100;
@@ -55,6 +76,8 @@ export type Overview = {
   readonly lanes: ReadonlyArray<{
     readonly lane: string;
     readonly outcome: Outcome;
+    readonly workedMinutes: number | null;
+    readonly waitedMinutes: number | null;
     readonly usd: number;
     readonly byStep: Record<string, number>;
     readonly fixRounds: number;
@@ -92,6 +115,7 @@ export const overviewOf = (
     return {
       lane: `${l.repo}#${l.issue}`,
       outcome: outcomeOf(l.events),
+      ...minutesOf(l),
       usd: cents(usd),
       byStep: byStep(l.spends),
       fixRounds: l.events.filter((e) => ROUND_STARTS.has(e._tag)).length,

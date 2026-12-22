@@ -60,7 +60,7 @@ import { foundOf, type Found, mergedOf, modeOf, noiseOf, NONE, type RatingWord, 
 import { KINDS, rubricFor } from "./rubric.ts";
 import { type AgentStep, type Config, rulesOf, type Target as T3Target, targetOf } from "./config.ts";
 import { Forge, ForgeError, type Repo } from "./forge.ts";
-import { agentEvents, buildsOf, type Event, judgedIds, type Lane, moverOf, personEvents, type Step } from "./lane.ts";
+import { agentEvents, buildsOf, cutProblem, type Event, judgedIds, type Lane, type Left, moverOf, personEvents, smallProblems, type Step, unbuiltOf } from "./lane.ts";
 import { type Kept, Store, StoreError } from "./store.ts";
 
 export type Target = {
@@ -173,6 +173,35 @@ const said = (report: Report) => ({
   ...(report.notes.length ? { notes: report.notes } : {}),
 });
 
+type Parked = Extract<Lane, { _tag: "Parked" }>;
+
+/** The owner's choices at a stop, each with its command. Merge as it is only where the checks passed. */
+const choicesOf = (stop: NonNullable<Parked["stop"]>) => [
+  ...(stop.mergeable
+    ? [{ name: "merge as it is", what: "main is taken in and the checks run again; if they pass, it merges with no further review", say: "approve (merge as it is)" }]
+    : []),
+  { name: "cut the scope", what: "say what to leave out; the rest gets one fix round", say: "cut --note <what to leave out> [--drop <done-when ids, such as c2,c3>]" },
+  { name: "close", what: "end the lane", say: "close --why <why>" },
+];
+
+const breaksWord = (left: Left) => (left.breaks === null ? "not said" : left.breaks ? "yes" : "no");
+
+/** What the owner chooses on at a stop, in a few lines. `listed`: the points are numbered just above, so only their numbers are given. */
+const stopWords = (lane: Parked, stop: NonNullable<Parked["stop"]>, listed: boolean): string => {
+  const left = listed
+    ? `Breaks a normal run: ${stop.left.map((l, i) => `${i + 1} ${breaksWord(l)}`).join(", ")}.`
+    : `What is left:\n${numbered(stop.left.map((l) => `${l.text} (breaks a normal run: ${breaksWord(l)})`))}`;
+  const unbuilt = unbuiltOf(lane);
+  const tasks = unbuilt.length ? `\n\nNot built yet: ${unbuilt.map((t) => `task ${t.n} ("${t.title}")`).join(", ")}.` : "";
+  return `${left}${tasks}\n\nChoose one:\n${choicesOf(stop).map((c) => `- **${c.name}**: ${c.what}`).join("\n")}`;
+};
+
+/** What a parked lane's comment ends with: the stop's choices, or how to go on. `listed`: as in `stopWords`. */
+const parkedWords = (lane: Parked, listed: boolean): string =>
+  lane.stop === undefined
+    ? "\n\nNeeds you: say **resume** in your chat when it can go on."
+    : `\n\nNeeds you. Stopped: ${lane.reason}\n\n${stopWords(lane, lane.stop, listed)}`;
+
 /** The one comment each event leaves on the issue, so its history stays there. */
 export const commentOf = (event: Event, lane: Lane): string => {
   const line = (() => {
@@ -188,7 +217,7 @@ export const commentOf = (event: Event, lane: Lane): string => {
       case "Planned":
         return `Plan ready. Say **ok** in your chat (or \`cirak approve\`) to build it.\n\n${event.plan}`;
       case "PlanApproved":
-        return lane._tag === "Tests" ? "Plan approved. Writing a test for each property first." : "Plan approved. Building.";
+        return `Plan approved${event.size ? `, as ${event.size}` : ""}. ${lane._tag === "Tests" ? "Writing a test for each property first." : "Building."}`;
       case "ExamLanded":
         return `Rule changes written and opened as #${event.pr}:\n${event.files.map((f) => `- ${f}`).join("\n")}\n\nThey merge first, before any test or code. Checking and reviewing them before you read them.`;
       case "ExamReviewed":
@@ -242,7 +271,7 @@ export const commentOf = (event: Event, lane: Lane): string => {
       case "Built":
         return `${event.pr ? `Built: #${event.pr}.` : "Built. Checking and reviewing it on this machine; the PR opens once both pass."}${leftPlan(event)}`;
       case "Published":
-        return `Checks and review passed: opened #${event.pr}.`;
+        return `${"asIs" in lane && lane.asIs ? "Checks passed on the work the owner took as it is" : "Checks and review passed"}: opened #${event.pr}.`;
       case "CaughtUp":
         return `Merged the default branch into the work (no conflicts) at ${short(event.sha)}. Checking again.`;
       case "MainConflicts":
@@ -282,13 +311,17 @@ export const commentOf = (event: Event, lane: Lane): string => {
         return "The owner says go on with the work as it is. Checking it next.";
       case "Resumed":
         return "Resumed.";
+      case "TakenAsIs":
+        return "The owner takes the work as it is. Taking in main and running the checks again; if they pass, it merges with no further review.";
+      case "ScopeCut":
+        return `The owner cut the scope: ${event.note}${event.drop?.length ? `\n\nDone-when lines dropped: ${event.drop.join(", ")}.` : ""}\n\nOne fix round for the rest.`;
       case "ClosedByOwner":
         return `Closed by the owner: ${event.why}\n\nThis lane does no more work. Its branch and any PR it opened are left as they are.${
           event.keepIssue ? " The issue stays open, so a new lane can start on it." : " The issue is closed as not planned; reopen it to start again."
         }`;
     }
   })();
-  const parked = lane._tag === "Parked" ? "\n\nNeeds you: say **resume** in your chat when it can go on." : "";
+  const parked = lane._tag === "Parked" ? parkedWords(lane, event._tag === "ReviewFailed") : "";
   const round = "round" in lane && lane.round > 0 ? ` (fix round ${lane.round})` : "";
   // Reviews on a PR: round on its own last line so numbered findings/advice stay whole. No-PR reviews and
   // every other event keep the old suffix on the body's last line (c3 / c14).
@@ -350,7 +383,7 @@ export const issueLineOf = (event: Event, lane: Lane, pr: number, url: string): 
   // The full comment, with the questioned decision, is on the PR; the issue still says the lane waits on the owner.
   const parked =
     lane._tag === "Parked"
-      ? "\n\nNeeds you: say **resume** in your chat when it can go on."
+      ? parkedWords(lane, true)
       : lane._tag === "AwaitDecision"
         ? `\n\nNeeds you: the review questions a decision you made (details ${on}). Say in your chat which stands.`
         : "";
@@ -502,6 +535,7 @@ const review = (t: Target, lane: Extract<Lane, { _tag: "Review" }>, issue: { tit
         criteria: lane.brief.criteria.filter((c) => judgedIds(lane.brief, lane.task).includes(c.id)),
         plan: lane.brief.plan,
         deviations: [...lane.brief.deviations, ...(lane.brief.notes ?? [])],
+        small: lane.brief.small === true,
         decisions: decisionsOf(events),
         checks: t.config.checks.map((c) => c.name),
         noise,
@@ -676,6 +710,11 @@ const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, S
     if (lane._tag === "Check") {
       const closed = yield* stillOpen(t, lane.pr);
       if (closed !== null) return yield* move(t, kept, { _tag: "Stuck", reason: closed });
+      // Looked at before main is taken in, so a commit pushed since the owner's yes is never merged into what it covers.
+      if (lane.taken !== undefined) {
+        const tip = yield* tryOr(() => tipOf(t.root, homeOf(t, lane.pr))).pipe(Effect.orElseSucceed(() => null));
+        if (tip !== null && tip !== lane.taken) return yield* move(t, kept, { _tag: "HeadMoved", sha: tip });
+      }
       const caught = yield* tryOr(() => catchUp(t.root, homeOf(t, lane.pr))).pipe(
         Effect.catch((why: string) => Effect.succeed({ _tag: "Failed", why } as const)),
       );
@@ -769,7 +808,7 @@ const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, S
       if (first !== undefined && !lane.approved) return yield* move(t, kept, { _tag: "MergeAsked", reasons: [first, ...rest] });
       if (needs.length)
         return yield* move(t, kept, { _tag: "Stuck", reason: `you said yes, and the merge still needs ${needs.join("; ")}. Resume once it has it.` });
-      const proof = readyToMerge({ pr: lane.pr, sha: lane.sha, criteria: lane.brief.criteria, judged: lane.judged, head: pr.head, ci: ci._tag, ...main });
+      const proof = readyToMerge({ pr: lane.pr, sha: lane.sha, criteria: lane.brief.criteria, judged: lane.judged, asIs: lane.asIs === true, head: pr.head, ci: ci._tag, ...main });
       if ("not" in proof)
         return yield* move(t, kept, { _tag: "Stuck", reason: `not merging PR #${lane.pr}: ${proof.not.join("; ")}. Resume with --recheck to check and review it again.` });
       const ready = proof.ready;
@@ -1368,14 +1407,14 @@ const answer = (t: Target, kept: Kept) =>
           step: lane._tag,
           at,
           ask: `Approve this plan?\n\n${lane.plan}`,
-          say: ["approve", "changes --note <what to change>"],
+          say: ["approve", "approve --size <small or full> (change the size)", "changes --note <what to change>"],
         } satisfies Next;
       case "AwaitShipOk":
         return {
           mover: "person",
           step: lane._tag,
           at,
-          ask: `Checks and review passed on #${lane.pr}.${lane.reasons.length ? ` It needs your yes because ${lane.reasons.join("; and ")}.` : ""} Merge it?`,
+          ask: `${lane.asIs ? `Checks passed on #${lane.pr}, which you took as it is.` : `Checks and review passed on #${lane.pr}.`}${lane.reasons.length ? ` It needs your yes because ${lane.reasons.join("; and ")}.` : ""} Merge it?`,
           say: ["approve"],
         } satisfies Next;
       case "AwaitDecision":
@@ -1415,9 +1454,10 @@ const answer = (t: Target, kept: Kept) =>
           mover: "person",
           step: lane._tag,
           at,
-          ask: `Stopped: ${lane.reason}`,
-          say:
-            lane.from._tag === "AnswerMutants"
+          ask: `Stopped: ${lane.reason}${lane.stop ? `\n\n${stopWords(lane, lane.stop, false)}` : ""}`,
+          say: lane.stop
+            ? choicesOf(lane.stop).map((c) => c.say)
+            : lane.from._tag === "AnswerMutants"
               ? ["approve (let them live)", "resume"]
               : lane.goOn === true
                 ? ["approve (go on with the work as it is)", "resume"]
@@ -1622,7 +1662,8 @@ export const fixed = (t: Target, at: string, report: Report) =>
     if (dirty.length > 0) return yield* refuse(`commit your changes first:\n${dirty.join("\n")}`);
     const tip = yield* gitOr(() => tipOf(t.root, homeOf(t, lane.pr)));
     const head = yield* gitOr(() => headOf(at));
-    if (head === tip) return yield* refuse("nothing new is committed on top of the lane");
+    // After the owner cut the scope, what is left may already be done.
+    if (head === tip && !lane.cut) return yield* refuse("nothing new is committed on top of the lane");
     if (!(yield* gitOr(() => contains(at, tip))))
       return yield* refuse(
         `your copy does not have the lane's head ${short(tip)}: run \`git rebase ${laneRef(t.issue)}\`, then again`,
@@ -1744,6 +1785,7 @@ const approveAt = (lane: Lane): Event => {
     case "AwaitMutantsOk":
       return { _tag: "MutantsLive" };
     case "Parked":
+      if (lane.stop?.mergeable) return { _tag: "TakenAsIs" };
       return lane.from._tag === "AnswerMutants" ? { _tag: "MutantsLive" } : lane.goOn === true ? { _tag: "WentOn" } : { _tag: "Resumed" };
     default:
       return { _tag: "PlanApproved" };
@@ -1773,6 +1815,9 @@ export const say = (
     | "approve"
     | "resume"
     | "recheck"
+    /** Approve the plan, with the owner's own call on its size. */
+    | { readonly approve: "small" | "full" }
+    | { readonly cut: string; readonly drop: ReadonlyArray<string> }
     | { readonly changes: string }
     | { readonly answer: string }
     | { readonly close: string; readonly keepIssue: boolean },
@@ -1792,7 +1837,25 @@ export const say = (
       }
       return closed;
     }
-    const event: Event | null =
+    // Fixing is over: neither a resume nor a yes the checks do not back moves the lane.
+    const stop = kept.lane._tag === "Parked" ? kept.lane.stop : undefined;
+    if (stop && (words === "resume" || (words === "approve" && !stop.mergeable)))
+      return yield* refuse(
+        `fixing is over on this lane, so ${words} does not go on. Choose one: ${choicesOf(stop).map((c) => `${c.name} (cirak ${c.say})`).join("; ")}. Only if the fault was outside the work: cirak resume --recheck.`,
+      );
+    if (typeof words === "object" && "cut" in words) {
+      if (kept.lane._tag !== "Parked") return yield* refuse(`the lane is at ${kept.lane._tag}; the scope is cut only at a stop`);
+      const problem = words.cut.trim() ? cutProblem(kept.lane, words.drop) : "say in the note what to leave out";
+      if (problem !== null) return yield* refuse(problem);
+      return (yield* move(t, kept, { _tag: "ScopeCut", note: words.cut, ...(words.drop.length ? { drop: words.drop } : {}) })).lane;
+    }
+    if (typeof words === "object" && "approve" in words) {
+      if (kept.lane._tag !== "AwaitPlanOk") return yield* refuse(`the lane is at ${kept.lane._tag}; the size is set only with the yes to a plan`);
+      const problems = words.approve === "small" ? smallProblems(kept.lane) : [];
+      if (problems.length) return yield* refuse(`this plan cannot be small. ${problems.join(" ")}`);
+      return (yield* move(t, kept, { _tag: "PlanApproved", size: words.approve })).lane;
+    }
+    const event: Event =
       words === "resume"
         ? { _tag: "Resumed" }
         : words === "recheck"
@@ -1816,7 +1879,7 @@ export const status = (t: Target) =>
     return yield* store.read(t.repo, t.issue, rulesOf(t.config));
   });
 
-/** Every lane on the ledger, summed up: outcomes, spend by step, fix rounds, stalls, findings by rule, runs off their model. */
+/** Every lane on the ledger, summed up: outcomes, minutes worked and waited, spend by step, fix rounds, stalls, findings by rule, runs off their model. */
 export const report = (config: Config) =>
   Effect.gen(function* () {
     const store = yield* Store;
@@ -1825,7 +1888,7 @@ export const report = (config: Config) =>
       Effect.gen(function* () {
         const [owner = "", name = ""] = l.repo.split("/");
         const repo = { owner, name };
-        return { ...l, events: yield* store.history(repo, l.issue), spends: yield* store.spent(repo, l.issue) };
+        return { ...l, events: yield* store.history(repo, l.issue), at: yield* store.times(repo, l.issue), spends: yield* store.spent(repo, l.issue) };
       }),
     );
     const repos = [...new Set(lanes.map((l) => l.repo))];

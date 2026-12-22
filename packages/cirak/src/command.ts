@@ -5,6 +5,8 @@
  *   cirak next --issue N                     run code steps, then print the step an agent or a person must take (JSON)
  *   cirak record --issue N --step S --event  an agent's result for its step
  *   cirak approve|resume --issue N           what a person says; `changes --note` asks for a new plan
+ *   cirak approve --issue N --size S         the yes to a plan, with the owner's own call on its size: small or full
+ *   cirak cut --issue N --note W [--drop c2,c3]  at a stop: leave part of the scope out, and fix the rest once
  *   cirak answer --issue N --text T          the owner's answer to triage's question
  *   cirak status --issue N                   the lane and its history (JSON)
  *   cirak check --pr N                       run the repo's checks at a PR's head, no lane
@@ -184,24 +186,41 @@ const fixed = Command.make("fixed", { repo: repoFlag, issue: issueFlag, report: 
   }).pipe(Effect.provide(live)),
 );
 
-const person = (name: "approve" | "resume") =>
-  Command.make(
-    name,
-    {
-      repo: repoFlag,
-      issue: issueFlag,
-      recheck: Flag.Boolean("recheck").pipe(
-        Flag.withDescription("resume only: run the checks again first, after fixing main or a check"),
-        Flag.withDefault(false),
-      ),
-    },
-    ({ repo, issue, recheck }) =>
-      target(repo, issue).pipe(
-        Effect.flatMap((t) => Work.say(t, name === "resume" && recheck ? "recheck" : name)),
-        Effect.flatMap((lane) => Console.log(`the lane is at ${lane._tag}`)),
-        Effect.provide(live),
-      ),
-  );
+const approve = Command.make(
+  "approve",
+  {
+    repo: repoFlag,
+    issue: issueFlag,
+    size: Flag.Literals("size", ["small", "full"] as const).pipe(
+      Flag.withDescription("with the yes to a plan: the owner's own call on its size"),
+      Flag.optional,
+    ),
+  },
+  ({ repo, issue, size }) =>
+    target(repo, issue).pipe(
+      Effect.flatMap((t) => Work.say(t, Option.isSome(size) ? { approve: size.value } : "approve")),
+      Effect.flatMap((lane) => Console.log(`the lane is at ${lane._tag}`)),
+      Effect.provide(live),
+    ),
+);
+
+const resume = Command.make(
+  "resume",
+  {
+    repo: repoFlag,
+    issue: issueFlag,
+    recheck: Flag.Boolean("recheck").pipe(
+      Flag.withDescription("run the checks again first, after fixing main or a check"),
+      Flag.withDefault(false),
+    ),
+  },
+  ({ repo, issue, recheck }) =>
+    target(repo, issue).pipe(
+      Effect.flatMap((t) => Work.say(t, recheck ? "recheck" : "resume")),
+      Effect.flatMap((lane) => Console.log(`the lane is at ${lane._tag}`)),
+      Effect.provide(live),
+    ),
+);
 
 const answer = Command.make(
   "answer",
@@ -228,6 +247,22 @@ const changes = Command.make(
   ({ repo, issue, note }) =>
     target(repo, issue).pipe(
       Effect.flatMap((t) => Work.say(t, { changes: note })),
+      Effect.flatMap((lane) => Console.log(`the lane is at ${lane._tag}`)),
+      Effect.provide(live),
+    ),
+);
+
+const cut = Command.make(
+  "cut",
+  {
+    repo: repoFlag,
+    issue: issueFlag,
+    note: Flag.String("note").pipe(Flag.withDescription("what to leave out, in the owner's words")),
+    drop: Flag.String("drop").pipe(Flag.withDescription("done-when ids to drop, such as c2,c3"), Flag.withDefault("")),
+  },
+  ({ repo, issue, note, drop }) =>
+    target(repo, issue).pipe(
+      Effect.flatMap((t) => Work.say(t, { cut: note, drop: drop.split(",").map((id) => id.trim()).filter(Boolean) })),
       Effect.flatMap((lane) => Console.log(`the lane is at ${lane._tag}`)),
       Effect.provide(live),
     ),
@@ -376,9 +411,10 @@ export const command = Command.make("cirak").pipe(
     rules,
     report,
     answer,
-    person("approve"),
+    approve,
     changes,
-    person("resume"),
+    resume,
+    cut,
     close,
     status,
     check,

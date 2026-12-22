@@ -97,6 +97,8 @@ describe("eventOfReview", () => {
           "c2 not met — no test — shows: ran it on E160B (ran) — wants: a test fails without the change",
           "[bug] a.swift:4 — eats B — shows: ran it on E160B (ran) — wants: E160B keeps its B",
         ],
+        // The line not met is marked "line", the bug "run": only the bug breaks a normal run.
+        breaks: [false, true],
         rows: [
           { id: "c1", version: 1, grade: "pass" },
           { id: "c2", version: 1, grade: "fail" },

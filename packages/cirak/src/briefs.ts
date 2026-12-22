@@ -39,9 +39,14 @@ which saves it on the lane (and pushes it, once the PR is open). If it refuses, 
 
 type BuildLane = PromptLane<"Build">;
 
+/** What a builder or fixer of a small issue is told: the tests are its own to write. */
+const OWN_TESTS =
+  "This issue is small, so no test writer runs. Write the few tests the change needs yourself, with the plan's properties as the list: each must fail without your change. The reviewer judges them.";
+
 /** The tests a builder must make pass, written first by the test writer, and the names they import. Empty when none. */
 const testsOf = (lane: BuildLane) => {
   const tests = lane.brief.tests;
+  if (lane.brief.small) return `${OWN_TESTS}\n`;
   const api = lane.brief.api ? `The tests import these names; build them as written:\n\`\`\`ts\n${lane.brief.api}\n\`\`\`\n` : "";
   if (tests === null) return api;
   return `Tests come first: the lane starts with the test writer's commit (${tests.files.join(", ")}), one test per property of the plan. The new ones fail now; make them pass. Do not change them; if you truly must, list each changed test file in deviations with why, or code refuses your build.\n${api}`;
@@ -93,7 +98,8 @@ const buildBrief = (
     properties: lane.brief.properties.length ? fenced(JSON.stringify(lane.brief.properties, null, 1), "json") : "None.",
     criteria: listOf(lane.brief.criteria),
     // tea: listed(carry.exam), the test writer's files.
-    tests: listed(lane.brief.tests?.files ?? []),
+    // On a small çırak issue no one else wrote any.
+    tests: lane.brief.small ? "None: this issue is small, so you write its tests." : listed(lane.brief.tests?.files ?? []),
     // tea: the plan's interface fenced as ts, else "None.".
     interface: lane.brief.api === null ? "None." : fenced(lane.brief.api, "ts"),
     // tea: listed(pointers.map((p) => `${p.at}: ${p.why}`)) (program.ts:1377).
@@ -108,7 +114,7 @@ const buildBrief = (
     // tea: the mutation step's test command. çırak's is `tests.run`.
     quick: config.tests.run === null ? "the repo's tests" : config.tests.run.join(" "),
     // tea: carry.open, what the last review left open. çırak's Fix lane carries its problem.
-    open: lane._tag === "Fix" ? problemOf(lane) : "None.",
+    open: lane._tag === "Fix" ? `${problemOf(lane)}${lane.cut ? CUT : ""}` : "None.",
     how_to_close: closeOf(lane),
     // tea: decidedWords(carry).
     decided: ownerWords(info ?? undefined, decisions),
@@ -145,7 +151,7 @@ If you cannot finish, instead: ${r([])}`,
         issue,
         info,
         config,
-        `${head}\n\nStep: FIX, round ${lane.round} of ${config.rounds}. Your copy is at the lane's head${lane.pr === null ? "" : ` (PR #${lane.pr})`}. Fix the problem under "What the last review left open" at its root, make the checks pass, and commit.`,
+        `${head}\n\nStep: FIX, round ${lane.round} of ${config.rounds}. Your copy is at the lane's head${lane.pr === null ? "" : ` (PR #${lane.pr})`}. Fix the problem under "What the last review left open" at its root, make the checks pass, and commit.${ownTests(lane)}`,
         `${fixedLine(repo, issue)}\n\nIf you cannot finish, instead: ${r([])}`,
         decisions,
       );
@@ -165,6 +171,11 @@ const closeOf = (lane: AgentLane): string => {
 };
 
 type FixLane = PromptLane<"Fix">;
+
+const ownTests = (lane: FixLane) => (lane.brief.small ? ` ${OWN_TESTS}` : "");
+
+const CUT =
+  "\n\nThe owner cut the scope since: the last owner decision says what is out, and the done-when list is what is left. Leave what was cut alone. If nothing is left to fix, commit nothing, and report as below.";
 
 const problemOf = (lane: FixLane) => {
   const problem = lane.problem;
@@ -198,7 +209,7 @@ export const followUpOf = (
 ): { readonly followUp?: { readonly chatOf: "Build"; readonly message: string } } => {
   if (lane._tag !== "Fix" || config.agents.fix.model !== config.agents.build.model) return {};
   // tea tells build.md again each round (program.ts:1372), so the follow-up is the whole brief, in the build's chat.
-  const start = `Step: FIX, round ${lane.round} of ${config.rounds}${lane.pr === null ? "" : `, on PR #${lane.pr}`}, from your build. Go back to the folder you built in (\`cd\` into it). Fix the problem under "What the last review left open" at its root, make the checks pass, and commit.`;
+  const start = `Step: FIX, round ${lane.round} of ${config.rounds}${lane.pr === null ? "" : `, on PR #${lane.pr}`}, from your build. Go back to the folder you built in (\`cd\` into it). Fix the problem under "What the last review left open" at its root, make the checks pass, and commit.${ownTests(lane)}`;
   return {
     followUp: {
       chatOf: "Build",

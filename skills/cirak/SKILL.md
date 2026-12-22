@@ -1,6 +1,6 @@
 ---
 name: cirak
-description: Hand an issue to çırak and carry it to a merged PR — triage, plan, build, check, review, fix, ship — with a cheap operator relaying each step to its own model. Use on "file this and work on it", "let's file this", "work on #N", "cirak #N", "operate #N", and on the owner's answers to a lane: "ok"/"approve" a plan or a merge, "changes: …", "resume", "close #N". Also "cirak status #N".
+description: Hand an issue to çırak and carry it to a merged PR — triage, plan, build, check, review, fix, ship — with a cheap operator relaying each step to its own model. Use on "file this and work on it", "let's file this", "work on #N", "cirak #N", "operate #N", and on the owner's answers to a lane: "ok"/"approve" a plan or a merge, "changes: …", "merge it as it is", "cut the scope", "resume", "close #N". Also "cirak status #N".
 ---
 
 # cirak
@@ -14,9 +14,10 @@ When the plan has properties and
 the repo sets `[tests] run`, a lean test writer writes one test per property before any build, and code runs them on the
 default branch: a new property's test must fail there, an existing one's must pass. After the checks pass, code mutates
 the added lines (Stryker); every mutant that lives goes back to the test writer. A failed review goes to the test
-writer first too: one test per finding, which must fail, and the fix may not change them. The work stays on this machine
-until checks and review pass; only then does code push it and open the PR. Before the checks, code merges the default
-branch into the work; a conflict becomes a fix round.
+writer first too: one test per finding, which must fail, and the fix may not change them. A small issue skips
+the test writer both times, and the mutants. The work stays on this machine until checks and review pass; only then does
+code push it and open the PR. Before the checks, code merges the default branch into the work; a conflict becomes a fix
+round.
 
 ## Before anything
 
@@ -52,7 +53,10 @@ Its answer is one line of JSON from `cirak next` (or `cirak failed: …`). Act o
   operator: triage runs again with the answer.
 - **person, step AwaitPlanOk** — show the plan (`ask`) to the owner, short, and ask: "Build this?" On their yes, run
   `cirak approve --issue <N>`; on changes, `cirak changes --issue <N> --note "<their words>"`. Then continue the
-  operator.
+  operator. The plan opens with its size and why: say that first. Small means no test writer and no mutation step: the
+  builder writes the tests, then checks, one review, merge. If the owner wants the other size, their yes is
+  `cirak approve --issue <N> --size full` (or `--size small`, refused for a plan with more than one task, a rule change
+  or more than 5 properties).
 - **person, step AwaitExamOk** — the plan's rule changes are open as their own PR, and its checks and review passed. Give the owner its link and the
   changes (`ask`), and ask: "Merge these first?" On yes, `cirak approve --issue <N>`; on changes,
   `cirak changes --issue <N> --note "<their words>"`. Then continue the operator.
@@ -68,8 +72,19 @@ Its answer is one line of JSON from `cirak next` (or `cirak failed: …`). Act o
 - **person, step AwaitShipOk** — ask "Merge #<pr>?" If `ask` says why it needs their yes (files CODEOWNERS gives to
   others, or changes to what judges the work: AGENTS.md, CLAUDE.md, `.cirak.toml`, the rubric, CI, Stryker), say that
   in one line. On yes, `cirak approve --issue <N>`, then continue the operator.
-- **person, step Parked** — say why it stopped (`ask`) in one line and what would unblock it. A stall ("fixing has
-  stalled") means the fixes stopped making progress: resume gives it one more round. When the owner says
+- **person, step Parked, with "Choose one" in `ask`** — the fix rounds are spent (one by default) or fixing has
+  stalled, and the work still fails. Show in a few lines what is left, for each point whether it breaks a normal run
+  (yes, no, or not said), any tasks not built yet, and only the choices `say` lists. Then run what the owner picks and
+  continue the operator:
+  - "merge it as it is": `cirak approve --issue <N>`. It is offered only when a review stopped the lane, so the checks
+    passed. Code takes in main and runs the checks again, then merges with no further review. If the checks fail, or
+    someone pushes a commit, this yes no longer counts.
+  - "cut the scope": `cirak cut --issue <N> --note "<their words>"`, with `--drop c2,c3` for done-when lines they give
+    up. The rest gets one fix round.
+  - "close": as in "Closing a lane" below.
+  Plain `cirak resume` is refused here. Use `cirak resume --recheck --issue <N>` only when the fault was outside the
+  work (main was red, a check was wrong): it runs the checks again and adds no fix round.
+- **person, step Parked, any other** — say why it stopped (`ask`) in one line and what would unblock it. When the owner says
   resume (after fixing what they needed to), run `cirak resume --issue <N>` and continue the operator. If what
   they fixed was outside the work — main was red, or a check in `.cirak.toml` was wrong — use
   `cirak resume --recheck --issue <N>`, so the checks run again before any fix round.
@@ -86,7 +101,7 @@ Its answer is one line of JSON from `cirak next` (or `cirak failed: …`). Act o
 
 ## Continue the operator
 
-After you ran the owner's answer (`approve`, `changes`, `resume`), send the word `continue` to the operator's thread
+After you ran the owner's answer (`approve`, `changes`, `cut`, `resume`), send the word `continue` to the operator's thread
 with `t3_thread_send` (mode "auto"), tell the owner in one line that #N goes on, and end your turn. Do not start a new
 operator for this: the one you started already took the lane.
 
@@ -104,7 +119,8 @@ that is still running.
   `cirak rate --issue <N> --finding <K> --as noise` (or `--as fix`). Say in one line what it answered: the rule, its
   count, and whether it still blocks. A rule with more noise than fix, and at least 2 noise, only advises from then on.
 - "which rules block?": `cirak rules`, as a short table.
-- "how is çırak doing?" / "report": `cirak report`. Sum it up in a few lines: lanes merged, closed and parked, total
+- "how is çırak doing?" / "report": `cirak report`. Sum it up in a few lines: lanes merged, closed and parked, the
+  minutes each lane worked and waited on the owner (`workedMinutes`, `waitedMinutes`; null when there are no times), total
   and per-merge spend, the costliest step, fix rounds and stalls, the rules that found most, mutants that lived at
   the last mutation step, and any runs off their model.
 

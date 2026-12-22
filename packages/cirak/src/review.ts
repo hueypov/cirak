@@ -52,6 +52,8 @@ export type ReviewPack = {
   readonly rules: ReadonlyArray<{ readonly file: string; readonly text: string }>;
   /** One rubric for each kind of file the change touches. */
   readonly rubrics: ReadonlyArray<Rubric>;
+  /** The issue is small: no test writer ran, so the builder's own tests are the reviewer's to judge. */
+  readonly small?: boolean;
   /** This lane's points the owner rated noise, as their text. */
   readonly noise: ReadonlyArray<string>;
 };
@@ -142,6 +144,10 @@ export const ownerWords = (ticket?: Ticket, decisions: ReadonlyArray<Decision> =
   return decisions.length ? [rulings, decidedWords(decisions)].filter(Boolean).join("\n\n") : rulings || "None.";
 };
 
+/** What the reviewer of a small issue is told about its tests. */
+const SMALL =
+  "This issue is small, so no test writer ran: the builder wrote the tests. Judge them yourself. Look for a test of each Property in the plan, and check that it would fail if its code broke. What blocks does not change: a weak or missing test is advice, unless the point is also one of the three kinds.";
+
 /** What the reviewer is sent: briefs/review.md. Pure: the same pack gives the same text. */
 export const reviewPrompt = (pack: ReviewPack): string =>
   // tea program.ts:1542 (and :1164 for the rule changes' own PR) tells the review body, tools, checked and decided;
@@ -156,7 +162,7 @@ export const reviewPrompt = (pack: ReviewPack): string =>
     body: ticketWords(pack.issue),
     criteria: listOf(pack.criteria),
     // tea: "The checks below ran at this head."
-    checked: "The checks below ran at this head.",
+    checked: `The checks below ran at this head.${pack.small ? ` ${SMALL}` : ""}`,
     files: pack.files.map((f) => `- ${f.path} (+${f.added} -${f.removed}, ${f.kind})`).join("\n"),
     // çırak's words for none, which also asks the reviewer to check the diff against the plan.
     deviations: pack.deviations.length ? fenced(pack.deviations.map((d) => `- ${d}`).join("\n")) : "Nowhere, it says. Still check the diff against the plan.",
@@ -302,6 +308,8 @@ export type Finding = {
   readonly wants: string;
   readonly seen: "ran" | "read" | null;
   readonly blocking: boolean;
+  /** Which kind of blocking point it is; null for advice, and for a finding against a decision. */
+  readonly breaks: (typeof BREAKS)[number] | null;
 };
 
 /** A row, checked: a pass that got here is a whole pass. */
@@ -443,6 +451,7 @@ export const readSheet = (form: unknown, brief: Brief): { readonly value: Sheet 
       wants: f.wants.trim(),
       seen: f.seen,
       blocking: blocks(f),
+      breaks: f.breaks ?? null,
     };
     const key = JSON.stringify([finding.kind, finding.from, finding.at?.file ?? null, finding.fault.toLowerCase().replace(/\s+/g, " ")]);
     const kept = findings.get(key);
@@ -488,7 +497,7 @@ export const verdictOf = (sheet: Sheet, sha: string, brief: Pick<Brief, "criteri
       const held = blocking.some((f) => f.from.source === "criterion" && f.from.id === c.id);
       return [{ id: c.id, version: c.version, grade: row.grade === "pass" && !held ? ("pass" as const) : ("fail" as const) }];
     });
-    return { _tag: "ReviewFailed", sha, findings: [first, ...rest], rows, ...extra };
+    return { _tag: "ReviewFailed", sha, findings: [first, ...rest], breaks: blocking.map((f) => f.breaks === "run"), rows, ...extra };
   }
   const unseen = sheet.rows.filter((r) => r.grade === "unseen");
   if (unseen.length)
@@ -505,7 +514,7 @@ export const eventOfReview = (form: unknown, sha: string, brief: Brief): { reado
   return "value" in read ? { event: verdictOf(read.value, sha, brief) } : read;
 };
 
-/** The owner's answers to triage's questions, as decisions `q1`, `q2`, … in the order asked. Pure. */
+/** The owner's answers to triage's questions, and each cut of the scope, as decisions `q1`, `q2`, … in order. Pure. */
 export const decisionsOf = (events: ReadonlyArray<Event>): ReadonlyArray<Decision> => {
   const out: Array<Decision> = [];
   let asked: string | null = null;
@@ -515,6 +524,12 @@ export const decisionsOf = (events: ReadonlyArray<Event>): ReadonlyArray<Decisio
       out.push({ id: `q${out.length + 1}`, ask: asked, answer: e.answer });
       asked = null;
     }
+    if (e._tag === "ScopeCut")
+      out.push({
+        id: `q${out.length + 1}`,
+        ask: `Fixing was over and the work still failed. What is cut from the scope?${e.drop?.length ? ` (Done-when lines dropped: ${e.drop.join(", ")}.)` : ""}`,
+        answer: e.note,
+      });
   }
   return out;
 };

@@ -25,7 +25,7 @@ describe("build brief slots", () => {
 
   it("starts a follow-up fix with its round and PR", () => {
     const message = followUpOf(fix, repo, 3, same, []).followUp!.message;
-    expect(message).toContain("Step: FIX, round 1 of 2, on PR #7, from your build.");
+    expect(message).toContain("Step: FIX, round 1 of 1, on PR #7, from your build.");
   });
 
   it("fences the issue's body as markdown", () => {
@@ -68,6 +68,6 @@ describe("build brief slots", () => {
 
   it("names no PR for a fix before the PR is open", () => {
     const text = briefOf({ ...fix, pr: null }, repo, 3, info, same, []);
-    expect(text).toContain("Step: FIX, round 1 of 2. Your copy is at the lane's head. Fix the problem");
+    expect(text).toContain("Step: FIX, round 1 of 1. Your copy is at the lane's head. Fix the problem");
   });
 });
