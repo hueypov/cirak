@@ -11,7 +11,7 @@ import { buildsOf, type Brief, type Lane, type Problem } from "./lane.ts";
 import { EXAM_PATHS } from "./exam.ts";
 import { REPORT_SHAPE } from "./report.ts";
 import { fillBrief, loadBrief } from "./prompts.ts";
-import { ownerWords, type Ticket, type Decision, fenced } from "./review.ts";
+import { ownerWords, type Ticket, type Decision, fenced, withComments } from "./review.ts";
 
 // Rendering a brief needs the lines, but never allocates an id.
 type PromptLane<Tag extends "Build" | "Fix"> = Omit<Extract<Lane, { _tag: Tag }>, "brief"> & {
@@ -95,7 +95,7 @@ const buildBrief = (
     start,
     // tea: at.url, the ticket. çırak names it by number and title.
     ticket: info === null ? `#${issue}` : `#${issue} ${info.title}`,
-    body: fenced(info?.body || "(no body)", "markdown"),
+    body: withComments(fenced(info?.body || "(no body)", "markdown"), info ?? undefined),
     // tea counts build rounds: the build is round 1, and each fix one more.
     round: String(lane._tag === "Build" ? 1 : lane.round + 1),
     // tea: the plan's summary. çırak's plan is one Markdown text.

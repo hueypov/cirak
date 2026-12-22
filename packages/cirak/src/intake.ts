@@ -10,13 +10,13 @@ import { barText, NO_IDS, type NoRule, opensOf } from "./bar.ts";
 import type { Job, Pointer } from "./guides.ts";
 import { type Event, MAX_SMALL_PROPERTIES, MAX_TASKS, smallProblems, type Task } from "./lane.ts";
 import { fetchBase } from "./local.ts";
-import { fenced, RULE_FILES, ticketWords } from "./review.ts";
+import { fenced, RULE_FILES, type Ticket, ticketWords, withComments } from "./review.ts";
 import type { Property } from "./testwriter.ts";
 import type { ExamChange } from "./exam.ts";
 import { fillBrief, loadBrief } from "./prompts.ts";
 
 export type IntakePack = {
-  readonly issue: { readonly number: number; readonly title: string; readonly body: string };
+  readonly issue: Ticket & { readonly number: number };
   readonly rules: ReadonlyArray<{ readonly file: string; readonly text: string }>;
   /** Every tracked path at the default branch's tip, up to `MAX_PATHS`. */
   readonly paths: ReadonlyArray<string>;
@@ -63,7 +63,7 @@ const repoContext = (pack: IntakePack) =>
 
 /** The issue, then the repo: triage's whole view, since its brief has no ticket slot. */
 const context = (pack: IntakePack) =>
-  `## Issue #${pack.issue.number}: ${pack.issue.title}\n\n${fenced(pack.issue.body || "(no body)")}\n\n${repoContext(pack)}`;
+  `## Issue #${pack.issue.number}: ${pack.issue.title}\n\n${withComments(fenced(pack.issue.body || "(no body)"), pack.issue)}\n\n${repoContext(pack)}`;
 
 /** The other issues, for triage to spot a duplicate. */
 const othersOf = (pack: IntakePack) =>

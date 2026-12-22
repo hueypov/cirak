@@ -3,9 +3,9 @@ step: test_writer
 job: mutants_answer
 answer: Answered
 slots:
-  ticket: the ticket's title and text, fenced
+  ticket: the ticket's title, text and comments, fenced
   jobs: each task's whole job, and its fixture
-  decided: marked ticket sections and triage answers
+  decided: marked sections of the ticket and its comments, and triage answers
   head: the build's head commit
   survived: each mutant with its id, mutator, original and replacement
   properties: the plan's Properties, so an answer can name what a mutant touches

@@ -57,7 +57,7 @@ import {
 import { deviationsText, prBodyOf, type Report } from "./report.ts";
 import { eventOfPlan, eventOfTriage, MAX_OTHERS, packIntake, planForm, planPrompt, triageForm, triagePrompt } from "./intake.ts";
 import { findingsOf, idsRaisedAs } from "./findings.ts";
-import { briefOf as reviewBriefOf, decisionsOf, gateReview, packReview, readSheet, reviewForm, reviewPrompt, ruleOf, type Ticket, verdictOf } from "./review.ts";
+import { briefOf as reviewBriefOf, decisionsOf, gateReview, OWN_COMMENT, packReview, readSheet, reviewForm, reviewPrompt, ruleOf, type Ticket, verdictOf } from "./review.ts";
 import { foundOf, type Found, mergedOf, modeOf, noiseOf, NONE, type RatingWord, talliesOf } from "./ratings.ts";
 import { KINDS, rubricFor } from "./rubric.ts";
 import { type AgentStep, type Config, rulesOf, type Target as T3Target, targetOf } from "./config.ts";
@@ -350,7 +350,7 @@ export const commentOf = (event: Event, lane: Lane): string => {
   const reviewBody =
     (event._tag === "ReviewPassed" && !event.carried) || event._tag === "ReviewFailed" || event._tag === "ExamReviewed";
   const end = round === "" ? "" : reviewBody && prOn(lane) !== null && line.includes("\n") ? `\n${round}` : round;
-  return `**çırak** · ${line}${parked}${end}`;
+  return `${OWN_COMMENT}${line}${parked}${end}`;
 };
 
 /**
@@ -413,7 +413,7 @@ export const issueLineOf = (event: Event, lane: Lane, pr: number, url: string): 
   const body = `${line}${parked}`;
   // On its own last line under a longer body, so it never sticks to the last piece of advice.
   const end = round !== "" && body.includes("\n") ? `\n${round}` : round;
-  return `**çırak** · ${body}${end}`;
+  return `${OWN_COMMENT}${body}${end}`;
 };
 
 /**
@@ -543,7 +543,7 @@ const runLean = (
 const tryOr = <A>(f: () => A) => Effect.try({ try: f, catch: (e) => (e instanceof Error ? e.message : String(e)) });
 
 /** The review, run lean: pack, gate, one reviewer (tea runs one; a focus is only an option there), its form as the lane's event. */
-const review = (t: Target, lane: Extract<Lane, { _tag: "Review" }>, issue: { title: string; body: string }, events: ReadonlyArray<Event>) =>
+const review = (t: Target, lane: Extract<Lane, { _tag: "Review" }>, issue: Ticket, events: ReadonlyArray<Event>) =>
   Effect.gen(function* () {
     const store = yield* Store;
     const noise = noiseOf(t.issue, events, yield* store.ratings(t.repo).pipe(Effect.mapError((e) => e.why)));
@@ -551,7 +551,7 @@ const review = (t: Target, lane: Extract<Lane, { _tag: "Review" }>, issue: { tit
     const noisy = idsRaisedAs(events, noise);
     const pack = yield* tryOr(() =>
       packReview(t.root, {
-        issue: { number: t.issue, title: issue.title, body: issue.body },
+        issue: { ...issue, number: t.issue },
         change: `${lane.pr === null ? `the branch ${branchOf(t)} (no PR yet)` : `PR #${lane.pr}`}${
           lane.task === null ? "" : `, task ${lane.task + 1} of ${lane.brief.tasks.length} ("${lane.brief.tasks[lane.task]!.title}"), against that task's done-when lines only`
         }`,
@@ -589,11 +589,11 @@ const REVIEW_ASKS = 2;
 const PLAN_ASKS = 2;
 
 /** Triage or plan, run lean at the default branch's tip. */
-const intake = (t: Target, lane: Extract<Lane, { _tag: "Triage" | "Plan" }>, issue: { title: string; body: string }) =>
+const intake = (t: Target, lane: Extract<Lane, { _tag: "Triage" | "Plan" }>, issue: Ticket) =>
   Effect.gen(function* () {
     const forge = yield* Forge;
     const others = lane._tag === "Triage" ? yield* forge.issues(t.repo, MAX_OTHERS).pipe(Effect.mapError((e) => e.why)) : [];
-    const pack = yield* tryOr(() => packIntake(t.root, { number: t.issue, title: issue.title, body: issue.body }, others));
+    const pack = yield* tryOr(() => packIntake(t.root, { ...issue, number: t.issue }, others));
     const cwd = yield* tryOr(() => workspace(t.root, t.repo, t.issue, lane._tag, { _tag: "Default" }));
     return lane._tag === "Triage"
       ? yield* runLean(t, "Triage", "triage", { cwd, tools: READ_TOOLS, prompt: triagePrompt(pack, lane.answers), form: triageForm }, (form) =>
@@ -974,7 +974,7 @@ const writeExam = (t: Target, lane: Extract<Lane, { _tag: "Exam" }>, issue: Tick
  * `exam_review`): the checks at its head, red back to the writer; then one review against a line per change the plan
  * lists, judged by the rules on main. A finding sends them back to the writer with it.
  */
-const reviewExam = (t: Target, lane: Extract<Lane, { _tag: "ExamReview" }>, issue: { title: string; body: string }, events: ReadonlyArray<Event>) =>
+const reviewExam = (t: Target, lane: Extract<Lane, { _tag: "ExamReview" }>, issue: Ticket, events: ReadonlyArray<Event>) =>
   Effect.gen(function* () {
     const forge = yield* Forge;
     const pr = yield* forge.pr(t.repo, lane.pr).pipe(Effect.mapError((e) => e.why));
@@ -989,7 +989,7 @@ const reviewExam = (t: Target, lane: Extract<Lane, { _tag: "ExamReview" }>, issu
     const noise = noiseOf(t.issue, events, yield* store.ratings(t.repo).pipe(Effect.mapError((e) => e.why)));
     const pack = yield* tryOr(() =>
       packReview(t.root, {
-        issue: { number: t.issue, title: issue.title, body: issue.body },
+        issue: { ...issue, number: t.issue },
         change: `the rule changes' own PR #${lane.pr}: the plan lists them, and they land before any of the issue's own work. Judge each line below against them`,
         head: lane.sha,
         criteria: examCriteria(lane.changes),

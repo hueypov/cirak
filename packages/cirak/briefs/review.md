@@ -6,7 +6,7 @@ slots:
   head: the commit under review
   tools: what this run can do, set by the program
   ticket: the ticket's id
-  body: the ticket's title and text, fenced
+  body: the ticket's title, text and comments, fenced
   criteria: the plan's Criteria, by id
   checked: each Property with its result at this head, from the ledger
   files: the changed files, each with its kind of review

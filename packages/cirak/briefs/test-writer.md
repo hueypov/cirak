@@ -3,10 +3,10 @@ step: test_writer
 job: tests_write
 answer: Written
 slots:
-  ticket: the ticket's title and text, fenced
+  ticket: the ticket's title, text and comments, fenced
   plan: the plan's version and summary
   jobs: each task's whole job, and its fixture
-  decided: marked ticket sections and triage answers
+  decided: marked sections of the ticket and its comments, and triage answers
   base: the plan's base commit
   where: what {base} is, the default branch (tests first) or the lane's head (tests for a review's findings), and what a new test shows there
   properties: each Property with its id, behavior, when, result, why and code

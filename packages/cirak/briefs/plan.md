@@ -2,7 +2,7 @@
 step: plan
 answer: PlanDraft
 slots:
-  ticket: the ticket's title and body, fenced
+  ticket: the ticket's title, body and comments, fenced
   base: the commit the code is at
   code_context: what code found about the names and paths the ticket mentions
   names: the names a user meets that the ticket uses
