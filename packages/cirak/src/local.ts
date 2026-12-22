@@ -113,7 +113,13 @@ export const saveDraft = (root: string, home: LaneHome, sha: string, files: Read
   must(root, "update-ref", `refs/cirak/draft/${home.issue}`, sha);
   try {
     const head = tipOf(root, home);
-    if (contains(root, sha, head)) return sha;
+    if (contains(root, sha, head)) {
+      // Ancestry alone does not prove the tests survived a later push. A broken draft is still readable from its own commit.
+      const lost = broken || files.length === 0 ? "" : must(root, "diff", "--name-only", sha, head, "--", ...files);
+      if (lost)
+        throw new GitError(`${home.branch} at ${head} changed or removed accepted tests: ${lost.split("\n").join(", ")}. Restore them there from ${sha}, keep the newer work and retry.`);
+      return sha;
+    }
     let next = sha;
     if (!contains(root, head, sha)) {
       const merge = git(root, "merge-tree", "--write-tree", head, sha);

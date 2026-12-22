@@ -312,7 +312,7 @@ const work = Command.make(
       const lane = kept.lane;
       if (lane._tag !== step)
         return yield* Effect.fail(new UsageError({ why: `the lane is at ${lane._tag}, not ${step}` }));
-      yield* Work.checkAttempt(t, kept, attempt);
+      yield* Work.checkAttempt(kept, attempt);
       const home = { issue, branch: Work.branchOf(t) };
       const place: Place =
         lane._tag === "Fix"

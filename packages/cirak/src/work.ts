@@ -2,7 +2,7 @@
  * What the commands do with a lane: move it by one event and tell GitHub, run the code steps, and say what is next.
  * `next` runs every code step (checks, merge) itself and stops only where an agent or a person must act.
  */
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { Effect, Fiber } from "effect";
 import { CODE_TTL, claimOf, holds, lostWhy, WAIT_TTL } from "./lock.ts";
 import { once } from "./writes.ts";
@@ -711,9 +711,8 @@ const deliverDraft = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreErr
     const home = homeOf(t, event.draftPr);
     const sha = event.sha;
     const key = `draft:${index + 1}:${sha}`;
-    // Check PR state after recording intent and before even fetching a pending Check's branch.
-    const open = stillOpen(t, kept.lane._tag === "Check" || event._tag === "MutantsAnswered" ? event.draftPr : null)
-      .pipe(Effect.provideService(Forge, yield* Forge));
+    // Check PR state after recording intent and before even fetching the branch. A closed PR may have lost it.
+    const open = stillOpen(t, event.draftPr).pipe(Effect.provideService(Forge, yield* Forge));
     const beforeSave = open.pipe(
       Effect.mapError((e) => new StoreError({ why: e.why })),
       Effect.flatMap((reason) => reason === null ? guard : refuse(reason)),
@@ -801,7 +800,8 @@ const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, S
           const stop = "draftPr" in event ? yield* deliverDraft(t, next, guard) : undefined;
           return { event, next, stop };
         }));
-        if (stop) return yield* move(t, next, stop);
+        // A lane this event parked is already stopped. Resuming it retries the delivery and says why it cannot go.
+        if (stop && next.lane._tag !== "Parked") return yield* move(t, next, stop);
         return yield* afterMove(t, kept, event, next);
       });
     if (lane._tag === "Triage" || lane._tag === "Plan")
@@ -1434,10 +1434,7 @@ const stepModel: Record<AgentLane["_tag"], AgentStep> = {
   Fix: "fix",
 };
 
-const position = (t: Target, step: Step, revision: number) =>
-  digest(JSON.stringify([t.repo.owner, t.repo.name, t.issue, step, revision]));
-
-const answer = (t: Target, kept: Kept) =>
+const answer = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, Store>) =>
   Effect.gen(function* () {
     const forge = yield* Forge;
     const lane = kept.lane;
@@ -1446,10 +1443,12 @@ const answer = (t: Target, kept: Kept) =>
       case "Build":
       case "Fix": {
         const info = yield* forge.issue(t.repo, t.issue);
-        const { titleHash, bodyHash } = fingerprint(info);
         const store = yield* Store;
-        const revision = yield* store.assign(t.repo, t.issue, kept);
-        const attempt = `${position(t, lane._tag, revision)}.${titleHash}.${bodyHash}`;
+        const attempt = randomUUID();
+        // A takeover can land during the issue read. Leases change under this lock, so only the holder assigns.
+        yield* store.exclusive(t.repo, t.issue, guard.pipe(
+          Effect.andThen(store.assign(t.repo, t.issue, kept, { attempt, ...fingerprint(info) })),
+        ));
         // Keep discarded fix instructions out of the retry's chat, even across a park and resume.
         const lastBuilderUse = kept.events.findLast((e) => e._tag === "Built" || e._tag === "TaskBuilt" || (e._tag === "IssueChanged" && e.step === "Fix"));
         const model = t.config.agents[stepModel[lane._tag]];
@@ -1662,23 +1661,24 @@ export const next = (t: Target, operator: string | null = null) =>
     if (mover === "nobody") sweep(t.root, t.repo, t.issue, kept.lane._tag === "Done" ? kept.lane.pr : null);
     if (operator !== null) yield* mover === "nobody" ? release(t, operator) : claim(t, operator, false, waiting === null ? WAIT_TTL : CODE_TTL);
     if (waiting !== null) return { mover: "wait", step: kept.lane._tag, at: kept.events.length, why: waiting } satisfies Next;
-    return yield* answer(t, kept);
+    return yield* answer(t, kept, guard);
   });
 
 const refuse = (why: string) => Effect.fail(new StoreError({ why }));
 
 /** Validate ownership before creating a copy or consuming a result. */
-export const checkAttempt = (t: Target, kept: Kept, attempt: string) => {
+export const checkAttempt = (kept: Kept, attempt: string) => {
   const step = kept.lane._tag;
-  const [at, titleHash, bodyHash] = attempt.split(".");
-  if (!kept.assigned || (step !== "Build" && step !== "Fix") || at !== position(t, step, kept.revision) || !/^[a-f0-9]{64}(?:\.[a-f0-9]{64}){2}$/.test(attempt))
+  const issued = kept.assignment;
+  if ((step !== "Build" && step !== "Fix") || issued?.attempt !== attempt)
     return refuse("invalid or superseded attempt: request a fresh assignment");
-  return Effect.succeed({ step, titleHash, bodyHash });
+  // The fingerprint comes from the ledger, so a child cannot substitute the issue it saw.
+  return Effect.succeed({ step, titleHash: issued.titleHash, bodyHash: issued.bodyHash });
 };
 
 const verifyChild = (t: Target, kept: Kept, attempt: string) =>
   Effect.gen(function* () {
-    const { step, titleHash, bodyHash } = yield* checkAttempt(t, kept, attempt);
+    const { step, titleHash, bodyHash } = yield* checkAttempt(kept, attempt);
     const drop = yield* verifyIssue(t, kept, step, { titleHash, bodyHash });
     return drop ? (yield* move(t, kept, drop)).lane : null;
   });
@@ -1810,7 +1810,7 @@ export const fixed = (t: Target, at: string, report: Report, attempt = "") =>
     const behind = fetched._tag === "Success" && !(yield* gitOr(() => contains(at, fetched.success)));
     if (fetched._tag === "Failure" || behind || head === fetched.success) {
       // A closed PR takes precedence over repair instructions, even if its branch survived.
-      const before = yield* checkAttempt(t, kept, attempt);
+      const before = yield* checkAttempt(kept, attempt);
       const drop = yield* verifyIssue(t, kept, "Fix", before);
       const current = drop ? yield* move(t, kept, drop) : kept;
       if (current.lane._tag !== "Fix") return current.lane;

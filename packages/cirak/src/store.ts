@@ -5,7 +5,7 @@
  * An append names the revision it read, so two writers that read the same lane cannot both move it: the second is
  * refused and must read again.
  */
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -33,7 +33,13 @@ export const Spend = Schema.Struct({
 export type Spend = typeof Spend.Type;
 
 const legacy = Symbol("rules for the unsaved prefix");
-export type Kept = { readonly [legacy]?: Rules; readonly assigned?: true; readonly lane: Lane; readonly events: ReadonlyArray<Event>; readonly revision: number };
+/** What `next` issued to one child: an attempt only that child was given, and the issue its brief was made from. */
+const Assignment = Schema.Struct({ attempt: Schema.String, titleHash: Schema.String, bodyHash: Schema.String });
+export type Assignment = typeof Assignment.Type;
+const decodeAssignment = Schema.decodeUnknownSync(Assignment);
+
+/** `assigned` and `assignment`: both set while the lane's last entry hands its step to a child. Any later event ends them. */
+export type Kept = { readonly [legacy]?: Rules; readonly assigned?: true; readonly assignment?: Assignment; readonly lane: Lane; readonly events: ReadonlyArray<Event>; readonly revision: number };
 
 export class StoreError extends Schema.TaggedError<StoreError>()("StoreError", { why: Schema.String }) {
   override get message() {
@@ -48,7 +54,7 @@ export class Store extends Context.Service<
     readonly exclusive: <A, E, R>(repo: Repo, issue: number, work: Effect.Effect<A, E, R>) => Effect.Effect<A, E | StoreError, R>;
     readonly read: (repo: Repo, issue: number, rules: Rules) => Effect.Effect<Kept, StoreError>;
     /** Supersede the previous child without counting an assignment as a completed step. */
-    readonly assign: (repo: Repo, issue: number, kept: Kept) => Effect.Effect<number, StoreError>;
+    readonly assign: (repo: Repo, issue: number, kept: Kept, assignment: Assignment) => Effect.Effect<void, StoreError>;
     /** Applies `event` to the lane as it was read, and keeps it. Refused if the lane moved since. */
     readonly append: (repo: Repo, issue: number, kept: Kept, event: Event, rules: Rules) => Effect.Effect<Kept, StoreError>;
     /** Keeps what one run spent. */
@@ -184,7 +190,7 @@ const make = (exclusive: Store["Service"]["exclusive"]) => Effect.gen(function* 
         Effect.try({
           try: () => {
             const last = entries.at(-1);
-            const position = { revision: last?.revision ?? 0, ...(last?.type === "ChildAssigned" && { assigned: true as const }) };
+            const position = { revision: last?.revision ?? 0, ...(last?.type === "ChildAssigned" && { assigned: true as const, assignment: decodeAssignment(last.body) }) };
             const rows = entries.filter((entry) => entry.type !== "ChildAssigned");
             const events = rows.map((entry) => decodeEvent({ _tag: entry.type, ...(entry.body as object) }));
             const settings = rows.map((entry) => decodeSettings(entry.body));
@@ -207,11 +213,11 @@ const make = (exclusive: Store["Service"]["exclusive"]) => Effect.gen(function* 
     );
 
   // Share the event stream's revision check so issuance and completion cannot both win a race.
-  const assign: Store["Service"]["assign"] = (repo, issue, kept) =>
-    ledger.append(streamOf(repo, issue), EntryId.make(randomUUID()), { type: "ChildAssigned", body: {} }, {
+  const assign: Store["Service"]["assign"] = (repo, issue, kept, assignment) =>
+    ledger.append(streamOf(repo, issue), EntryId.make(assignment.attempt), { type: "ChildAssigned", body: assignment }, {
       expectedRevision: Revision.make(kept.revision),
     }).pipe(
-      Effect.map((placed) => placed.revision),
+      Effect.asVoid,
       Effect.mapError((e) => new StoreError({ why: `could not assign the child: ${e._tag}` })),
     );
 
