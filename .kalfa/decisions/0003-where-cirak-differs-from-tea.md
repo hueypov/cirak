@@ -35,3 +35,7 @@ Tea parity is the rule (0001). The owner chose these differences; a parity check
   uses it has a queue (#37).
 - Tea gives code, docs and skills a verdict each (`review/verdict.ts:26,42-43`). çırak gives one for the whole
   change: one fail sends the PR back in both, so a split would not ship docs sooner (#38).
+- Tea cannot drop a listed rule change after the plan is approved: its exam step wants every listed file
+  (`exam/machine.ts:112-121`), and `no` at `exam_merge` asks again (`pipeline/machine.ts:784-785`). In çırak the
+  owner can drop a listed change, or send the lane back to planning, while the rule changes' PR waits on them. In #50
+  a ruled-out change could not leave the list, and the lane had to restart (#77).
