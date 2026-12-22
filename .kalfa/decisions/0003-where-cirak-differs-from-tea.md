@@ -10,10 +10,14 @@ Tea parity is the rule (0001). The owner chose these differences; a parity check
   By default, çırak waits for the owner's approval first. The owner can rate findings as noise or add a note
   before the writer's tests bind the fixer. A repo can turn off the wait so lanes can run without an owner.
 - Tea keeps the body from the first `filed` fact (`pipeline/program.ts:1957,1998`). Owner decisions reach steps
-  through asks and notes (`pipeline/machine.ts:1285-1293`). In çırak each step reads the issue title and body when
-  it starts. An edit made while a step runs is not seen until the next step, and nothing is dropped or retried.
-  So chats wait until the lane stops before they edit the issue (`skills/cirak/SKILL.md`). #74 built an automatic
-  retry; the owner closed it as too much code for the need (2026-12-22).
+  through asks and notes (`pipeline/machine.ts:1285-1293`). In çırak each step reads the issue's title, body and
+  comments when it starts. An edit made while a step runs is not seen until the next step, and nothing is dropped or
+  retried. So chats wait until the lane stops before they edit the issue (`skills/cirak/SKILL.md`). #74 built an
+  automatic retry; the owner closed it as too much code for the need (2026-12-22).
+- Tea reads only its ticket text. In çırak every step that shows the issue also shows all its comments, oldest first,
+  without çırak's own. A later comment from someone with write access (OWNER, MEMBER, COLLABORATOR) wins over the
+  body. A comment from anyone else is shown as outside input, never as the owner's decision. Owners settle things in
+  comments, and on #39 the lane planned the opposite of the owner's choice, because it was only in a comment (#40).
 - In tea every review finding blocks, and one that no criterion covers becomes a criterion of its own. In çırak
   only three kinds block: a done-when line that is not met, a normal run that breaks, or accepted work that is
   lost. Everything else is advice, with no fix round and no test, and no finding adds a done-when line. Otherwise
