@@ -29,8 +29,8 @@ describe("readyToMerge", () => {
     });
   });
 
-  it("is ready on a repo with no CI, and never on red CI", () => {
-    expect(readyToMerge({ ...proof, ci: "None" })).toHaveProperty("ready");
+  it("is never ready with no CI, and never on red CI", () => {
+    expect(readyToMerge({ ...proof, ci: "None" })).toEqual({ not: ["no check passed at this head"] });
     expect(readyToMerge({ ...proof, ci: "Red" })).toEqual({ not: ["GitHub's CI is red"] });
   });
 

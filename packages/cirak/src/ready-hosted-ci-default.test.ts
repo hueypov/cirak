@@ -29,7 +29,7 @@ const proof = (ci: string): Proof =>
   }) as unknown as Proof;
 
 describe("a repo with install and checks but no CI choice", () => {
-  it("p3: the hosted merge decision accepts absent GitHub CI and refuses red or pending GitHub CI", () => {
+  it("p3: the merge decision accepts only green checks, and refuses absent, red or pending ones", () => {
     const home = mkdtempSync(join(tmpdir(), "cirak-ready-home-"));
     const root = mkdtempSync(join(tmpdir(), "cirak-ready-root-"));
     made.push(home, root);
@@ -43,7 +43,7 @@ describe("a repo with install and checks but no CI choice", () => {
     expect(config.github ?? null).toBeNull();
 
     for (const decide of [readyToMerge, readyRules] as const) {
-      expect("ready" in decide(proof("None"))).toBe(true);
+      expect("not" in decide(proof("None"))).toBe(true);
       expect("ready" in decide(proof("Green"))).toBe(true);
       expect("not" in decide(proof("Red"))).toBe(true);
       expect("not" in decide(proof("Pending"))).toBe(true);

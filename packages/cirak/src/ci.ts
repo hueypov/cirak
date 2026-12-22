@@ -1,4 +1,4 @@
-/** Hosted check runs and the combined verdict for repos that run checks locally. */
+/** GitHub's checks on a PR's head, and the verdict that joins them with the local checks. */
 import { spawnSync } from "node:child_process";
 import { type Repo, repoText } from "./forge.ts";
 import type { Verdict } from "./local-checks.ts";
@@ -11,11 +11,26 @@ export type GithubContext = {
 };
 export type GithubEvidence = { readonly contexts: ReadonlyArray<GithubContext>; readonly complete: boolean };
 
+/** GitHub's own contexts: çırak's status only repeats the local checks. */
+const external = (evidence: GithubEvidence): ReadonlyArray<GithubContext> =>
+  evidence.contexts.filter((c) => !(c.kind === "status" && c.name === "cirak/checks"));
+
+const countedOf = (evidence: GithubEvidence, mode: "every" | "required"): ReadonlyArray<GithubContext> =>
+  external(evidence).filter((c) => mode === "every" || c.required);
+
+/** The counted checks that are red, each name once. */
+export const redNames = (evidence: GithubEvidence | null, mode: "every" | "required"): ReadonlyArray<string> =>
+  evidence ? [...new Set(countedOf(evidence, mode).filter((c) => c.state === "red").map((c) => c.name))] : [];
+
+/** Whether GitHub's whole answer has no required check, and if so whether a job still runs that may bring one. */
+export const noneRequired = (evidence: GithubEvidence | null): "idle" | "running" | null => {
+  if (!evidence?.complete || countedOf(evidence, "required").length) return null;
+  return external(evidence).some((c) => c.state === "pending") ? "running" : "idle";
+};
+
 export const githubVerdict = (evidence: GithubEvidence | null, mode: "every" | "required"): Verdict => {
   if (!evidence) return "stuck";
-  const counted = evidence.contexts.filter((c) =>
-    !(c.kind === "status" && c.name === "cirak/checks") && (mode === "every" || c.required),
-  );
+  const counted = countedOf(evidence, mode);
   if (counted.some((c) => c.state === "red")) return "red";
   if (!evidence.complete) return "stuck";
   return counted.length && counted.every((c) => c.state === "green") ? "green" : "pending";
@@ -40,7 +55,7 @@ export type CheckRun = {
 };
 
 export type Ci =
-  /** No check run on the commit: the repo has no CI, or none that runs on PRs. */
+  /** No check on the commit. Never enough to merge. */
   | { readonly _tag: "None" }
   | { readonly _tag: "Pending"; readonly names: ReadonlyArray<string> }
   | { readonly _tag: "Green" }
@@ -48,7 +63,7 @@ export type Ci =
 
 const FINE = new Set(["success", "neutral", "skipped"]);
 
-/** Where CI stands, from every check run on one commit. A re-run counts, not the run it replaced. Red wins over pending, so a fix starts early. Pure. */
+/** Where CI stands, from the given check runs of one commit. A re-run counts, not the run it replaced. Red wins over pending, so a fix starts early. Pure. */
 export const ciOf = (runs: ReadonlyArray<CheckRun>): Ci => {
   const latest = new Map<string, CheckRun>();
   for (const run of runs) if ((latest.get(run.name)?.id ?? -1) < run.id) latest.set(run.name, run);

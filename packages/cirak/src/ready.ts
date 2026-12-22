@@ -1,9 +1,9 @@
 /**
  * "Ready to merge" as a value that can only exist with its proof. Ship merges only a `ReadyToMerge`, and the only way
- * to make one is `readyToMerge`, which checks the proof: the PR is still at the commit checks and review passed, and
- * the review passed every done-when line at its current version (or the owner took the work as it is), CI there is green (or hosted CI is absent),
- * and the head was tested on main as main is now (tea's second brand, `OnMain`: a straight merge never lands a head
- * that was not tested with what landed on main since). A summary word ("passed") is never trusted.
+ * to make one is `readyToMerge`, which checks the proof: the PR is still at the commit checks and review passed, the
+ * review passed every done-when line at its current version (or the owner took the work as it is), the checks there are
+ * green (no check is not green), and the head was tested on main as main is now (tea's second brand, `OnMain`: a merge
+ * never lands a head not tested with what landed on main since). A summary word ("passed") is never trusted.
  */
 import type { Ci } from "./ci.ts";
 import type { Criteria, Judged } from "./criteria.ts";
@@ -23,7 +23,7 @@ export type Proof = {
   readonly asIs?: boolean;
   /** The PR's head on GitHub now. */
   readonly head: string;
-  /** The joined verdict at `head`. Only hosted CI can return None. */
+  /** The joined verdict at `head`. None: no check ran there, which is refused. */
   readonly ci: Ci["_tag"];
   /** The main `head` was tested on (its merge base with main), and main's tip now: tea's `Main`. They must be one commit. */
   readonly tested: string;
@@ -39,6 +39,7 @@ const ruleBreaks = (proof: Omit<Proof, "criteria" | "judged">): Array<string> =>
   if (proof.tested !== proof.tip)
     not.push(`main moved to ${proof.tip.slice(0, 7)} after the head was tested on ${proof.tested.slice(0, 7)}`);
   if (proof.ci === "Red" || proof.ci === "Pending") not.push(`GitHub's CI is ${proof.ci === "Red" ? "red" : "still running"}`);
+  else if (proof.ci !== "Green") not.push("no check passed at this head");
   return not;
 };
 
@@ -62,6 +63,6 @@ export const readyToMerge = (proof: Proof): Readiness => {
 
 /**
  * The rule changes' PR, ready to merge (tea: `exam_merge`): its head is the one the owner said yes to, was tested on
- * main as main is now, and GitHub's CI there is green or absent. The owner's yes is the lane's own step. Pure.
+ * main as main is now, and its checks there are green. The owner's yes is the lane's own step. Pure.
  */
 export const readyRules = (proof: Omit<Proof, "criteria" | "judged">): Readiness => answerOf(proof.pr, proof.sha, ruleBreaks(proof));

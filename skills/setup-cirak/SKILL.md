@@ -19,9 +19,12 @@ layout exists (`fabrika`, `kalfa` or none), doc sizes, and whether `.cirak.toml`
 these by hand.
 
 Ask this first, even for an empty or already configured repo. "Where should checks run before merge,
-on GitHub or on your Mac?" Hosted is the default. For Mac, ask whether to count every external GitHub
-check and status (`every`), only those required for the PR (`required`), or just local checks (`none`).
-The first two wait when nothing matches. Confirm Git, authenticated GitHub CLI, the package manager and all
+on GitHub or on your Mac?" Hosted is the default (no `checks.github`): with a `.github/workflows` folder on the default
+branch, the merge needs the local checks and the GitHub checks required for the PR; with none, the local checks alone.
+So a repo with workflows needs a required check on GitHub (branch protection).
+For Mac, ask whether to count every external GitHub check and status (`every`), only those required for the PR (`required`), or just local checks (`none`).
+`every` waits when GitHub shows no check. `required`, also as the default, stops for the owner when no check is required.
+Confirm Git, authenticated GitHub CLI, the package manager and all
 check tools (including gitleaks for secret scanning) are available on PATH. Only run trusted PRs.
 If `cirak.configured` is true, ask whether to redo setup now. Stop unless the owner agrees.
 
