@@ -16,7 +16,8 @@ export class GitError extends Error {
   readonly _tag = "GitError";
 }
 
-const git = (cwd: string, ...args: ReadonlyArray<string>) => spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8" });
+/** Runs git in `cwd` and answers how it ended; never throws. */
+export const git = (cwd: string, ...args: ReadonlyArray<string>) => spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8" });
 const lastLine = (text: string) => text.trim().split("\n").at(-1) ?? "";
 
 /** What git printed, untouched: for `-z` output, where a path may start or end with a space. */

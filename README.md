@@ -24,7 +24,8 @@ Without `checks.github`, the default branch decides. If it has a `.github/workfl
 local checks and the GitHub checks marked required for the PR, as with `required`. If it has none, the local checks
 alone decide, as with `none`. An optional GitHub check never holds the merge in either case.
 A head that no check passed is never merged. The usual pre-review checks still run.
-Run one command in the checkout and commit the settings and workflow moves together.
+Run one command in the project's folder. It opens a PR with the settings and workflow moves, prints its link, and
+leaves your folder alone. With `--here` it edits the files in the current folder instead, with no commit and no PR.
 The lane and `cirak check --pr N` use the settings committed on the default branch.
 
 | Command | What must pass |
@@ -39,7 +40,7 @@ after 2 minutes when nothing is running there, or after 8 minutes when something
 (branch protection), or set `checks.github` to `every` or `none`. `cirak/checks` never counts.
 
 With `none`, çırak skips GitHub check reads and moves workflows whose first line is `# cirak: managed` to `.cirak/workflows/`. Other modes restore them unchanged.
-Mutation and unmarked workflows stay active. If Git ignores the parked directory, force-add each moved
+Mutation and unmarked workflows stay active. With `--here`, if Git ignores the parked directory, force-add each moved
 file by name when staging the switch.
 
 On the Mac, install Git, sign in with GitHub CLI, and put the package manager and all check tools on PATH
@@ -50,7 +51,7 @@ Resume to retry. Each watch runs once and never dispatches a workflow.
 
 For a hand-opened PR, run `cirak check --pr N`. The short `cirak/checks` status shows the result on
 GitHub. A posting error leaves the verified local result intact. In this repo keep hosted CI through
-installation, then use the newly installed `cirak ci local --github none` and commit the switch.
+installation, then use the newly installed `cirak ci local --github none` and merge the PR it opens.
 
 ## Skills
 
