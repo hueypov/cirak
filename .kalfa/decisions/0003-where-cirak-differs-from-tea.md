@@ -18,3 +18,16 @@ Tea parity is the rule (0001). The owner chose these differences; a parity check
   only three kinds block: a done-when line that is not met, a normal run that breaks, or accepted work that is
   lost. Everything else is advice, with no fix round and no test, and no finding adds a done-when line. Otherwise
   reviews do not end (owner, 2026-12-22).
+- Tea runs 3 builds before it asks (`pipeline/machine.ts:91,577`). çırak gives one fix round by default
+  (`[fix] rounds` can change it), then the owner merges the work as it is, cuts the scope or closes. A plan marked
+  small skips the test writer and mutation. Small issues should finish in 10 to 20 minutes (#96).
+- Tea stops a review when a kind has no rubric (`review/gate.ts:89-95`). çırak uses the rubric it ships, so a new
+  repo gets reviewed before it writes rules (#34).
+- Tea's reviewer reads `CLAUDE.md` and `AGENTS.md` (`rules.ts:28`). çırak's also reads `.kalfa/kalfa.toml` (#35).
+- Tea saves its merge proof with the criteria and rows, and checks it again when loaded (`ship/ready.ts:121-131`,
+  `ship/machine.ts:255-261`). çırak's proof holds the PR and commit, is made right before the merge and is never
+  saved. The ledger keeps what passed and at which commit (#36).
+- Tea can put a PR in GitHub's merge queue (`services.ts:95-111`). çırak only merges straight in, until a repo that
+  uses it has a queue (#37).
+- Tea gives code, docs and skills a verdict each (`review/verdict.ts:26,42-43`). çırak gives one for the whole
+  change: one fail sends the PR back in both, so a split would not ship docs sooner (#38).
