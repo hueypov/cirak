@@ -119,7 +119,7 @@ With none, use tea's layout (`.kalfa/…`). Create a folder only when a file goe
 
 Apply the first answer after writing the checks. Confirm which CI workflows to manage with the owner.
 Add `# cirak: managed` as their first line. Leave mutation.yaml and unrelated workflows untouched.
-Run `cirak ci hosted` (omit `checks.github`) or `cirak ci local --github every|required|none` with the
+Run `cirak ci hosted --here` (omit `checks.github`) or `cirak ci local --github every|required|none --here` with the
 chosen value. With none, stage the moves to `.cirak/workflows/`, force-adding individual parked files
 if ignored. Other choices restore managed workflows. Include the settings and moves in the same PR.
 Explain that the default branch's committed settings take effect after merge.

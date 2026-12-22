@@ -30,13 +30,14 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { Console, Effect, Layer, Option, Schema } from "effect";
 import { Command, Flag } from "effect/cli";
+import { switchCiByPr } from "./ci-pr.ts";
 import { switchCi } from "./ci-settings.ts";
 import { checkHead, localAt } from "./local-checks.ts";
 import { checkPr } from "./check.ts";
 import { guard, handedOn, newerCopy } from "./guard.ts";
 import { stopLeftIn } from "./strays.ts";
 import { committed, type Place, workspace } from "./local.ts";
-import { load, loadCommitted, targetOf } from "./config.ts";
+import { type GithubChecks, load, loadCommitted, targetOf } from "./config.ts";
 import { githubPath, readFacts } from "./facts.ts";
 import * as ForgeLive from "./forge.ts";
 import { Forge, type Repo, repoText } from "./forge.ts";
@@ -323,11 +324,20 @@ const check = Command.make(
     }).pipe(Effect.provide(ForgeLive.layer)),
 );
 
+const hereFlag = Flag.Boolean("here").pipe(
+  Flag.withDescription("change the files in the current folder, with no commit and no PR"),
+  Flag.withDefault(false),
+);
+
+/** Where checks run, switched in a PR; or, `inPlace`, in the current folder's files alone. */
+const switched = (github: GithubChecks | null, inPlace: boolean) =>
+  inPlace ? Effect.sync(() => switchCi(here(), github)) : Effect.suspend(() => switchCiByPr(here(), github));
+
 const ci = Command.make("ci").pipe(
   Command.withSubcommands([
-    Command.make("hosted", {}, () => Effect.sync(() => switchCi(here(), null))),
-    Command.make("local", { github: Flag.Literals("github", ["every", "required", "none"] as const) },
-      ({ github }) => Effect.sync(() => switchCi(here(), github))),
+    Command.make("hosted", { here: hereFlag }, (flags) => switched(null, flags.here)),
+    Command.make("local", { github: Flag.Literals("github", ["every", "required", "none"] as const), here: hereFlag },
+      (flags) => switched(flags.github, flags.here)),
   ]),
 );
 
