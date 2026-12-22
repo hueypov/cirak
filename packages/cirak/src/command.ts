@@ -212,7 +212,7 @@ const resume = Command.make(
     repo: repoFlag,
     issue: issueFlag,
     recheck: Flag.Boolean("recheck").pipe(
-      Flag.withDescription("run the checks again first, after fixing main or a check"),
+      Flag.withDescription("run the checks again first, after fixing main, a check, or the parked work by hand"),
       Flag.withDefault(false),
     ),
   },
