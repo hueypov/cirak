@@ -93,7 +93,8 @@ describe("review on the PR: round 8 findings", () => {
     expect(onPr).toHaveLength(1);
     expect(onPr[0]!.body).toContain(dispute);
     expect(onIssue).toHaveLength(1);
-    expect(onIssue[0]!.body).toContain(onPr[0]!.url);
-    expect(onIssue[0]!.body).toMatch(/needs you|your chat|owner|decision|decide/i);
+    const linked = onIssue[0]!.body.split("\n").find((line) => line.includes(onPr[0]!.url));
+    expect(linked).toMatch(/needs you/i);
+    expect(linked).toMatch(/decision/i);
   });
 });
