@@ -18,6 +18,7 @@ import {
   type LaneHome,
   prHasMain,
   publishLane,
+  putBack,
   saveLane,
   sweep,
   tipOf,
@@ -278,5 +279,19 @@ describe("commitFiles", () => {
     expect(sh(project, "rev-list", "--parents", "-n", "1", merged).split(" ").slice(1)).toEqual([ours, pr2]);
     expect(textAt(project, merged, "who")).toBe("pr2");
     expect(textAt(project, merged, "rules.md")).toBe("v1\n");
+  });
+
+  it("puts files back as they were at an earlier commit, takes out one that was not there, and makes no second commit", () => {
+    const { project } = world();
+    // A name git would quote in its output.
+    const from = commitFiles(project, fetchBase(project), [{ path: "src/é.test.ts", text: "the writer's" }], "Tests first");
+    const work = commitFiles(project, from, ["src/é.test.ts", "new.test.ts", "code.ts"].map((path) => ({ path, text: "the builder's" })), "Build");
+    const files = ["src/é.test.ts", "new.test.ts"];
+    const sha = putBack(project, work, from, files, "Put back");
+    expect(sh(project, "rev-parse", `${sha}^`)).toBe(work);
+    expect(textAt(project, sha, "src/é.test.ts")).toBe("the writer's");
+    expect(textAt(project, sha, "new.test.ts")).toBeNull();
+    expect(textAt(project, sha, "code.ts")).toBe("the builder's");
+    expect(putBack(project, sha, from, files, "Put back")).toBe(sha);
   });
 });

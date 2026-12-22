@@ -9,6 +9,9 @@
  *
  * A review that says one of the owner's decisions is wrong waits on the owner first (AwaitDecision).
  *
+ * A build or fix that changes a file the test writer wrote, in any round, keeps its work and waits on the owner
+ * (AwaitTouchedOk). Their yes goes on to the checks; a send-back has code put those files back (PutBack), then one Fix.
+ *
  * A plan split into tasks runs each task as tea's plan lane does (stages/lane/view.ts): build, check, and a review of
  * that task's done-when lines, fixed until it passes; then the next task. After the last, one review over every line
  * (`task: null`) before Publish. A plan built as one gets only that last review.
@@ -80,6 +83,13 @@ export const smallProblems = (plan: {
     ? [`A small plan has at most ${MAX_SMALL_PROPERTIES} properties, and this one has ${plan.properties.length}.`]
     : []),
 ];
+
+/**
+ * The test writer's files a build or fix changed, which the owner must judge. `from`: the lane's head before that round.
+ * An event without it changed no such file, or is from before issue #22.
+ */
+const Touched = Schema.Struct({ files: Schema.NonEmptyArray(Text), from: Sha });
+type Touched = typeof Touched.Type;
 
 /** Everything that can happen to a lane, as kept on the ledger. */
 export const Event = Schema.Union([
@@ -188,7 +198,11 @@ export const Event = Schema.Union([
   Schema.TaggedStruct("MutantsRedo", { note: Text }),
   Schema.TaggedStruct("PlanChangesAsked", { note: Text }),
   /** One task of a split plan is built and pushed to the lane's branch; the next task's builder starts from it. */
-  Schema.TaggedStruct("TaskBuilt", { deviations: Schema.optionalKey(Schema.Array(Text)), notes: Schema.optionalKey(Schema.Array(Text)) }),
+  Schema.TaggedStruct("TaskBuilt", {
+    deviations: Schema.optionalKey(Schema.Array(Text)),
+    notes: Schema.optionalKey(Schema.Array(Text)),
+    touched: Schema.optionalKey(Touched),
+  }),
   /**
    * The last build is saved on the lane. `summary`: the builder's, for the PR's text. `pr`: only on lanes from before
    * Publish, which opened the PR here.
@@ -198,6 +212,7 @@ export const Event = Schema.Union([
     summary: Schema.optionalKey(Text),
     deviations: Schema.optionalKey(Schema.Array(Text)),
     notes: Schema.optionalKey(Schema.Array(Text)),
+    touched: Schema.optionalKey(Touched),
   }),
   /** Code pushed the reviewed lane and opened its PR (or found the one already open). */
   Schema.TaggedStruct("Published", { pr: Pr }),
@@ -256,7 +271,14 @@ export const Event = Schema.Union([
     summary: Schema.optionalKey(Text),
     deviations: Schema.optionalKey(Schema.Array(Text)),
     notes: Schema.optionalKey(Schema.Array(Text)),
+    touched: Schema.optionalKey(Touched),
   }),
+  /** The owner takes the builder's version of the test writer's files. */
+  Schema.TaggedStruct("TouchedOk", {}),
+  /** The owner sends the change to the test writer's files back, with why. */
+  Schema.TaggedStruct("TouchedRedo", { note: Text }),
+  /** Code put those files back as they were before the round, on top of its work, as `sha`. */
+  Schema.TaggedStruct("FilesPutBack", { sha: Sha }),
   Schema.TaggedStruct("HeadMoved", { sha: Sha }),
   /**
    * The owner must say yes before this merges, for these reasons: it touches files CODEOWNERS gives to others, or files
@@ -297,7 +319,7 @@ export type Brief = {
   readonly deviations: ReadonlyArray<string>;
   /**
    * What the builders and fixers left undone, disputed, or found unclear (tea's `left`, `disputed`, `gaps`), labelled,
-   * oldest first. Kept apart from `deviations` so they never declare a test change. Missing: none.
+   * oldest first; and what code did on the owner's send-back (FilesPutBack). Missing: none.
    */
   readonly notes?: ReadonlyArray<string>;
   readonly properties: ReadonlyArray<Property>;
@@ -336,7 +358,7 @@ export const buildsOf = (brief: Pick<Brief, "tasks">): number => Math.max(1, bri
  * How much was open after each failed check or review, oldest first, with where it came from: the stall rule reads it.
  * A check or CI that fails counts 1; a review counts its failed rows and findings; a conflict with main counts 1.
  */
-export type Open = { readonly from: Problem["from"]; readonly open: number };
+export type Open = { readonly from: Fault["from"]; readonly open: number };
 export type Opens = ReadonlyArray<Open>;
 
 /**
@@ -353,15 +375,24 @@ export const stalled = (opens: Opens): boolean => {
 };
 
 /** How many things a problem leaves open, for the stall rule. */
-const openOf = (problem: Problem): number => (problem.from === "review" ? problem.findings.length : 1);
+const openOf = (problem: Fault): number => (problem.from === "review" ? problem.findings.length : 1);
 
-/** Why a fix round was started. */
-export type Problem =
+/** What a check, CI, a review or a merge found wrong. */
+export type Fault =
   | { readonly from: "checks"; readonly output: string }
   | { readonly from: "ci"; readonly output: string }
   /** `tests`: the test writer's tests for these findings, on the lane, which the fix makes pass and does not change (tea). */
   | { readonly from: "review"; readonly findings: ReadonlyArray<string>; readonly tests?: { readonly sha: string; readonly files: ReadonlyArray<string> } }
   | { readonly from: "main"; readonly files: ReadonlyArray<string> };
+
+/** Why a fix round was started. */
+export type Problem =
+  | Fault
+  /**
+   * The owner sent back a change to the test writer's files, and code put `files` back. `last`: what the stopped round
+   * was fixing; null after a build.
+   */
+  | { readonly from: "owner"; readonly note: string; readonly files: ReadonlyArray<string>; readonly last: Problem | null };
 
 /** A question triage asked, and the owner's answer. */
 export type QA = { readonly question: string; readonly answer: string };
@@ -449,6 +480,14 @@ export type Lane =
       readonly findings: ReadonlyArray<string>;
       readonly breaks: ReadonlyArray<boolean>;
     }
+  /**
+   * A build or fix changed `files`, which the test writer wrote: its work is kept on the lane, and the owner takes their
+   * new version or sends it back. `from`: the lane's head before that round. `then`: where the yes takes the lane.
+   * `problem`: what the round was fixing; null after a build.
+   */
+  | ({ readonly _tag: "AwaitTouchedOk" } & Touching)
+  /** The owner sent it back: code puts `files` back as they were at `from`, then the fix round starts. */
+  | ({ readonly _tag: "PutBack"; readonly note: string } & Touching)
   | { readonly _tag: "Done"; readonly pr: number; readonly sha: string }
   | { readonly _tag: "Closed"; readonly reason: string }
   /**
@@ -471,6 +510,11 @@ export type Stop = { readonly left: ReadonlyArray<Left> } & (
 
 /** A fix round for a review's findings. */
 export type Fixing = Extract<Lane, { _tag: "Fix" }> & { readonly problem: { readonly from: "review" } };
+
+type CheckLane = Extract<Lane, { _tag: "Check" }>;
+
+/** What a lane carries while a change to the test writer's files is judged and undone. */
+type Touching = { readonly files: ReadonlyArray<string>; readonly from: string; readonly then: CheckLane; readonly problem: Problem | null };
 
 /** What a lane carries through the rule changes: the brief, the changes, and how many times they went back. */
 type Examining = { readonly brief: Brief; readonly changes: ReadonlyArray<ExamChange>; readonly tries: number };
@@ -539,13 +583,33 @@ type Looping = { readonly brief: Brief; readonly pr: number | null; readonly rou
 type LoopFrom = Omit<Looping, "task"> & { readonly task?: number | null };
 
 /** Back to the checks, keeping the loop's count and history. An earlier yes to the work as it is ends here (`stillTaken`). */
-const checkAgain = (lane: LoopFrom, brief: Brief = lane.brief): Extract<Lane, { _tag: "Check" }> => ({
+const checkAgain = (lane: LoopFrom, brief: Brief = lane.brief): CheckLane => ({
   _tag: "Check",
   brief,
   pr: lane.pr,
   round: lane.round,
   opens: lane.opens,
   task: lane.task ?? null,
+});
+
+/** After a build or fix: the checks, or the owner first when it changed the test writer's files. */
+const afterWork = (then: CheckLane, touched: Touched | undefined, problem: Problem | null): Lane =>
+  touched === undefined ? then : { _tag: "AwaitTouchedOk", files: touched.files, from: touched.from, then, problem };
+
+/**
+ * The one fix round a send-back asks for, once the files are back. The owner just asked for it, so spent rounds or a
+ * stall do not park it, and it adds nothing to the stall history. The note keeps an old deviation from reading as true.
+ */
+const afterPutBack = ({ files, note, then, problem }: Extract<Lane, { _tag: "PutBack" }>): Lane => ({
+  _tag: "Fix",
+  brief: noted(then.brief, {
+    notes: [`The owner sent back the change to ${files.join(", ")}, and code restored what was there before it. An earlier deviation about that change no longer holds.`],
+  }),
+  pr: then.pr,
+  round: then.round + 1,
+  opens: then.opens,
+  task: then.task,
+  problem: { from: "owner", note, files, last: problem },
 });
 
 /** Back to the checks on the same commit, for a reason outside the work: the owner's yes to it as it is, if any, still holds. */
@@ -572,7 +636,7 @@ const reviewStop = (sha: string, findings: ReadonlyArray<string>, breaks: Readon
  * A fix round for `problem`, or Parked when the rounds are spent or fixing has stalled. `stop`: what the owner then
  * chooses on; null for a conflict with main, which is not failing work, so a plain resume goes on.
  */
-const fix = (lane: LoopFrom, problem: Problem, rules: Rules, stop: Stop | null): Lane => {
+const fix = (lane: LoopFrom, problem: Fault, rules: Rules, stop: Stop | null): Lane => {
   const opens = [...lane.opens, { from: problem.from, open: openOf(problem) }];
   const fixing: Resumable = { _tag: "Fix", brief: lane.brief, pr: lane.pr, round: lane.round + 1, opens, task: lane.task ?? null, problem };
   const next: Resumable =
@@ -803,8 +867,9 @@ const transition = (lane: Lane, event: Event, rules: Rules, legacyFoundIds: bool
       if (event._tag !== "Built" && event._tag !== "TaskBuilt") return refuse();
       // A build event may carry notes with no deviations (`said` leaves an empty list out): both go on the brief.
       const brief = noted(lane.brief, event);
-      if (event._tag === "TaskBuilt" && !last) return { _tag: "Check", brief, pr: null, round: 0, opens: [], task: lane.task };
-      if (event._tag === "Built" && last) return { _tag: "Check", brief, pr: event.pr ?? null, round: 0, opens: [], task: split ? lane.task : null };
+      if (event._tag === "TaskBuilt" && !last) return afterWork({ _tag: "Check", brief, pr: null, round: 0, opens: [], task: lane.task }, event.touched, null);
+      if (event._tag === "Built" && last)
+        return afterWork({ _tag: "Check", brief, pr: event.pr ?? null, round: 0, opens: [], task: split ? lane.task : null }, event.touched, null);
       return refuse();
     }
     case "Check":
@@ -884,8 +949,14 @@ const transition = (lane: Lane, event: Event, rules: Rules, legacyFoundIds: bool
       return refuse();
     case "Fix":
       return event._tag === "Fixed"
-        ? checkAgain(lane, noted(lane.brief, event))
+        ? afterWork(checkAgain(lane, noted(lane.brief, event)), event.touched, lane.problem)
         : refuse();
+    case "AwaitTouchedOk":
+      if (event._tag === "TouchedOk") return lane.then;
+      if (event._tag === "TouchedRedo") return { ...lane, _tag: "PutBack", note: event.note };
+      return refuse();
+    case "PutBack":
+      return event._tag === "FilesPutBack" ? afterPutBack(lane) : refuse();
     case "Publish":
       return event._tag === "Published" ? toShip({ ...lane, pr: event.pr }, rules) : refuse();
     case "AwaitShipOk":
@@ -922,7 +993,8 @@ const transition = (lane: Lane, event: Event, rules: Rules, legacyFoundIds: bool
       if (event._tag === "ScopeCut" && held !== null && cutProblem(lane, event.drop ?? []) === null)
         return { ...held, brief: withoutLines(held.brief, event.drop ?? [], held.task), round: Math.max(held.round, rules.rounds), cut: true };
       if (event._tag !== "Resumed") return refuse();
-      if (event.recheck !== true) return from;
+      // The files the owner sent back are not back yet: a recheck may not skip that, or the checks run on the changed tests.
+      if (event.recheck !== true || from._tag === "PutBack") return from;
       // Parked from TestFindings has no top-level round; the fix round under it does (tea-style recheck).
       if (from._tag === "TestFindings") return checkAgain(from.fixing);
       return "round" in from ? stillTaken({ pr: null, task: null, ...from }) : refuse();
@@ -958,6 +1030,7 @@ export const moverOf = (lane: Lane): Mover => {
     case "TestFindings":
     case "Mutate":
     case "AnswerMutants":
+    case "PutBack":
     case "Publish":
     case "Ship":
       return "code";
@@ -968,6 +1041,7 @@ export const moverOf = (lane: Lane): Mover => {
     case "AwaitExamOk":
     case "AwaitTestsOk":
     case "AwaitMutantsOk":
+    case "AwaitTouchedOk":
     case "Parked":
       return "person";
     case "Done":
@@ -992,6 +1066,7 @@ export const personEvents = {
   AwaitExamOk: ["ExamApproved", "ExamRedo"],
   AwaitTestsOk: ["TestsOk", "TestsRedo"],
   AwaitMutantsOk: ["MutantsLive", "MutantsRedo"],
+  AwaitTouchedOk: ["TouchedOk", "TouchedRedo"],
   Parked: ["Resumed", "MutantsLive", "WentOn", "TakenAsIs", "ScopeCut"],
 } as const satisfies Partial<Record<Step, ReadonlyArray<EventTag>>>;
 

@@ -1,7 +1,8 @@
 /**
- * Tests first: what counts as a test file, so a test writer changes only tests and a builder cannot quietly rewrite
- * the tests it must pass.
+ * Tests first: what counts as a test file, so a test writer changes only tests, and which files it wrote, so a builder
+ * that changes one stops for the owner.
  */
+import type { Event } from "./lane.ts";
 
 /** Test files by the usual names across languages: test folders, `*.test.*` / `*.spec.*`, `*Tests.swift`, `*_test.go`, `test_*.py`. Pure. */
 export const isTestPath = (path: string): boolean => {
@@ -16,9 +17,7 @@ export const isTestPath = (path: string): boolean => {
   );
 };
 
-/**
- * The tests a builder changed without saying so: each changed test file that no deviation names. A builder that must
- * change a test lists it as a deviation, with why, for the reviewer to judge. Pure.
- */
-export const silentTestChanges = (changed: ReadonlyArray<string>, deviations: ReadonlyArray<string>): ReadonlyArray<string> =>
-  changed.filter((path) => !deviations.some((d) => d.includes(path)));
+/** Every file the test writer wrote on this lane, in any round, each once. Pure. */
+export const writtenFiles = (events: ReadonlyArray<Event>): ReadonlyArray<string> => [
+  ...new Set(events.flatMap((e) => (e._tag === "TestsWritten" || e._tag === "TestsBroke" || e._tag === "MutantsAnswered" ? e.files : []))),
+];

@@ -19,11 +19,14 @@ export class GitError extends Error {
 const git = (cwd: string, ...args: ReadonlyArray<string>) => spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8" });
 const lastLine = (text: string) => text.trim().split("\n").at(-1) ?? "";
 
-const must = (cwd: string, ...args: ReadonlyArray<string>): string => {
+/** What git printed, untouched: for `-z` output, where a path may start or end with a space. */
+const raw = (cwd: string, ...args: ReadonlyArray<string>): string => {
   const done = git(cwd, ...args);
-  if (done.status !== 0) throw new GitError(`git ${args[0]} failed: ${lastLine(done.stderr || done.stdout)}`);
-  return done.stdout.trim();
+  if (done.status !== 0) throw new GitError(`git ${args.find((a) => !a.startsWith("--"))} failed: ${lastLine(done.stderr || done.stdout)}`);
+  return done.stdout;
 };
+
+const must = (cwd: string, ...args: ReadonlyArray<string>): string => raw(cwd, ...args).trim();
 
 /** Fetches one remote ref into çırak's own ref and answers its sha. Lanes run side by side, so a lost ref lock is retried. */
 const fetchInto = (root: string, from: string, into: string): string => {
@@ -106,9 +109,13 @@ export const changedBetween = (root: string, from: string, to: string): Readonly
 export const changedAll = (at: string, from: string): ReadonlyArray<string> =>
   must(at, "diff", "--name-only", from, "HEAD").split("\n").filter(Boolean);
 
-/** Which of `paths` `at`'s HEAD changes since commit `from`. */
+/** Which of `paths` `at`'s HEAD changes since commit `from`. Each path is read as it is, never as a pattern or a folder. */
 export const changedSince = (at: string, from: string, paths: ReadonlyArray<string>): ReadonlyArray<string> =>
-  paths.length === 0 ? [] : must(at, "diff", "--name-only", from, "HEAD", "--", ...paths).split("\n").filter(Boolean);
+  paths.length === 0
+    ? []
+    : raw(at, "--literal-pathspecs", "diff", "--name-only", "--no-renames", "-z", from, "HEAD", "--", ...paths)
+        .split("\0")
+        .filter((path) => paths.includes(path));
 
 /** What `sha` changes against the default branch as last fetched, as a diff with no context lines. */
 export const diffOf = (root: string, sha: string): string => {
@@ -126,6 +133,23 @@ export const textAt = (root: string, sha: string, path: string): string | null =
   return done.status === 0 ? done.stdout : null;
 };
 
+/** Runs git on a scratch index that starts as `commit`'s tree, so no checkout, ref or folder is touched. */
+const onScratchIndex = <A>(root: string, commit: string, use: (run: (args: ReadonlyArray<string>, input?: string) => string) => A): A => {
+  const at = mkdtempSync(join(tmpdir(), "cirak-index-"));
+  const env = { ...process.env, GIT_INDEX_FILE: join(at, "index") };
+  const run = (args: ReadonlyArray<string>, input?: string): string => {
+    const done = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", env, ...(input === undefined ? {} : { input }) });
+    if (done.status !== 0) throw new GitError(`git ${args[0]} failed: ${lastLine(done.stderr || done.stdout)}`);
+    return done.stdout.trim();
+  };
+  try {
+    run(["read-tree", commit]);
+    return use(run);
+  } finally {
+    rmSync(at, { recursive: true, force: true });
+  }
+};
+
 /**
  * Commits whole files on top of `parent`'s tree, in the project's git, with no checkout: a scratch index, then
  * `commit-tree`. `parents`: the new commit's parents, `[parent]` unless a merge names more. Moves no ref and touches no
@@ -137,21 +161,26 @@ export const commitFiles = (
   files: ReadonlyArray<{ readonly path: string; readonly text: string }>,
   message: string,
   parents: ReadonlyArray<string> = [parent],
-): string => {
-  const at = mkdtempSync(join(tmpdir(), "cirak-index-"));
-  const env = { ...process.env, GIT_INDEX_FILE: join(at, "index") };
-  const run = (args: ReadonlyArray<string>, input?: string): string => {
-    const done = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", env, ...(input === undefined ? {} : { input }) });
-    if (done.status !== 0) throw new GitError(`git ${args[0]} failed: ${lastLine(done.stderr || done.stdout)}`);
-    return done.stdout.trim();
-  };
-  try {
-    run(["read-tree", parent]);
+): string =>
+  onScratchIndex(root, parent, (run) => {
     for (const f of files) run(["update-index", "--add", "--cacheinfo", `100644,${run(["hash-object", "-w", "--stdin"], f.text)},${f.path}`]);
     return run(["commit-tree", run(["write-tree"]), ...parents.flatMap((p) => ["-p", p]), "-m", message]);
-  } finally {
-    rmSync(at, { recursive: true, force: true });
-  }
+  });
+
+/**
+ * One commit on top of `head` where each of `files` is as it was at `from` (content and mode; removed when it was not
+ * there). Answers the new commit, or `head` when they already are. Moves no ref.
+ */
+export const putBack = (root: string, head: string, from: string, files: ReadonlyArray<string>, message: string): string => {
+  if (files.length === 0) return head;
+  // Each row is `<mode> <type> <id>\t<path>`, which `update-index --index-info` takes as it is. Mode 0 removes a path.
+  const rows = raw(root, "--literal-pathspecs", "ls-tree", "-r", "-z", "--full-tree", from, "--", ...files).split("\0");
+  const entries = files.map((path) => rows.find((row) => row.slice(row.indexOf("\t") + 1) === path) ?? `0 ${"0".repeat(head.length)}\t${path}`);
+  return onScratchIndex(root, head, (run) => {
+    run(["update-index", "-z", "--index-info"], entries.map((entry) => `${entry}\0`).join(""));
+    const tree = run(["write-tree"]);
+    return tree === must(root, "rev-parse", `${head}^{tree}`) ? head : run(["commit-tree", tree, "-p", head, "-m", message]);
+  });
 };
 
 /** Whether `path` is on the default branch as last fetched (`fetchBase`). Does not fetch: cheap enough to ask per path. */

@@ -14,7 +14,8 @@ When the plan has properties and
 the repo sets `[tests] run`, a lean test writer writes one test per property before any build, and code runs them on the
 default branch: a new property's test must fail there, an existing one's must pass. After the checks pass, code mutates
 the added lines (Stryker); every mutant that lives goes back to the test writer. A failed review goes to the test
-writer first too: one test per finding, which must fail, and the fix may not change them. A small issue skips
+writer first too: one test per finding, which must fail. A build or fix that changes any file the test writer wrote keeps its work and
+stops for the owner. A small issue skips
 the test writer both times, and the mutants. The work stays on this machine until checks and review pass; only then does
 code push it and open the PR. Before the checks, code merges the default branch into the work; a conflict becomes a fix
 round.
@@ -69,6 +70,11 @@ Its answer is one line of JSON from `cirak next` (or `cirak failed: …`). Act o
   words>"`. Then continue the operator. A redo goes only to the test writer, who can only add new test files. Never
   offer a redo that needs the code itself to change (a split, a new export): offer to let them live and file that
   change as its own issue.
+- **person, step AwaitTouchedOk** — a build or fix changed tests the test writer wrote. Its work is kept. Show `ask`,
+  which names the files, and any reason the builder gave in the issue's last comment, and ask which was wrong. On "take
+  the changed tests", `cirak approve --issue <N>`: the checks run next. On "send it back", `cirak changes --issue <N>
+  --note "<their words>"`: code puts those files back, then one fix round starts with the note. Then continue the
+  operator.
 - **person, step AwaitShipOk** — ask "Merge #<pr>?" If `ask` says why it needs their yes (files CODEOWNERS gives to
   others, or changes to what judges the work: AGENTS.md, CLAUDE.md, `.cirak.toml`, the rubric, CI, Stryker), say that
   in one line. On yes, `cirak approve --issue <N>`, then continue the operator.

@@ -7,7 +7,7 @@ import { CODE_TTL, claimOf, holds, lostWhy, WAIT_TTL } from "./lock.ts";
 import { once } from "./writes.ts";
 import { type AgentLane, briefOf, followUpOf } from "./briefs.ts";
 import { checkAt, testsAt, testsIn, withCopy } from "./check.ts";
-import { silentTestChanges } from "./tests.ts";
+import { writtenFiles } from "./tests.ts";
 import { mutantsForm, mutantsPrompt, mutateIn, readAnswered, spansOf } from "./mutation.ts";
 import { mutantText, placeIn } from "./mutant.ts";
 import { diagnosticOf, fileProblems, findingProperties, includedBy, loadBroke, readRun, readWritten, resultsOf, saidOf, SURPRISE_WORDS, writerForm, writerPrompt } from "./testwriter.ts";
@@ -41,6 +41,7 @@ import {
   fetchBase,
   onBase,
   prHasMain,
+  putBack,
   baseTip,
   replays,
   testedOn,
@@ -81,6 +82,7 @@ const labelOf = (lane: Lane): string => {
     case "AwaitExamOk":
     case "AwaitTestsOk":
     case "AwaitMutantsOk":
+    case "AwaitTouchedOk":
     case "Parked":
       return `${LABEL_PREFIX}needs-you`;
     default:
@@ -109,6 +111,7 @@ const briefOn = (lane: Lane): { readonly criteria: ReadonlyArray<{ readonly id: 
   if ("brief" in lane) return lane.brief;
   if (lane._tag === "TestFindings") return lane.fixing.brief;
   if (lane._tag === "AwaitDecision") return lane.review.brief;
+  if (lane._tag === "AwaitTouchedOk" || lane._tag === "PutBack") return lane.then.brief;
   if (lane._tag === "Parked") return briefOn(lane.from);
   return null;
 };
@@ -119,6 +122,7 @@ const prOn = (lane: Lane): number | null => {
   if (lane._tag === "Exam" && lane.redo !== null) return lane.redo.pr;
   if (lane._tag === "TestFindings") return lane.fixing.pr;
   if (lane._tag === "AwaitDecision" && "pr" in lane.review) return lane.review.pr ?? null;
+  if (lane._tag === "AwaitTouchedOk" || lane._tag === "PutBack") return lane.then.pr;
   if (lane._tag === "Parked") return prOn(lane.from);
   return null;
 };
@@ -172,6 +176,15 @@ const said = (report: Report) => ({
   ...(report.deviations.length ? { deviations: report.deviations } : {}),
   ...(report.notes.length ? { notes: report.notes } : {}),
 });
+
+/** What the owner judges when a round changed the test writer's files: which files, in a list. */
+const touchedList = (files: ReadonlyArray<string>) => `It changed tests the test writer wrote:\n${files.map((f) => `- ${f}`).join("\n")}`;
+
+/** The same, as the end of the round's comment; empty when it changed none. */
+const touchedWords = (event: Extract<Event, { _tag: "Built" | "TaskBuilt" | "Fixed" }>): string =>
+  event.touched
+    ? `\n\nNeeds you. ${touchedList(event.touched.files)}\n\nWhich was wrong, the test or the work? Say **ok** in your chat to take the changed tests, or ask for **changes** to put them back and fix the work.`
+    : "";
 
 type Parked = Extract<Lane, { _tag: "Parked" }>;
 
@@ -266,10 +279,12 @@ export const commentOf = (event: Event, lane: Lane): string => {
         return `The owner wants tests for those mutants: ${event.note}`;
       case "PlanChangesAsked":
         return `Plan changes asked: ${event.note}`;
-      case "TaskBuilt":
-        return `Task ${"task" in lane && lane.task !== null ? lane.task + 1 : "?"} built and saved on the lane. Checking and reviewing it before the next task.${leftPlan(event)}`;
+      case "TaskBuilt": {
+        const at = lane._tag === "AwaitTouchedOk" ? lane.then : lane;
+        return `Task ${"task" in at && at.task !== null ? at.task + 1 : "?"} built and saved on the lane.${event.touched ? "" : " Checking and reviewing it before the next task."}${leftPlan(event)}${touchedWords(event)}`;
+      }
       case "Built":
-        return `${event.pr ? `Built: #${event.pr}.` : "Built. Checking and reviewing it on this machine; the PR opens once both pass."}${leftPlan(event)}`;
+        return `${event.pr ? `Built: #${event.pr}.` : event.touched ? "Built and saved on the lane." : "Built. Checking and reviewing it on this machine; the PR opens once both pass."}${leftPlan(event)}${touchedWords(event)}`;
       case "Published":
         return `${"asIs" in lane && lane.asIs ? "Checks passed on the work the owner took as it is" : "Checks and review passed"}: opened #${event.pr}.`;
       case "CaughtUp":
@@ -294,7 +309,13 @@ export const commentOf = (event: Event, lane: Lane): string => {
       case "DecisionChanged":
         return `The owner changed a decision the review questioned: ${event.note}`;
       case "Fixed":
-        return `Fix saved. Checking again.${event.summary ? `\n\n${event.summary}` : ""}${leftPlan(event)}`;
+        return `Fix saved.${event.touched ? "" : " Checking again."}${event.summary ? `\n\n${event.summary}` : ""}${leftPlan(event)}${touchedWords(event)}`;
+      case "TouchedOk":
+        return "The owner takes the changed tests. Checking the work next.";
+      case "TouchedRedo":
+        return `The owner sent the changed tests back: ${event.note}\n\nPutting them back as they were, then one fix round.`;
+      case "FilesPutBack":
+        return `Tests put back at ${short(event.sha)}, on top of the kept work. Fixing.`;
       case "HeadMoved":
         return `The work moved to ${short(event.sha)}. Checking again.`;
       case "MergeAsked":
@@ -765,6 +786,7 @@ const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, S
       const base = yield* tryOr(() => testedOn(t.root, lane.sha)).pipe(Effect.orElseSucceed(() => null));
       return yield* move(t, kept, judged._tag === "ReviewPassed" && base !== null ? { ...judged, base } : judged);
     }
+    if (lane._tag === "PutBack") return yield* move(t, kept, yield* restore(t, lane));
     if (lane._tag === "Publish") return yield* move(t, kept, yield* publish(t, kept, lane, guard));
     if (lane._tag === "Exam") return yield* move(t, kept, yield* writeExam(t, lane, yield* forge.issue(t.repo, t.issue), decisionsOf(kept.events), guard));
     if (lane._tag === "ExamReview") return yield* move(t, kept, yield* reviewExam(t, lane, yield* forge.issue(t.repo, t.issue), kept.events));
@@ -843,6 +865,19 @@ const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, S
     }
     return kept;
   });
+
+/**
+ * Puts the test writer's files back as they were before the stopped round, in one commit on top of its work (tea:
+ * program.ts:1343). Run again after a stop halfway, it finds them back and adds no second commit.
+ */
+const restore = (t: Target, lane: Extract<Lane, { _tag: "PutBack" }>) =>
+  tryOr(() => {
+    const home = homeOf(t, lane.then.pr);
+    const head = tipOf(t.root, home);
+    const sha = putBack(t.root, head, lane.from, lane.files, `Put the test writer's files back for #${t.issue}\n\nThe owner sent back the last round's change to them.`);
+    if (sha !== head) saveLane(t.root, home, sha);
+    return { _tag: "FilesPutBack", sha } satisfies Event;
+  }).pipe(Effect.catch((why: string) => Effect.succeed({ _tag: "Stuck", reason: `could not put the test writer's files back: ${why}` } satisfies Event)));
 
 /** Times a refused writer form is asked again: the box's wall is strict. */
 const WRITER_ASKS = 2;
@@ -1390,6 +1425,7 @@ const answer = (t: Target, kept: Kept) =>
       case "Build":
       case "Fix": {
         const info = yield* forge.issue(t.repo, t.issue);
+        const written = writtenFiles(kept.events);
         const model = t.config.agents[stepModel[lane._tag]];
         return {
           mover: "agent",
@@ -1397,8 +1433,8 @@ const answer = (t: Target, kept: Kept) =>
           at,
           target: targetOf(model.model),
           backup: targetOf(model.backup),
-          brief: briefOf(lane, t.repo, t.issue, info, t.config, decisionsOf(kept.events)),
-          ...followUpOf(lane, t.repo, t.issue, t.config, decisionsOf(kept.events), info),
+          brief: briefOf(lane, t.repo, t.issue, info, t.config, decisionsOf(kept.events), written),
+          ...followUpOf(lane, t.repo, t.issue, t.config, decisionsOf(kept.events), info, written),
         } satisfies Next;
       }
       case "AwaitPlanOk":
@@ -1449,6 +1485,14 @@ const answer = (t: Target, kept: Kept) =>
           ask: `The test writer says no test can tell these mutants apart from the code:\n${lane.cannot.map((m) => `- ${m.mutant}: ${m.why}`).join("\n")}\n\nA redo goes back to the test writer, who can only add new test files. If a test needs the code itself to change, let them live and file that change as its own issue.\n\nLet them live?`,
           say: ["approve (let them live)", "changes --note <how a new test file can tell them apart>"],
         } satisfies Next;
+      case "AwaitTouchedOk":
+        return {
+          mover: "person",
+          step: lane._tag,
+          at,
+          ask: `The last ${lane.problem === null ? "build" : "fix"} is saved, and waits on you. ${touchedList(lane.files)}\n\nWhich was wrong, the test or the work? Take the changed tests, or put them back and fix the work?`,
+          say: ["approve (take the changed tests)", "changes --note <what the fixer should do instead>"],
+        } satisfies Next;
       case "Parked":
         return {
           mover: "person",
@@ -1491,6 +1535,7 @@ const answer = (t: Target, kept: Kept) =>
       case "TestFindings":
       case "Mutate":
       case "AnswerMutants":
+      case "PutBack":
       case "Publish":
       case "Ship":
         return yield* Effect.die(`next stopped at the code step ${lane._tag}`);
@@ -1612,6 +1657,16 @@ const saveFrom = (t: Target, at: string, pr: number | null) =>
   });
 
 /**
+ * The test writer's files, of any round, that the copy's HEAD changes since `from`, the lane's head before this round, as
+ * the event's `touched`: the lane then waits on the owner. A deviation that names one changes nothing.
+ */
+const touchedIn = (at: string, from: string, events: ReadonlyArray<Event>) =>
+  gitOr(() => {
+    const [first, ...rest] = changedSince(at, from, writtenFiles(events));
+    return first === undefined ? {} : { touched: { files: [first, ...rest] as const, from } };
+  });
+
+/**
  * A builder is done: code saves its copy's commits on the lane, on this machine. After a split plan's last task, or a
  * plan built as one, it keeps Built with the report's summary, for the PR that Publish opens once checks and review
  * pass; after an earlier task it keeps TaskBuilt, and the next task's builder starts from the lane. `at` is the
@@ -1626,8 +1681,9 @@ export const built = (t: Target, at: string, report: Report) =>
     if (lane._tag !== "Build") return yield* refuse(`the lane is at ${lane._tag}, not Build`);
     const dirty = yield* gitOr(() => uncommitted(at));
     if (dirty.length > 0) return yield* refuse(`commit your changes first:\n${dirty.join("\n")}`);
-    const tests = lane.brief.tests;
-    if (lane.task === 0 && tests === null) {
+    let touched: Effect.Success<ReturnType<typeof touchedIn>> = {};
+    if (lane.task === 0 && lane.brief.tests === null) {
+      // No test writer ran, so there is no file of its to change.
       if ((yield* gitOr(() => aheadOfBase(at))) === 0) return yield* refuse("nothing is committed on top of the default branch");
     } else {
       const tip = yield* gitOr(() => tipOf(t.root, homeOf(t, null)));
@@ -1636,19 +1692,12 @@ export const built = (t: Target, at: string, report: Report) =>
       // Nothing new on top: what the task asks is already built. The lane asks the owner whether to go on (tea's no_change).
       if ((yield* gitOr(() => headOf(at))) === tip)
         return (yield* move(t, kept, { _tag: "BuiltNothing", says: report.summary || `nothing is committed on top of ${what}` })).lane;
-    }
-    if (tests !== null) {
-      const changed = yield* gitOr(() => changedSince(at, tests.sha, tests.files));
-      const silent = silentTestChanges(changed, [...lane.brief.deviations, ...report.deviations]);
-      if (silent.length)
-        return yield* refuse(
-          `you changed the tests written first: ${silent.join(", ")}. Undo that, or, if it is truly needed, add a deviation that names each file and says why.`,
-        );
+      touched = yield* touchedIn(at, tip, kept.events);
     }
     yield* saveFrom(t, at, null);
-    const deviations = said(report);
-    if (lane.task < buildsOf(lane.brief) - 1) return (yield* move(t, kept, { _tag: "TaskBuilt", ...deviations })).lane;
-    return (yield* move(t, kept, { _tag: "Built", summary: report.summary, ...deviations })).lane;
+    const rest = { ...said(report), ...touched };
+    if (lane.task < buildsOf(lane.brief) - 1) return (yield* move(t, kept, { _tag: "TaskBuilt", ...rest })).lane;
+    return (yield* move(t, kept, { _tag: "Built", summary: report.summary, ...rest })).lane;
   });
 
 /** The fixer is done: code saves its copy on the lane (and pushes it, once the PR is open) and keeps Fixed. Refused if the copy is behind the lane. */
@@ -1670,18 +1719,9 @@ export const fixed = (t: Target, at: string, report: Report) =>
       );
     if (lane.problem.from === "main" && !(yield* gitOr(() => hasFetchedMain(at))))
       return yield* refuse("the default branch is not merged in yet: run `git merge refs/cirak/base`, resolve, commit, then again");
-    // The builder may not change the test writer's tests for the findings (tea), unless a deviation says why.
-    const tests = lane.problem.from === "review" ? lane.problem.tests : undefined;
-    if (tests !== undefined) {
-      const changed = yield* gitOr(() => changedSince(at, tests.sha, tests.files));
-      const silent = silentTestChanges(changed, [...lane.brief.deviations, ...report.deviations]);
-      if (silent.length)
-        return yield* refuse(
-          `you changed the tests written for the findings: ${silent.join(", ")}. Undo that, or, if it is truly needed, add a deviation that names each file and says why.`,
-        );
-    }
+    const touched = yield* touchedIn(at, tip, kept.events);
     yield* saveFrom(t, at, lane.pr);
-    return (yield* move(t, kept, { _tag: "Fixed", summary: report.summary, ...said(report) })).lane;
+    return (yield* move(t, kept, { _tag: "Fixed", summary: report.summary, ...said(report), ...touched })).lane;
   });
 
 /**
@@ -1771,7 +1811,7 @@ export const rubricRules = (t: Target, read: (file: string) => string | null) =>
     });
   });
 
-/** What "approve" means where the lane waits: the plan, the tests, the mutants, a decision, or the merge. */
+/** What "approve" means where the lane waits: the plan, the tests, the mutants, a changed test, a decision, or the merge. */
 const approveAt = (lane: Lane): Event => {
   switch (lane._tag) {
     case "AwaitShipOk":
@@ -1784,6 +1824,8 @@ const approveAt = (lane: Lane): Event => {
       return { _tag: "TestsOk" };
     case "AwaitMutantsOk":
       return { _tag: "MutantsLive" };
+    case "AwaitTouchedOk":
+      return { _tag: "TouchedOk" };
     case "Parked":
       if (lane.stop?.mergeable) return { _tag: "TakenAsIs" };
       return lane.from._tag === "AnswerMutants" ? { _tag: "MutantsLive" } : lane.goOn === true ? { _tag: "WentOn" } : { _tag: "Resumed" };
@@ -1803,6 +1845,8 @@ const changesAt = (lane: Lane, note: string): Event => {
       return { _tag: "TestsRedo", note };
     case "AwaitMutantsOk":
       return { _tag: "MutantsRedo", note };
+    case "AwaitTouchedOk":
+      return { _tag: "TouchedRedo", note };
     default:
       return { _tag: "PlanChangesAsked", note };
   }
