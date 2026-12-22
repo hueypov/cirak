@@ -13,6 +13,9 @@
  * accepted work lost. Every other finding is advice, and no finding adds a done-when line (ADR 0003, issue #93). A
  * finding against an owner's decision fails nothing: the owner hears both sides and says which stands.
  *
+ * Code gives each finding its id (findings.ts). The next reviewer is shown the ones still open, and raises again what
+ * still holds; the rest is closed.
+ *
  * The reviewer is a different session from the builder, sees the code at the head in its own folder, and can only
  * read: Read, Grep, Glob. It never approves on GitHub; code keeps its verdict on the lane.
  */
@@ -20,11 +23,13 @@ import { spawnSync } from "node:child_process";
 import { Schema } from "effect";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { type Criteria, listOf } from "./criteria.ts";
+import { type From, idOf, type LaneFinding, type Raised } from "./findings.ts";
 import type { Event } from "./lane.ts";
 import { fetchBase } from "./local.ts";
 import { fillBrief, loadBrief } from "./prompts.ts";
 import { type Kind, KINDS, kindOf, kindsOf, type Rubric, rubricFor } from "./rubric.ts";
 
+export type { From } from "./findings.ts";
 export { ruleOf } from "./rubric.ts";
 
 export type ChangedFile = { readonly path: string; readonly added: number; readonly removed: number; readonly kind: Kind };
@@ -56,6 +61,8 @@ export type ReviewPack = {
   readonly small?: boolean;
   /** This lane's points the owner rated noise, as their text. */
   readonly noise: ReadonlyArray<string>;
+  /** The lane's findings so far (`findingsOf`); the prompt lists the ones to check again (`toCheckAgain`). Missing: none. */
+  readonly open?: ReadonlyArray<LaneFinding>;
 };
 
 export const RULE_FILES = ["AGENTS.md", "CLAUDE.md", ".kalfa/kalfa.toml"];
@@ -148,11 +155,34 @@ export const ownerWords = (ticket?: Ticket, decisions: ReadonlyArray<Decision> =
 const SMALL =
   "This issue is small, so no test writer ran: the builder wrote the tests. Judge them yourself. Look for a test of each Property in the plan, and check that it would fail if its code broke. What blocks does not change: a weak or missing test is advice, unless the point is also one of the three kinds.";
 
+/**
+ * The findings this review checks again: open, not rated noise, not a dispute (the owner's to settle), and with a kind
+ * and origin this review's form takes. Pure.
+ */
+const toCheckAgain = (pack: ReviewPack): ReadonlyArray<LaneFinding> =>
+  (pack.open ?? []).filter(
+    (f) => f.state === "open" && f.role !== "dispute" && !pack.noise.includes(f.text) && originProblems(f.kind, f.from, briefOf(pack)).length === 0,
+  );
+
+/** An open finding in the form's own field names, so the reviewer can copy each one. Pure. */
+const openWords = (f: LaneFinding): string =>
+  [
+    f.id,
+    `kind: ${f.kind}`,
+    `source: ${f.from.source}`,
+    `ref: ${refOf(f.from)}`,
+    `file: ${f.from.source === "rule" ? f.from.file : "null"}`,
+    `file in at: ${f.file ?? "null, so at is null"}`,
+    `fault: ${f.fault}`,
+    `in full: ${f.text}`,
+  ].join("\n");
+
 /** What the reviewer is sent: briefs/review.md. Pure: the same pack gives the same text. */
-export const reviewPrompt = (pack: ReviewPack): string =>
+export const reviewPrompt = (pack: ReviewPack): string => {
+  const open = toCheckAgain(pack);
   // tea program.ts:1542 (and :1164 for the rule changes' own PR) tells the review body, tools, checked and decided;
   // its review stage fills the rest from the pull request.
-  fillBrief(loadBrief("review"), {
+  return fillBrief(loadBrief("review"), {
     pr: pack.change,
     head: pack.head,
     // tea: the shell the box gives, said by the program. çırak's reviewer is a T3 child told not to write.
@@ -179,7 +209,9 @@ export const reviewPrompt = (pack: ReviewPack): string =>
     plan: fenced(pack.plan),
     kinds: pack.rubrics.map((r) => r.kind).join(", "),
     noise: pack.noise.length ? pack.noise.map((n, i) => `${i + 1}. ${n}`).join("\n") : "None.",
+    open: open.length ? fenced(open.map(openWords).join("\n\n")) : "None.",
   });
+};
 
 // ---------------------------------------------------------------- the form, as the reviewer writes it
 
@@ -291,14 +323,6 @@ export const reviewForm = {
 
 // ---------------------------------------------------------------- the sheet, checked
 
-/** Where a finding came from. A decision finding fails nothing. */
-export type From =
-  | { readonly source: "criterion"; readonly id: string }
-  | { readonly source: "check"; readonly name: string }
-  | { readonly source: "deviation"; readonly about: string }
-  | { readonly source: "rule"; readonly file: string; readonly rule: string }
-  | { readonly source: "decision"; readonly id: string };
-
 export type Finding = {
   readonly kind: Kind;
   readonly from: From;
@@ -350,11 +374,46 @@ const fromOf = (f: Form["findings"][number]): From => {
   }
 };
 
+/** The `ref` a finding of this origin has on the form: `fromOf` the other way. Pure. */
+const refOf = (from: From): string => {
+  switch (from.source) {
+    case "criterion":
+    case "decision":
+      return from.id;
+    case "check":
+      return from.name;
+    case "deviation":
+      return from.about;
+    case "rule":
+      return from.rule;
+  }
+};
+
 /**
  * Whether a finding blocks: the reviewer marks it so and names one of the three kinds. One against an owner's decision
  * needs no kind: it fails nothing, and goes to the owner as a dispute. Pure.
  */
 const blocks = (f: Form["findings"][number]): boolean => f.blocking && (f.source === "decision" || (f.breaks ?? null) !== null);
+
+/** Why a review with this brief takes no finding of this kind from this origin, each to follow the finding's name. Pure. */
+const originProblems = (kind: Kind, from: From, brief: Brief): ReadonlyArray<string> => {
+  const problems: Array<string> = [];
+  const ids = brief.criteria.map((c) => c.id);
+  const owed = brief.rubrics.map((r) => r.kind);
+  if (!owed.includes(kind)) problems.push(`is about ${kind} files, and the change owes only ${owed.join(", ")}.`);
+  if (from.source === "criterion" && !ids.includes(from.id)) problems.push(`comes from ${from.id}, which is not a done-when id.`);
+  if (from.source === "check") {
+    const checks = brief.rubrics.find((r) => r.kind === kind)?.ids ?? [];
+    if (!checks.includes(from.name)) problems.push(`names check "${from.name}", which is not in the ${kind} rubric (${checks.join(", ")}).`);
+  }
+  if (from.source === "deviation" && !from.about) problems.push("comes from a deviation, and does not say which.");
+  if (from.source === "rule" && !brief.ruleFiles.includes(from.file))
+    problems.push(`breaks a rule in "${from.file}", which is not one of the repo's rule files (${brief.ruleFiles.join(", ") || "none"}).`);
+  if (from.source === "rule" && !from.rule) problems.push("breaks a rule, and does not say which.");
+  if (from.source === "decision" && !brief.decisions.some((d) => d.id === from.id))
+    problems.push(`goes against decision "${from.id}", and the owner made no such decision (${brief.decisions.map((d) => d.id).join(", ") || "none"}).`);
+  return problems;
+};
 
 /**
  * Every reason a form does not hold together against the brief, one sentence each (tea's `formProblems`). This is
@@ -378,22 +437,10 @@ export const formProblems = (form: Form, brief: Brief): ReadonlyArray<string> =>
     if (row.grade === "fail" && fromLine(row.id) === 0) problems.push(`${row.id} is graded fail, and needs a finding that blocks (\`blocking\` true, and \`breaks\` not null) saying what has to change.`);
     if (row.grade === "pass" && fromLine(row.id) > 0) problems.push(`${row.id} is graded pass, and a finding comes from it.`);
   }
-  const owed = brief.rubrics.map((r) => r.kind);
   for (const f of form.findings) {
     const name = `the finding "${f.fault.slice(0, 60)}"`;
     const from = fromOf(f);
-    if (!owed.includes(f.kind)) problems.push(`${name} is about ${f.kind} files, and the change owes only ${owed.join(", ")}.`);
-    if (from.source === "criterion" && !ids.includes(from.id)) problems.push(`${name} comes from ${from.id}, which is not a done-when id.`);
-    if (from.source === "check") {
-      const checks = brief.rubrics.find((r) => r.kind === f.kind)?.ids ?? [];
-      if (!checks.includes(from.name)) problems.push(`${name} names check "${from.name}", which is not in the ${f.kind} rubric (${checks.join(", ")}).`);
-    }
-    if (from.source === "deviation" && !from.about) problems.push(`${name} comes from a deviation, and does not say which.`);
-    if (from.source === "rule" && !brief.ruleFiles.includes(from.file))
-      problems.push(`${name} breaks a rule in "${from.file}", which is not one of the repo's rule files (${brief.ruleFiles.join(", ") || "none"}).`);
-    if (from.source === "rule" && !from.rule) problems.push(`${name} breaks a rule, and does not say which.`);
-    if (from.source === "decision" && !brief.decisions.some((d) => d.id === from.id))
-      problems.push(`${name} goes against decision "${from.id}", and the owner made no such decision (${brief.decisions.map((d) => d.id).join(", ") || "none"}).`);
+    problems.push(...originProblems(f.kind, from, brief).map((why) => `${name} ${why}`));
     if (from.source !== "rule" && f.file !== null) problems.push(`${name} gives a file, and only a "rule" finding has one.`);
     if (f.at !== null && badPlace(f.at)) problems.push(`${name} names lines that are not lines.`);
     if (!f.fault.trim() || !f.wants.trim()) problems.push(`${name} does not say what is wrong, or what it wants.`);
@@ -453,10 +500,10 @@ export const readSheet = (form: unknown, brief: Brief): { readonly value: Sheet 
       blocking: blocks(f),
       breaks: f.breaks ?? null,
     };
-    const key = JSON.stringify([finding.kind, finding.from, finding.at?.file ?? null, finding.fault.toLowerCase().replace(/\s+/g, " ")]);
-    const kept = findings.get(key);
+    const id = idOf(finding);
+    const kept = findings.get(id);
     // A duplicate advice entry must never cancel a blocking finding for the same point.
-    if (kept === undefined || (finding.blocking && !kept.blocking)) findings.set(key, finding);
+    if (kept === undefined || (finding.blocking && !kept.blocking)) findings.set(id, finding);
   }
   return {
     value: {
@@ -468,6 +515,20 @@ export const readSheet = (form: unknown, brief: Brief): { readonly value: Sheet 
   };
 };
 
+/** What a finding does: a blocking one sends the work back, or asks the owner when it is against their decision. Pure. */
+const roleOf = (f: Finding): Raised["role"] => (!f.blocking ? "advice" : f.from.source === "decision" ? "dispute" : "blocks");
+
+/** A finding as the lane keeps it. Pure. */
+const raisedOf = (f: Finding): Raised => ({
+  id: idOf(f),
+  kind: f.kind,
+  from: f.from,
+  file: f.at?.file ?? null,
+  fault: f.fault,
+  text: findingText(f),
+  role: roleOf(f),
+});
+
 /**
  * The verdict, worked out from the sheet by code (tea's `verdictOf`, `criteriaOf`, `rowsOf`): a failed row, or a
  * blocking finding not against a decision, sends the work to a fix round. Findings that do not block (`blocks`) become
@@ -476,9 +537,9 @@ export const readSheet = (form: unknown, brief: Brief): { readonly value: Sheet 
  * finding, a row nobody could see stops for the owner. Otherwise it passes, at each line's current version. Pure.
  */
 export const verdictOf = (sheet: Sheet, sha: string, brief: Pick<Brief, "criteria" | "decisions">): Event => {
-  const against = sheet.findings.filter((f) => f.from.source === "decision" && f.blocking);
-  const blocking = sheet.findings.filter((f) => f.from.source !== "decision" && f.blocking);
-  const advice = sheet.findings.filter((f) => !f.blocking).map(findingText);
+  const against = sheet.findings.filter((f) => roleOf(f) === "dispute");
+  const blocking = sheet.findings.filter((f) => roleOf(f) === "blocks");
+  const advice = sheet.findings.filter((f) => roleOf(f) === "advice").map(findingText);
   const disputes = against.map((f) => disputeOf(f, brief.decisions));
   const skipped = sheet.skipped.map((s) => `${s.what} — ${s.why}`);
   const gaps = sheet.gaps ?? [];
@@ -488,6 +549,7 @@ export const verdictOf = (sheet: Sheet, sha: string, brief: Pick<Brief, "criteri
     ...(advice.length ? { advice } : {}),
     ...(skipped.length ? { skipped } : {}),
     ...(gaps.length ? { gaps } : {}),
+    ...(sheet.findings.length ? { raised: sheet.findings.map(raisedOf) } : {}),
   };
   const [first, ...rest] = blocking.map(findingText);
   if (first !== undefined) {

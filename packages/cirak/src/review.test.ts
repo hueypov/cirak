@@ -104,6 +104,26 @@ describe("eventOfReview", () => {
           { id: "c2", version: 1, grade: "fail" },
         ],
         skipped: ["the iPad layout — no simulator"],
+        raised: [
+          {
+            id: expect.stringMatching(/^code-[0-9a-f]{8}$/),
+            kind: "code",
+            from: { source: "criterion", id: "c2" },
+            file: null,
+            fault: "no test",
+            text: "c2 not met — no test — shows: ran it on E160B (ran) — wants: a test fails without the change",
+            role: "blocks",
+          },
+          {
+            id: expect.stringMatching(/^code-[0-9a-f]{8}$/),
+            kind: "code",
+            from: { source: "check", name: "bug" },
+            file: "a.swift",
+            fault: "eats B",
+            text: "[bug] a.swift:4 — eats B — shows: ran it on E160B (ran) — wants: E160B keeps its B",
+            role: "blocks",
+          },
+        ],
       },
     });
   });
