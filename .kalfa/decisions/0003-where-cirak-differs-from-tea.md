@@ -49,3 +49,9 @@ Tea parity is the rule (0001). The owner chose these differences; a parity check
   (`frozen/packages/fabrika/src/agents/claude/rules.ts:6-14`). çırak's build and fix chats are normal T3 chats, and T3
   has no switch for this, so they may load them. The owner runs çırak only on repos they trust, instead of building a
   launcher of our own (owner, 2026-12-22, #24).
+- Tea runs mutation testing after every build, and every mutant that survives blocks. In this repo it is off
+  (`.cirak.toml`): it took 35-48% of the spend on #58, #62 and #64, and mostly found small text changes. When on, çırak
+  mutates only the lines a change adds; tea also mutates each kept property's code (`mutation/scope.ts:103-104`). Look
+  at both again before turning it on (owner, 2026-12-22, #24).
+- Tea stops every process its builder started (`build/guard.ts:8-29`). T3 starts our builders, so çırak stops what still
+  runs in the builder's folder, and what runs under it. A process that moved to another folder can stay (#24).
