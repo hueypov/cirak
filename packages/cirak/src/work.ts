@@ -50,6 +50,7 @@ import {
   publishLane,
   pushTo,
   saveLane,
+  stepFolders,
   sweep,
   tipOf,
   uncommitted,
@@ -422,7 +423,22 @@ export const issueLineOf = (event: Event, lane: Lane, pr: number, url: string): 
 };
 
 /**
- * Keeps one event, then leaves its comment and label. GitHub failing to take those never undoes the event.
+ * Removes the step folders of a lane that is Done or Closed; any other lane keeps its own. Every ending goes through
+ * here, because `move` calls it where the end is kept: `cirak close` ends a lane too, and nobody runs `next` after it.
+ * `next` calls it again, so running it on an ended lane retries what was left. A closed lane keeps its saved commits:
+ * before its PR is open they are only on this machine. Failing never undoes the end; it names each folder left.
+ */
+const cleanUp = (t: Target, lane: Lane) =>
+  Effect.gen(function* () {
+    if (lane._tag !== "Done" && lane._tag !== "Closed") return;
+    yield* tryOr(() => (lane._tag === "Done" ? sweep(t.root, t.repo, t.issue, lane.pr) : sweep(t.root, t.repo, t.issue, null, "keep")));
+    const left = yield* tryOr(() => stepFolders(t.repo, t.issue));
+    if (left.length > 0) yield* Effect.logWarning(`the lane has ended, but could not remove: ${left.join(", ")}`);
+  }).pipe(Effect.catch((why) => Effect.logWarning(`the lane has ended, but could not clean up its step folders: ${why}`)));
+
+/**
+ * Keeps one event, removes the step folders if it ended the lane, then leaves its comment and label. GitHub failing
+ * to take those never undoes the event.
  * If the PR comment fails, the full review text falls back onto the issue. One move awaits its own PR then
  * issue posts in order; concurrent moves share no queue, so cross-move issue order is best-effort.
  */
@@ -431,6 +447,7 @@ export const move = (t: Target, kept: Kept, event: Event) =>
     const store = yield* Store;
     const forge = yield* Forge;
     const next = yield* store.append(t.repo, t.issue, kept, event, rulesOf(t.config));
+    yield* cleanUp(t, next.lane);
     const full = commentOf(event, next.lane);
     // Route from the lane the review ran on, before the transition hides its PR under fixing / from / then.
     const pr = reviewPrOf(event, kept.lane);
@@ -1663,7 +1680,7 @@ export const next = (t: Target, operator: string | null = null) =>
     yield* guard;
     const mover = moverOf(kept.lane);
     if (mover === "nobody") yield* keepChildSpends(t);
-    if (mover === "nobody") sweep(t.root, t.repo, t.issue, kept.lane._tag === "Done" ? kept.lane.pr : null);
+    yield* cleanUp(t, kept.lane);
     if (operator !== null) yield* mover === "nobody" ? release(t, operator) : claim(t, operator, false, waiting === null ? WAIT_TTL : CODE_TTL);
     if (waiting !== null) return { mover: "wait", step: kept.lane._tag, at: kept.events.length, why: waiting } satisfies Next;
     return yield* answer(t, kept);

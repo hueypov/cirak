@@ -104,8 +104,9 @@ Its answer is one line of JSON from `cirak next` (or `cirak failed: …`). Act o
   takes the work as it is to the checks (`cirak approve --issue <N>`). Resume only runs the builder again.
 - **Closing a lane** — when the owner says to close, drop or stop a lane for good (a split, a change of mind), ask why
   if they didn't say, then run `cirak close --issue <N> --why "<their reason>"`. It works at any step before the end,
-  posts the reason on the issue, closes the issue as not planned, and leaves the branch and any PR as they are. If the
-  owner wants a fresh lane on the same issue later, add `--keep-issue`.
+  posts the reason on the issue, closes the issue as not planned, and leaves the branch and any PR as they are.
+  Closing removes the step folders; commits already saved on the lane stay at `refs/cirak/lane/<N>`. If the owner wants
+  a fresh lane on the same issue later, add `--keep-issue`.
 - **nobody** — report the result in one line (merged, or closed and why) with the issue link.
 - **cirak failed** — show the error line and stop.
 

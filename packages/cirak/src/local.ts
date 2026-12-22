@@ -306,16 +306,39 @@ const guard = (root: string, at: string): void => {
   must(at, "config", "--worktree", "remote.origin.pushurl", NO_PUSH);
 };
 
-/** Removes every step worktree of one issue, and the refs kept for it. Run when its lane is finished. */
-export const sweep = (root: string, repo: Repo, issue: number, pr: number | null): number => {
+/**
+ * The step folders of one issue on disk now, as paths. Only `<step>-<n>` may follow the issue's stem: issue 1 of `o/r`
+ * must not match the folders of a project called `o/r-1`.
+ */
+export const stepFolders = (repo: Repo, issue: number): ReadonlyArray<string> => {
+  if (!existsSync(workRoot())) return [];
+  const stem = stemOf(repo, issue);
+  return readdirSync(workRoot())
+    .filter((name) => name.startsWith(stem) && /^[a-z]+-\d+$/.test(name.slice(stem.length)))
+    .map((name) => join(workRoot(), name));
+};
+
+/**
+ * Removes every step folder of one issue, and the refs kept for it. Run when its lane has ended. `saved: "keep"` leaves
+ * the lane's own ref, which may be the only copy of work that was never pushed. As tea does (`leaveTree`): git's remove,
+ * then the folder itself, since git refuses one it no longer lists. A folder that cannot go does not stop the others;
+ * `stepFolders` still names it. Answers how many went.
+ */
+export const sweep = (root: string, repo: Repo, issue: number, pr: number | null, saved: "drop" | "keep" = "drop"): number => {
   if (pr !== null) git(root, "update-ref", "-d", `refs/cirak/pr/${pr}`);
-  git(root, "update-ref", "-d", `refs/cirak/lane/${issue}`);
+  if (saved === "drop") git(root, "update-ref", "-d", laneRef(issue));
   git(root, "update-ref", "-d", rulesRef(issue));
-  if (!existsSync(workRoot())) return 0;
-  const gone = readdirSync(workRoot()).filter((name) => name.startsWith(stemOf(repo, issue)));
-  stopLeftIn(gone.map((name) => join(workRoot(), name)));
-  for (const name of gone) git(root, "worktree", "remove", "--force", join(workRoot(), name));
+  const folders = stepFolders(repo, issue);
+  stopLeftIn(folders);
+  for (const at of folders) {
+    git(root, "worktree", "remove", "--force", at);
+    try {
+      rmSync(at, { recursive: true, force: true });
+    } catch {
+      // Still on disk, so `stepFolders` names it.
+    }
+  }
   git(root, "worktree", "prune");
   unguardGone();
-  return gone.length;
+  return folders.length - stepFolders(repo, issue).length;
 };
