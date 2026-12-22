@@ -1445,7 +1445,7 @@ const answer = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, St
         const info = yield* forge.issue(t.repo, t.issue);
         const store = yield* Store;
         const attempt = randomUUID();
-        // A takeover can land during the issue read. Leases change under this lock, so only the holder assigns.
+        // A takeover can land during the issue read. The lane changes hands under this lock, so only the holder assigns.
         yield* store.exclusive(t.repo, t.issue, guard.pipe(
           Effect.andThen(store.assign(t.repo, t.issue, kept, { attempt, ...fingerprint(info) })),
         ));

@@ -50,7 +50,7 @@ export class StoreError extends Schema.TaggedError<StoreError>()("StoreError", {
 export class Store extends Context.Service<
   Store,
   {
-    /** Serialize draft acceptance with other writers and lease changes on this lane. */
+    /** Serialize draft acceptance with other writers and changes of the lane's holder. A holder's renewal does not wait. */
     readonly exclusive: <A, E, R>(repo: Repo, issue: number, work: Effect.Effect<A, E, R>) => Effect.Effect<A, E | StoreError, R>;
     readonly read: (repo: Repo, issue: number, rules: Rules) => Effect.Effect<Kept, StoreError>;
     /** Supersede the previous child without counting an assignment as a completed step. */
@@ -352,7 +352,16 @@ const make = (exclusive: Store["Service"]["exclusive"]) => Effect.gen(function* 
 
   return Store.of({
     read, assign, append, spend, spent, rate, ratings, lanes, history, writes, wrote, lease, exclusive,
-    hold: (repo, issue, next, rev) => exclusive(repo, issue, hold(repo, issue, next, rev)),
+    // Only a change of hands waits its turn on the lane. A renewal keeps holder and fence, so it cannot invalidate the
+    // accept step that may hold the lock right now. `hold` still refuses it if the lease moved past `rev`.
+    hold: (repo, issue, next, rev) =>
+      lease(repo, issue).pipe(
+        Effect.flatMap(({ lease: now }) =>
+          now !== null && now.holder === next.holder && now.fence === next.fence
+            ? hold(repo, issue, next, rev)
+            : exclusive(repo, issue, hold(repo, issue, next, rev)),
+        ),
+      ),
   });
 });
 
