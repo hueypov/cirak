@@ -119,7 +119,7 @@ that is still running.
 ## Owner commands at any time
 
 - "status #N": `cirak status --issue <N>`, then one line: the step, the last event, and `cost.usd` (what its runs
-  spent so far, at list price).
+  spent so far, at list price). Count the entries in `cost.runs` whose `usd` is null, and give that number beside it.
 - "use <model> for #N's <step>": not built yet; say so, and point at `.cirak.toml` `[agents.<step>]`.
 - "<K> is noise" / "<K> is right" about a review finding (the numbers in the issue's last review comment):
   `cirak rate --issue <N> --finding <K> --as noise` (or `--as fix`). Say in one line what it answered: the rule, its
@@ -128,7 +128,9 @@ that is still running.
 - "how is çırak doing?" / "report": `cirak report`. Sum it up in a few lines: lanes merged, closed and parked, the
   minutes each lane worked and waited on the owner (`workedMinutes`, `waitedMinutes`; null when there are no times), total
   and per-merge spend, the costliest step, fix rounds and stalls, the rules that found most, mutants that lived at
-  the last mutation step, and any runs off their model.
+  the last mutation step, and any runs off their model. Give `totals.unpriced` beside the total, and a lane's `unpriced`
+  beside that lane's cost. The per-step and per-merge figures hold known prices only: say so when you give one.
+- Whenever you give a cost, say how many runs have no price. The cost leaves those runs out, so it is not the full spend.
 
 ## Rules
 

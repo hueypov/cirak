@@ -13,7 +13,7 @@ import { EntryId, Ledger, Revision } from "@kalfa/ledger";
 import * as SqliteLedger from "@kalfa/ledger/sqlite";
 import { Context, Effect, Layer, Schema, Stream } from "effect";
 import { type Repo, repoText } from "./forge.ts";
-import { apply, Event, fold, type Lane, Refused, replay, type Rules, start } from "./lane.ts";
+import { apply, Event, type Lane, Refused, replay, type Rules, start } from "./lane.ts";
 import type { Lease } from "./lock.ts";
 import { home } from "./home.ts";
 import { Rating } from "./ratings.ts";
@@ -59,6 +59,8 @@ export class Store extends Context.Service<
     readonly lanes: () => Effect.Effect<ReadonlyArray<{ readonly repo: string; readonly issue: number }>, StoreError>;
     /** A lane's events, oldest first, not folded: what `cirak report` reads across repos with other settings. */
     readonly history: (repo: Repo, issue: number) => Effect.Effect<ReadonlyArray<Event>, StoreError>;
+    /** The lane after each of its events, in the order of `history`, replayed as `read` does. Fails when the lane does not fold. */
+    readonly trail: (repo: Repo, issue: number, rules: Rules) => Effect.Effect<ReadonlyArray<Lane>, StoreError>;
     /** When each of the lane's events was kept, in milliseconds, in the order of `history`. */
     readonly times: (repo: Repo, issue: number) => Effect.Effect<ReadonlyArray<number>, StoreError>;
     /** The lease on the issue's lane (lock.ts), and the revision it was read at. */
@@ -132,15 +134,21 @@ function* alternatives(current: Rules) {
   }
 }
 
+/** The lane after each event, each replayed under its own rules. */
+const trailOf = (events: ReadonlyArray<Event>, rulesAt: (index: number) => Rules): ReadonlyArray<Lane> => {
+  let lane = start;
+  return events.map((event, index) => (lane = replay(lane, event, rulesAt(index))));
+};
+
 /** Only old streams need inference. One set of rules must explain the entire history. */
 const recover = (events: ReadonlyArray<Event>, current: Rules) => {
   try {
-    return { lane: fold(events, current), rules: current };
+    return { trail: trailOf(events, () => current), rules: current };
   } catch (original) {
     if (!(original instanceof Refused)) throw original;
     for (const rules of alternatives(current)) {
       try {
-        return { lane: fold(events, rules), rules };
+        return { trail: trailOf(events, () => rules), rules };
       } catch (error) {
         if (!(error instanceof Refused)) throw error;
       }
@@ -152,7 +160,8 @@ const recover = (events: ReadonlyArray<Event>, current: Rules) => {
 const make = Effect.gen(function* () {
   const ledger = yield* Ledger;
 
-  const read: Store["Service"]["read"] = (repo, issue, rules) =>
+  /** A lane's events and the lane after each, under the rules saved beside them. `legacyRules`: the rules found for a lane that saved none. */
+  const replayed = (repo: Repo, issue: number, rules: Rules) =>
     ledger.read(streamOf(repo, issue), Revision.make(0)).pipe(
       Stream.runCollect,
       Effect.mapError((e) => new StoreError({ why: `could not read the lane: ${e._tag}` })),
@@ -166,20 +175,31 @@ const make = Effect.gen(function* () {
             const first = settings.findIndex((entry) => entry.rules !== undefined);
             if (first === -1 && events.length > 0) {
               const recovered = recover(events, rules);
-              return { lane: recovered.lane, events, revision, [legacy]: recovered.rules };
+              return { trail: recovered.trail, events, revision, legacyRules: recovered.rules };
             }
             const prefix = settings[first]?.prefixRules;
-            const lane = events.reduce<Lane>((at, event, index) => {
+            const trail = trailOf(events, (index) => {
               const saved = index < first ? prefix : settings[index]!.rules;
               if (!saved) throw new Error("missing recorded lane rules");
-              return replay(at, event, saved);
-            }, start);
-            return { lane, events, revision };
+              return saved;
+            });
+            return { trail, events, revision, legacyRules: null };
           },
           catch: (e) => new StoreError({ why: `the lane on the ledger does not fold: ${e instanceof Error ? e.message : e}` }),
         }),
       ),
     );
+
+  const read: Store["Service"]["read"] = (repo, issue, rules) =>
+    replayed(repo, issue, rules).pipe(
+      Effect.map(({ trail, events, revision, legacyRules }) => ({
+        lane: trail.at(-1) ?? start,
+        events,
+        revision,
+        ...(legacyRules && { [legacy]: legacyRules }),
+      })),
+    );
+  const trail: Store["Service"]["trail"] = (repo, issue, rules) => replayed(repo, issue, rules).pipe(Effect.map((r) => r.trail));
 
   const append: Store["Service"]["append"] = (repo, issue, kept, event, rules) =>
     Effect.gen(function* () {
@@ -316,7 +336,7 @@ const make = Effect.gen(function* () {
         Effect.mapError((e) => new StoreError({ why: e._tag === "RevisionConflict" || e._tag === "IdReused" ? "another operator took the lane at the same moment" : `could not keep the lock: ${e._tag}` })),
       );
 
-  return Store.of({ read, append, spend, spent, rate, ratings, lanes, history, times, writes, wrote, lease, hold });
+  return Store.of({ read, append, spend, spent, rate, ratings, lanes, history, trail, times, writes, wrote, lease, hold });
 });
 
 /** The store over whatever Ledger is given: the memory ledger in tests. */

@@ -1,8 +1,8 @@
 /**
- * `cirak report`: every lane on the ledger at a glance, for the chat to sum up. Read from the events and spends, not
- * from folded lanes, since each repo folds with its own settings. Pure: the store hands it what it kept.
+ * `cirak report`: every lane on the ledger at a glance, for the chat to sum up. Read from the events, the spends, and
+ * the lane after each event, which the store replays under the settings saved with it. Pure: the store hands it these.
  */
-import { type Event, isOwners } from "./lane.ts";
+import { type Event, isOwners, type Lane } from "./lane.ts";
 import { foundOf, mergedOf, modeOf, type Mode, NONE, type Rating, talliesOf } from "./ratings.ts";
 import type { Spend } from "./store.ts";
 
@@ -13,19 +13,46 @@ export type LaneFacts = {
   readonly spends: ReadonlyArray<Spend>;
   /** When each event was kept, in milliseconds, in the order of `events`. */
   readonly at?: ReadonlyArray<number>;
+  /** The lane after each event, in the order of `events`; null or missing when it does not replay. */
+  readonly trail?: ReadonlyArray<Lane> | null;
 };
 
-/** Where a lane ended up, read from its last deciding event. */
+/** Where a lane ended up. */
 export type Outcome = "merged" | "closed" | "parked" | "open";
 
 const ROUND_STARTS: ReadonlySet<Event["_tag"]> = new Set(["ChecksFailed", "ReviewFailed", "MainConflicts", "CiFailed", "FilesPutBack"]);
 
-const outcomeOf = (events: ReadonlyArray<Event>): Outcome => {
-  const last = events.findLast((e) => e._tag === "Merged" || e._tag === "NotActionable" || e._tag === "Stuck" || e._tag === "Resumed");
-  if (last?._tag === "Merged") return "merged";
-  if (last?._tag === "NotActionable") return "closed";
-  if (last?._tag === "Stuck" && events.at(-1)?._tag === "Stuck") return "parked";
-  return "open";
+/** How a lane ended, why it parked each time, and how many of those stops were fixing that ended without passing. */
+type Ending = { readonly outcome: Outcome; readonly parks: ReadonlyArray<string>; readonly stalls: number };
+
+/** For a lane that does not replay: its last deciding event, and the stops saved as `Stuck`. */
+const endingFromEvents = (events: ReadonlyArray<Event>): Ending => {
+  const parks = events.flatMap((e) => (e._tag === "Stuck" ? [e.reason] : []));
+  const last = events.findLast(
+    (e) => e._tag === "Merged" || e._tag === "NotActionable" || e._tag === "ClosedByOwner" || e._tag === "Stuck" || e._tag === "Resumed",
+  );
+  const outcome = (): Outcome => {
+    if (last?._tag === "Merged") return "merged";
+    if (last?._tag === "NotActionable" || last?._tag === "ClosedByOwner") return "closed";
+    return events.at(-1)?._tag === "Stuck" ? "parked" : "open";
+  };
+  return { outcome: outcome(), parks, stalls: parks.filter((p) => p.startsWith("fixing has stalled")).length };
+};
+
+/**
+ * From the replayed lane. Any event on a parked lane moves it on, so each Parked state is one stop. A stop for spent
+ * rounds or stalled fixing carries `stop`; one on a conflict with main has none, but nothing else parks on that event.
+ */
+const endingFromTrail = (events: ReadonlyArray<Event>, trail: ReadonlyArray<Lane>): Ending => {
+  const stops = trail.flatMap((lane, i) =>
+    lane._tag === "Parked" ? [{ reason: lane.reason, stalled: lane.stop !== undefined || events[i]?._tag === "MainConflicts" }] : [],
+  );
+  const last = trail.at(-1)?._tag;
+  return {
+    outcome: last === "Done" ? "merged" : last === "Closed" ? "closed" : last === "Parked" ? "parked" : "open",
+    parks: stops.map((s) => s.reason),
+    stalls: stops.filter((s) => s.stalled).length,
+  };
 };
 
 const MINUTE = 60_000;
@@ -55,6 +82,9 @@ const byStep = (spends: ReadonlyArray<Spend>): Record<string, number> => {
   return Object.fromEntries(Object.entries(sums).map(([step, usd]) => [step, cents(usd)]));
 };
 
+/** The runs with no known price. A run priced at $0 is not one. */
+const unpricedOf = (spends: ReadonlyArray<Spend>): number => spends.filter((s) => s.usd === null).length;
+
 /** A model's name without its provider: logs say "claude-opus-5-5", settings "claude:claude-opus-5-5". */
 const bare = (model: string) => model.slice(model.indexOf(":") + 1);
 
@@ -65,10 +95,14 @@ export type Overview = {
     readonly closed: number;
     readonly parked: number;
     readonly open: number;
+    /** The sum of the known prices. */
     readonly usd: number;
+    /** Runs with no known price, which `usd` leaves out. */
+    readonly unpriced: number;
     readonly usdPerMerged: number | null;
     readonly byStep: Record<string, number>;
     readonly fixRounds: number;
+    /** Stops where the fix rounds were spent or fixing stalled, also those the owner has since moved on from. */
     readonly stalls: number;
     /** Mutants no test caught, at each lane's last passing checks: advice only. */
     readonly mutants: number;
@@ -79,6 +113,7 @@ export type Overview = {
     readonly workedMinutes: number | null;
     readonly waitedMinutes: number | null;
     readonly usd: number;
+    readonly unpriced: number;
     readonly byStep: Record<string, number>;
     readonly fixRounds: number;
     readonly stalls: number;
@@ -111,15 +146,16 @@ export const overviewOf = (
 ): Overview => {
   const rows = lanes.map((l) => {
     const usd = l.spends.reduce((sum, s) => sum + (s.usd ?? 0), 0);
-    const parks = l.events.flatMap((e) => (e._tag === "Stuck" ? [e.reason] : []));
+    const { outcome, parks, stalls } = l.trail ? endingFromTrail(l.events, l.trail) : endingFromEvents(l.events);
     return {
       lane: `${l.repo}#${l.issue}`,
-      outcome: outcomeOf(l.events),
+      outcome,
       ...minutesOf(l),
       usd: cents(usd),
+      unpriced: unpricedOf(l.spends),
       byStep: byStep(l.spends),
       fixRounds: l.events.filter((e) => ROUND_STARTS.has(e._tag)).length,
-      stalls: parks.filter((p) => p.startsWith("fixing has stalled")).length,
+      stalls,
       mutants: (() => {
         const last = l.events.findLast((e) => e._tag === "Mutated");
         return last?._tag === "Mutated" ? last.survived.length + last.known : 0;
@@ -156,6 +192,7 @@ export const overviewOf = (
       parked: rows.filter((r) => r.outcome === "parked").length,
       open: rows.filter((r) => r.outcome === "open").length,
       usd: cents(usd),
+      unpriced: rows.reduce((sum, r) => sum + r.unpriced, 0),
       usdPerMerged: merged.length ? cents(merged.reduce((sum, r) => sum + r.usd, 0) / merged.length) : null,
       byStep: byStep(lanes.flatMap((l) => l.spends)),
       fixRounds: rows.reduce((sum, r) => sum + r.fixRounds, 0),

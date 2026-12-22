@@ -1933,7 +1933,10 @@ export const report = (config: Config) =>
       Effect.gen(function* () {
         const [owner = "", name = ""] = l.repo.split("/");
         const repo = { owner, name };
-        return { ...l, events: yield* store.history(repo, l.issue), at: yield* store.times(repo, l.issue), spends: yield* store.spent(repo, l.issue) };
+        const events = yield* store.history(repo, l.issue);
+        // An old lane that no longer replays is still listed, read from its events alone.
+        const trail = yield* store.trail(repo, l.issue, rulesOf(config)).pipe(Effect.catchTag("StoreError", () => Effect.succeed(null)));
+        return { ...l, events, trail, at: yield* store.times(repo, l.issue), spends: yield* store.spent(repo, l.issue) };
       }),
     );
     const repos = [...new Set(lanes.map((l) => l.repo))];
