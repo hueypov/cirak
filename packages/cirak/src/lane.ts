@@ -372,8 +372,9 @@ export type Open = { readonly from: Fault["from"]; readonly open: number };
 export type Opens = ReadonlyArray<Open>;
 
 /**
- * The stall rule, tea's: fixing goes on while what is open keeps reaching a new lowest. It stops when the last two
- * rounds from the same place (checks, review or main) both failed to go below the lowest before them. Pure.
+ * The stall rule, çırak's own (decision 0003): fixing goes on while what is open keeps reaching a new lowest. It stops
+ * when the last two rounds from the same place (checks, review or main) both failed to go below the lowest before them.
+ * Pure.
  */
 export const stalled = (opens: Opens): boolean => {
   const last = opens.at(-1);
