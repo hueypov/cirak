@@ -304,6 +304,10 @@ type Answer = { readonly event: Event } | { readonly refused: string };
 
 const doesNotFit = (e: unknown): Answer => ({ refused: `the form does not fit: ${e instanceof Error ? e.message : String(e)}` });
 
+/** Refuses a trimmed reason of several lines: it goes into the lane's history and the issue comment as one line. */
+const severalLines = (why: string | undefined): { readonly refused: string } | null =>
+  why && /[\r\n]/.test(why) ? { refused: "the reason must be one line, with no line breaks" } : null;
+
 /** The lane's event for a triage form, or why it is refused. Pure. */
 export const eventOfTriage = (form: unknown, others: ReadonlyArray<IssueLine>): Answer => {
   let read: typeof Triage.Type;
@@ -330,6 +334,8 @@ export const eventOfTriage = (form: unknown, others: ReadonlyArray<IssueLine>): 
       const same = others.find((o) => o.number === read.duplicateOf);
       if (!same) return { refused: read.duplicateOf === null ? "a duplicate needs duplicateOf" : `#${read.duplicateOf} is not one of the other issues listed` };
       const why = read.reason?.trim();
+      const refusal = severalLines(why);
+      if (refusal) return refusal;
       return { event: { _tag: "NotActionable", rule: "duplicate", reason: `duplicate of #${same.number} (${same.title})${why ? `: ${why}` : ""}` } };
     }
     case "no": {
@@ -338,6 +344,8 @@ export const eventOfTriage = (form: unknown, others: ReadonlyArray<IssueLine>): 
       const rule = read.rule as NoRule;
       const why = read.reason?.trim();
       if (!why) return { refused: 'say in one line why it is a "no"' };
+      const refusal = severalLines(why);
+      if (refusal) return refusal;
       return { event: { _tag: "NotActionable", rule, reason: `${opensOf(rule)}. ${why}` } };
     }
   }

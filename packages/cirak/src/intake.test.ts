@@ -40,6 +40,13 @@ describe("eventOfTriage", () => {
     expect(triage({ answer: "no", rule: "not_work", reason: " " })).toHaveProperty("refused");
   });
 
+  it.each(["\n", "\r\n", "\r"])("takes a no's reason only in one line (%j)", (br) => {
+    expect(triage({ answer: "no", rule: "already_fixed", reason: `#12 did it${br}and #13 too` })).toEqual({ refused: expect.stringContaining("one line") });
+    expect(triage({ answer: "no", rule: "already_fixed", reason: `${br}#12 did it${br}` })).toEqual({
+      event: { _tag: "NotActionable", rule: "already_fixed", reason: "superseded: already fixed on the default branch. #12 did it" },
+    });
+  });
+
   it("takes an ask only with its question and at least two options", () => {
     expect(triage({ answer: "ask", question: "Who are the users?", options: ["cooks", " shops ", ""] })).toEqual({
       event: { _tag: "Asked", question: "Who are the users?", options: ["cooks", "shops"] },
@@ -67,6 +74,19 @@ describe("duplicates", () => {
     expect(triage({ answer: "duplicate", reason: null, duplicateOf: 9 })).toHaveProperty("refused");
     expect(triage({ answer: "duplicate", reason: null, duplicateOf: null })).toHaveProperty("refused");
     expect(triage({ answer: "no", rule: "duplicate", reason: "x" })).toHaveProperty("refused");
+  });
+
+  it.each(["\n", "\r\n", "\r"])("takes a duplicate's reason only in one line (%j)", (br) => {
+    expect(triage({ answer: "duplicate", reason: `same change${br}same files`, duplicateOf: 5 })).toEqual({ refused: expect.stringContaining("one line") });
+    expect(triage({ answer: "duplicate", reason: `${br}same change${br}`, duplicateOf: 5 })).toEqual({
+      event: { _tag: "NotActionable", rule: "duplicate", reason: "duplicate of #5 (Match names too): same change" },
+    });
+  });
+
+  it("takes a duplicate with no reason, naming only the other issue", () => {
+    expect(triage({ answer: "duplicate", reason: null, duplicateOf: 5 })).toEqual({
+      event: { _tag: "NotActionable", rule: "duplicate", reason: "duplicate of #5 (Match names too)" },
+    });
   });
 });
 
