@@ -95,9 +95,14 @@ Its answer is one line of JSON from `cirak next` (or `cirak failed: …`). Act o
   Plain `cirak resume` is refused here. Use `cirak resume --recheck --issue <N>` only when the fault was outside the
   work (main was red, a check was wrong): it runs the checks again and adds no fix round.
 - **person, step Parked, any other** — say why it stopped (`ask`) in one line and what would unblock it. When the owner says
-  resume (after fixing what they needed to), run `cirak resume --issue <N>` and continue the operator. If what
-  they fixed was outside the work — main was red, or a check in `.cirak.toml` was wrong — use
-  `cirak resume --recheck --issue <N>`, so the checks run again before any fix round.
+  resume (after fixing what they needed to), look at `lane.from._tag` in `cirak status --issue <N>`, the step it parked
+  from. Run the matching resume and continue the operator:
+  - From Build: `cirak resume --issue <N>`, also after a fix outside the work, so the builder does the job. Add
+    `--recheck` only when the finished work is already committed on `refs/cirak/lane/<N>`, for example after the owner
+    fixed it by hand. That counts the build as done and goes to the checks with no builder run. The checks read that
+    commit, not the builder's folder.
+  - From any other step: `cirak resume --issue <N>`. If what they fixed was outside the work — main was red, or a check
+    in `.cirak.toml` was wrong — use `cirak resume --recheck --issue <N>`, so the checks run again before any fix round.
   Parked on mutants the writer missed: the owner may instead say ok/approve, which lets them live and goes on to
   review (`cirak approve --issue <N>`). Resume only sends the same mutants back to the writer.
   Parked because the builder changed nothing (what the task asks was already built): the owner may say go on, which

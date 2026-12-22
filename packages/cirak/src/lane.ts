@@ -305,7 +305,7 @@ export const Event = Schema.Union([
   Schema.TaggedStruct("BuiltNothing", { says: Text }),
   /** The owner says go on with the work as it is, after BuiltNothing: the build counts as done, and code's checks still run (tea machine.ts:887). */
   Schema.TaggedStruct("WentOn", {}),
-  /** `recheck`: the person fixed what was outside the PR (main, a check); run the checks again before anything else. */
+  /** `recheck`: the person fixed what was outside the PR (main, a check), or finished a parked build by hand; run the checks again before anything else. From Build it counts the build as done. */
   Schema.TaggedStruct("Resumed", { recheck: Schema.optionalKey(Schema.Boolean) }),
   /** The owner takes the work as it is, at a stop where a review failed and the checks had passed. */
   Schema.TaggedStruct("TakenAsIs", {}),
@@ -700,6 +700,10 @@ const fix = (lane: LoopFrom, problem: Fault, rules: Rules, stop: Stop | null): L
 
 type Parked = Extract<Lane, { _tag: "Parked" }>;
 
+/** The work on the lane taken as this build's, with no builder run: on to the checks a finished build reaches. */
+const asBuilt = (lane: Extract<Lane, { _tag: "Build" }>, rules: Rules): Lane =>
+  apply(lane, lane.task === buildsOf(lane.brief) - 1 ? { _tag: "Built" } : { _tag: "TaskBuilt" }, rules);
+
 /** The fix round a stop holds back; null when the lane did not park at one. */
 const heldFix = (lane: Parked): Extract<Lane, { _tag: "Fix" }> | null => {
   if (lane.stop === undefined) return null;
@@ -1036,8 +1040,7 @@ const transition = (lane: Lane, event: Event, rules: Rules, legacyFoundIds: bool
         return { ...loop, _tag: "Review" };
       }
       // Parked because the builder changed nothing: the owner may go on with the work as it is (tea).
-      if (event._tag === "WentOn" && lane.goOn === true && from._tag === "Build")
-        return apply(from, from.task === buildsOf(from.brief) - 1 ? { _tag: "Built" } : { _tag: "TaskBuilt" }, rules);
+      if (event._tag === "WentOn" && lane.goOn === true && from._tag === "Build") return asBuilt(from, rules);
       const held = heldFix(lane);
       if (event._tag === "TakenAsIs" && held !== null && lane.stop?.mergeable) return { ...checkAgain(held), taken: lane.stop.sha };
       // One fix round on the work already there, with no test writer: the cut spends any rounds a stall left.
@@ -1046,6 +1049,8 @@ const transition = (lane: Lane, event: Event, rules: Rules, legacyFoundIds: bool
       if (event._tag !== "Resumed") return refuse();
       // The files the owner sent back are not back yet: a recheck may not skip that, or the checks run on the changed tests.
       if (event.recheck !== true || from._tag === "PutBack") return from;
+      // Parked from Build: the person finished the work by hand, so no builder runs again.
+      if (from._tag === "Build") return asBuilt(from, rules);
       // Parked from TestFindings has no top-level round; the fix round under it does (tea-style recheck).
       if (from._tag === "TestFindings") return checkAgain(from.fixing);
       return "round" in from ? stillTaken({ pr: null, task: null, ...from }) : refuse();
