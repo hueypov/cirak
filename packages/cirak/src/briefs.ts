@@ -192,8 +192,11 @@ type FixLane = PromptLane<"Fix">;
 
 const ownTests = (lane: FixLane) => (lane.brief.small ? ` ${OWN_TESTS}` : "");
 
+/** For the rounds `cirak fixed` takes with no new commit (work.ts, `fixed`). */
+const NOTHING_LEFT = "If nothing is left to fix, commit nothing, and report as below.";
+
 const CUT =
-  "\n\nThe owner cut the scope since: the last owner decision says what is out, and the done-when list is what is left. Leave what was cut alone. If nothing is left to fix, commit nothing, and report as below.";
+  `\n\nThe owner cut the scope since: the last owner decision says what is out, and the done-when list is what is left. Leave what was cut alone. ${NOTHING_LEFT}`;
 
 const problemOf = (problem: Problem): string => {
   switch (problem.from) {
@@ -212,7 +215,7 @@ const problemOf = (problem: Problem): string => {
     case "owner":
       return `The last round changed files the test writer wrote, and the owner sent that back. Code put these back as they were before that round:\n${list(problem.files)}\n\nThe owner's note:\n\n> ${problem.note.replace(/\n/g, "\n> ")}\n\nThe rest of that round's work is in your copy. Make the checks pass with those files as they are now.${
         problem.last === null ? "" : `\n\nThis is what that round was fixing. Its work may have closed some of it; close the rest:\n\n${problemOf(problem.last)}`
-      }`;
+      }\n\n${NOTHING_LEFT}`;
   }
 };
 

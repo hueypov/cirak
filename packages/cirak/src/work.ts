@@ -1711,8 +1711,9 @@ export const fixed = (t: Target, at: string, report: Report) =>
     if (dirty.length > 0) return yield* refuse(`commit your changes first:\n${dirty.join("\n")}`);
     const tip = yield* gitOr(() => tipOf(t.root, homeOf(t, lane.pr)));
     const head = yield* gitOr(() => headOf(at));
-    // After the owner cut the scope, what is left may already be done.
-    if (head === tip && !lane.cut) return yield* refuse("nothing new is committed on top of the lane");
+    // After the owner cut the scope, or code put the test writer's files back, what is left may already be done.
+    const mayBeDone = lane.cut === true || lane.problem.from === "owner";
+    if (head === tip && !mayBeDone) return yield* refuse("nothing new is committed on top of the lane");
     if (!(yield* gitOr(() => contains(at, tip))))
       return yield* refuse(
         `your copy does not have the lane's head ${short(tip)}: run \`git rebase ${laneRef(t.issue)}\`, then again`,
