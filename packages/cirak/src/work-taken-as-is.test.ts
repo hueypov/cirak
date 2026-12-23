@@ -40,7 +40,7 @@ vi.mock("./local.ts", async (importOriginal) => ({
 }));
 vi.mock("./check.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./check.ts")>()),
-  checkAt: (_root: string, sha: string) => {
+  checkAt: async (_root: string, sha: string) => {
     world.checked.push(sha);
     return { _tag: "Green" };
   },

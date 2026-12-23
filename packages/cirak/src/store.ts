@@ -344,11 +344,14 @@ export const testLayer = Layer.effect(Store, make);
 
 export { home } from "./home.ts";
 
+/** How long a read or write waits while another command writes the file, in milliseconds. */
+const BUSY_MS = 5_000;
+
 /** The store on this machine's SQLite file. The file stays open for the process. */
 export const layer = Layer.unwrap(
   Effect.sync(() => {
     mkdirSync(home(), { recursive: true });
-    const db = new DatabaseSync(join(home(), "ledger.db"));
+    const db = new DatabaseSync(join(home(), "ledger.db"), { timeout: BUSY_MS });
     return Layer.effect(Store, make).pipe(Layer.provide(SqliteLedger.layer(SqliteLedger.fromNodeSqlite(db))));
   }),
 );

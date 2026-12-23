@@ -2,11 +2,11 @@
  * What the commands do with a lane: move it by one event and tell GitHub, run the code steps, and say what is next.
  * `next` runs every code step (checks, merge) itself and stops only where an agent or a person must act.
  */
-import { Effect, Fiber } from "effect";
-import { CODE_TTL, claimOf, holds, lostWhy, WAIT_TTL } from "./lock.ts";
+import { Cause, Effect, Fiber } from "effect";
+import { CODE_TTL, claimOf, holds, isOwn, lostWhy, WAIT_TTL } from "./lock.ts";
 import { once } from "./writes.ts";
 import { type AgentLane, briefOf, followUpOf } from "./briefs.ts";
-import { checkAt, testsAt, testsIn, withCopy } from "./check.ts";
+import { checkAt, testsAt, testsIn, waitFor, withCopy } from "./check.ts";
 import { writtenFiles } from "./tests.ts";
 import { mutantsForm, mutantsPrompt, mutateIn, readAnswered, spansOf } from "./mutation.ts";
 import { mutantText, placeIn } from "./mutant.ts";
@@ -595,7 +595,12 @@ const runLean = (
     asks,
   ).pipe(Effect.map((ran) => ("value" in ran ? ran.value : ran.stuck)));
 
-const tryOr = <A>(f: () => A) => Effect.try({ try: f, catch: (e) => (e instanceof Error ? e.message : String(e)) });
+/**
+ * Runs `f`, a step's short git work, which blocks the process. It yields first, so a lock renewal that is due runs
+ * between two of these: a row of them on a slow machine could otherwise outlast the lock.
+ */
+const tryOr = <A>(f: () => A) =>
+  Effect.yieldNow.pipe(Effect.andThen(Effect.try({ try: f, catch: (e) => (e instanceof Error ? e.message : String(e)) })));
 
 /** The review, run lean: pack, gate, one reviewer (tea runs one; a focus is only an option there), its form as the lane's event. */
 const review = (t: Target, lane: Extract<Lane, { _tag: "Review" }>, issue: Ticket, events: ReadonlyArray<Event>) =>
@@ -827,7 +832,7 @@ const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, S
           break;
       }
       const head = caught.head;
-      const result = checkAt(t.root, head, t.config);
+      const result = yield* waitFor((stop) => checkAt(t.root, head, t.config, stop));
       switch (result._tag) {
         case "Green":
           return yield* move(t, kept, { _tag: "ChecksPassed", sha: head });
@@ -1054,7 +1059,7 @@ const reviewExam = (t: Target, lane: Extract<Lane, { _tag: "ExamReview" }>, issu
     if (pr.state !== "open") return { _tag: "Stuck", reason: `the rule changes' PR #${lane.pr} is ${pr.state}` } satisfies Event;
     if (pr.head !== lane.sha)
       return { _tag: "Stuck", reason: `the rule changes' PR #${lane.pr} is at ${short(pr.head)}, not ${short(lane.sha)} where the writer left it. Someone changed it; resume once it is back.` } satisfies Event;
-    const checked = checkAt(t.root, lane.sha, t.config);
+    const checked = yield* waitFor((stop) => checkAt(t.root, lane.sha, t.config, stop));
     if (checked._tag === "Red") return { _tag: "ExamRedo", note: `the checks failed on the rule changes:\n${checked.output}` } satisfies Event;
     if (checked._tag === "MainRed") return { _tag: "Stuck", reason: `main is already red: ${checked.name} fails on the default branch too.\n\n${checked.output}` } satisfies Event;
     if (checked._tag === "Broken") return { _tag: "Stuck", reason: checked.why } satisfies Event;
@@ -1217,7 +1222,7 @@ const writeTests = (t: Target, lane: Extract<Lane, { _tag: "Tests" }>, issue: Ti
             ...drafted.files,
           ];
     const sha = yield* tryOr(() => commitFiles(t.root, base, carried, `Tests for #${t.issue}, written first\n\nOne test per property of the plan, by çırak's test writer.${saidOf(drafted)}`));
-    const tested = testsAt(t.root, sha, t.config);
+    const tested = yield* waitFor((stop) => testsAt(t.root, sha, t.config, stop));
     if (tested._tag === "Broken") return { _tag: "Stuck", reason: `could not run the tests on the default branch: ${tested.why}` } satisfies Event;
     const read = readRun(lane.brief.properties, drafted, resultsOf(tested.report, drafted.tests));
     // Carry forward every file from an owner redo, so a broken retry still shows their text on the next prompt.
@@ -1294,7 +1299,7 @@ const testFindings = (t: Target, lane: Extract<Lane, { _tag: "TestFindings" }>, 
     if ("stuck" in ran) return ran.stuck;
     const drafted = ran.value;
     const sha = yield* tryOr(() => commitFiles(t.root, base, drafted.files, `Tests for the review's findings on #${t.issue}\n\nOne test per finding, by çırak's test writer, before the fix.${saidOf(drafted)}`));
-    const tested = testsAt(t.root, sha, t.config);
+    const tested = yield* waitFor((stop) => testsAt(t.root, sha, t.config, stop));
     if (tested._tag === "Broken") return { _tag: "Stuck", reason: `could not run the tests on the lane: ${tested.why}` } satisfies Event;
     const read = readRun(properties, drafted, resultsOf(tested.report, drafted.tests));
     // Carry forward every findings file already on the lane (as TestsWritten does), so a broken retry cannot drop one.
@@ -1345,7 +1350,12 @@ const mutateAt = (t: Target, lane: Extract<Lane, { _tag: "Mutate" }>, events: Re
     const tests = includedBy(t.config.tests.includes);
     const spans = spansOf(addedLines(diff).filter((a) => !tests(a.path)));
     const none = { found: 0, ignored: 0, ran: 0, killed: 0, compileErrors: 0, survived: [] };
-    const ran = spans.length === 0 ? none : withCopy(t.root, lane.sha, t.config, (copy) => mutateIn(copy, spans, { seed: t.issue, most: t.config.mutation.most }, t.config));
+    const ran =
+      spans.length === 0
+        ? none
+        : yield* waitFor((stop) =>
+            withCopy(t.root, lane.sha, t.config, (copy) => mutateIn(copy, spans, { seed: t.issue, most: t.config.mutation.most }, t.config, stop), stop),
+          );
     if ("_tag" in ran) return { _tag: "Stuck", reason: `the mutation step could not run: ${ran.why}` } satisfies Event;
     if ("broken" in ran) return { _tag: "Stuck", reason: `the mutation step could not run: ${ran.broken}` } satisfies Event;
     const living = livingOf(events);
@@ -1404,8 +1414,8 @@ const answerMutants = (t: Target, lane: Extract<Lane, { _tag: "AnswerMutants" }>
     });
     if (d.tests.length === 0) return answered(lane.sha, []);
     const sha = yield* tryOr(() => commitFiles(t.root, lane.sha, d.files, `Tests that kill mutants for #${t.issue}\n\nBy çırak's test writer, one per mutant that lived.${saidOf(d)}`));
-    const checked = withCopy(t.root, sha, t.config, (copy) => {
-      const tested = testsIn(copy, t.config);
+    const checked = yield* waitFor((stop) => withCopy(t.root, sha, t.config, async (copy) => {
+      const tested = await testsIn(copy, t.config, stop);
       if (tested._tag === "Broken") return { broken: tested.why };
       const green = new Set(
         resultsOf(tested.report, d.tests.map((x) => ({ property: x.mutant, file: x.file, name: x.test })))
@@ -1413,11 +1423,11 @@ const answerMutants = (t: Target, lane: Extract<Lane, { _tag: "AnswerMutants" }>
           .map((r) => r.property),
       );
       const lines = d.tests.map((x) => ({ ...placeIn(x.mutant), text: "" })).map((p) => ({ path: p.file, line: p.line, text: p.text }));
-      const again = mutateIn(copy, spansOf(lines), { seed: t.issue, most: Number.MAX_SAFE_INTEGER }, t.config);
+      const again = await mutateIn(copy, spansOf(lines), { seed: t.issue, most: Number.MAX_SAFE_INTEGER }, t.config, stop);
       if ("broken" in again) return { broken: again.broken };
       const lived = new Set(again.survived.map((m) => m.mutant));
       return { missed: d.tests.filter((x) => !green.has(x.mutant) || lived.has(x.mutant)).map((x) => x.mutant) };
-    });
+    }, stop));
     if ("_tag" in checked) return { _tag: "Stuck", reason: `could not check the writer's tests: ${checked.why}` } satisfies Event;
     if ("broken" in checked) return { _tag: "Stuck", reason: `could not check the writer's tests: ${checked.broken}` } satisfies Event;
     const [first, ...rest] = checked.missed;
@@ -1670,6 +1680,47 @@ const release = (t: Target, id: string) =>
     if (lease?.holder === id) yield* store.hold(t.repo, t.issue, { holder: null, until: 0, fence: lease.fence }, rev);
   });
 
+/** Renews the lease `id` got under `fence`, for `ttl`. Answers false, and writes nothing, once the lease is not its own. */
+const renew = (t: Target, id: string, fence: number, ttl: number) =>
+  Effect.gen(function* () {
+    const store = yield* Store;
+    const { lease, rev } = yield* store.lease(t.repo, t.issue);
+    if (!isOwn(lease, id, fence)) return false;
+    yield* store.hold(t.repo, t.issue, { ...lease, until: Date.now() + ttl }, rev);
+    return true;
+  });
+
+/** Renews the lease every third of `ttl` until it is not `id`'s own. A round that fails says why, and the next one still comes. */
+const keepRenewing = (t: Target, id: string, fence: number, ttl: number) =>
+  Effect.gen(function* () {
+    let own = true;
+    while (own) {
+      yield* Effect.sleep(ttl / 3);
+      own = yield* renew(t, id, fence, ttl).pipe(
+        Effect.catchCause((cause) => {
+          const why = Cause.squash(cause);
+          return Effect.logWarning(`could not renew the lock on issue #${t.issue}'s lane, trying again: ${why instanceof Error ? why.message : String(why)}`).pipe(Effect.as(true));
+        }),
+      );
+    }
+  });
+
+/**
+ * `store`, but it keeps no event once the lease `id` got under `fence` is not its own: another operator has the lane, or
+ * had it. A lease that only ran out still keeps the event, so a finished step is not lost.
+ */
+const whileOwn = (store: Store["Service"], id: string, fence: number): Store["Service"] =>
+  Store.of({
+    ...store,
+    append: (repo, issue, kept, event, rules) =>
+      Effect.gen(function* () {
+        const { lease } = yield* store.lease(repo, issue);
+        if (!isOwn(lease, id, fence))
+          return yield* refuse(`did not keep ${event._tag}: this operator no longer holds issue #${issue}'s lane: ${lostWhy(lease, id, Date.now())}. Stop here.`);
+        return yield* store.append(repo, issue, kept, event, rules);
+      }),
+  });
+
 /** Refused when `id` no longer holds the lane under `fence`: another operator took it, and this one must write nothing more. */
 const stillHolds = (t: Target, id: string, fence: number) =>
   Effect.gen(function* () {
@@ -1680,18 +1731,18 @@ const stillHolds = (t: Target, id: string, fence: number) =>
 
 /**
  * Runs code steps until an agent or a person must act, and says what that is. `operator`: the id of the operator
- * running it, which must hold the lane; null when the owner runs it by hand. While code runs, the lease is renewed every
- * third of its time; when an agent or a person has the step, it is held for as long as they may take.
+ * running it, which must hold the lane; null when the owner runs it by hand. While code runs, the lease lives `ttl`
+ * milliseconds and is renewed every third of that, however long a step's commands take and also after a renewal failed;
+ * when an agent or a person has the step, it is held for as long as they may take. Once another operator took the lane,
+ * no step keeps its event, so none leaves a comment or a label.
  */
-export const next = (t: Target, operator: string | null = null) =>
+export const next = (t: Target, operator: string | null = null, ttl = CODE_TTL) =>
   Effect.gen(function* () {
     const store = yield* Store;
     const forge = yield* Forge;
-    const fence = operator === null ? null : yield* claim(t, operator, false);
-    const renewing =
-      operator === null
-        ? null
-        : yield* Effect.forkChild(Effect.forever(Effect.sleep(CODE_TTL / 3).pipe(Effect.andThen(claim(t, operator, false)))));
+    const fence = operator === null ? null : yield* claim(t, operator, false, ttl);
+    const renewing = operator === null || fence === null ? null : yield* Effect.forkChild(keepRenewing(t, operator, fence, ttl));
+    const own = operator === null || fence === null ? store : whileOwn(store, operator, fence);
     const guard = operator === null || fence === null ? Effect.void : stillHolds(t, operator, fence);
     let kept = yield* store.read(t.repo, t.issue, rulesOf(t.config));
     if (kept.events.length === 0) {
@@ -1702,7 +1753,7 @@ export const next = (t: Target, operator: string | null = null) =>
     let waiting: string | null = null;
     while (moverOf(kept.lane) === "code") {
       yield* guard;
-      const ran = yield* runCode(t, kept, guard);
+      const ran = yield* runCode(t, kept, guard).pipe(Effect.provideService(Store, own));
       if ("waiting" in ran) {
         waiting = ran.waiting;
         break;
@@ -1714,7 +1765,7 @@ export const next = (t: Target, operator: string | null = null) =>
     const mover = moverOf(kept.lane);
     if (mover === "nobody") yield* keepChildSpends(t);
     yield* cleanUp(t, kept.lane);
-    if (operator !== null) yield* mover === "nobody" ? release(t, operator) : claim(t, operator, false, waiting === null ? WAIT_TTL : CODE_TTL);
+    if (operator !== null) yield* mover === "nobody" ? release(t, operator) : claim(t, operator, false, waiting === null ? WAIT_TTL : ttl);
     if (waiting !== null) return { mover: "wait", step: kept.lane._tag, at: kept.events.length, why: waiting } satisfies Next;
     return yield* answer(t, kept);
   });

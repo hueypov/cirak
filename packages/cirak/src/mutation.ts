@@ -14,19 +14,19 @@
  * Stryker is added to the run's throwaway copy with the repo's own package manager, so it finds the repo's vitest;
  * nothing in the project changes. It runs from the copy's root, as tea's does, so its sandbox holds the whole repo.
  */
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Schema } from "effect";
 import { IGNORER } from "./arid.ts";
-import { run } from "./check.ts";
+import { execute, run } from "./check.ts";
 import type { Config } from "./config.ts";
 import type { Added } from "./exam.ts";
 import { type Job, jobsWords } from "./guides.ts";
 import { idOf, type Lives, mutantText, type Survived } from "./mutant.ts";
 import { ownerWords, type Decision, fenced, type Ticket } from "./review.ts";
+import { stopLeftIn } from "./strays.ts";
 import { File, onceEach, type Property, saidLines, testCommandWords, ticketSlot } from "./testwriter.ts";
 import { fillBrief, loadBrief } from "./prompts.ts";
 
@@ -204,8 +204,8 @@ process.stdout.write(JSON.stringify(made.mutants.map((m) => ({ fileName: m.fileN
 
 class Broke extends Error {}
 
-const must = (cwd: string, command: ReadonlyArray<string>, seconds: number, what: string): string => {
-  const done = run(cwd, command, seconds);
+const must = async (cwd: string, command: ReadonlyArray<string>, seconds: number, what: string, stop?: AbortSignal): Promise<string> => {
+  const done = await run(cwd, command, seconds, stop);
   if (!done.ok) throw new Broke(`${what} failed:\n${done.output}`);
   return done.output;
 };
@@ -214,12 +214,13 @@ const must = (cwd: string, command: ReadonlyArray<string>, seconds: number, what
  * Runs the mutation step on `spans` (repo paths) in `copy`, a throwaway copy at the head. `typecheck`: the repo's own,
  * run from the copy's root. Answers what it found, or why it could not run.
  */
-export const mutateIn = (
+export const mutateIn = async (
   at: string,
   spans: ReadonlyArray<Span>,
   ask: { readonly seed: number; readonly most: number },
   config: Config,
-): Ran | { readonly broken: string } => {
+  stop?: AbortSignal,
+): Promise<Ran | { readonly broken: string }> => {
   // The real path: vitest finds the tests of a mutated file by it, and a temp folder is a link on macOS.
   const copy = realpathSync(at);
   const scratch = realpathSync(mkdtempSync(join(tmpdir(), "cirak-mutation-")));
@@ -233,13 +234,14 @@ export const mutateIn = (
     writeFileSync(lister, LIST);
     const made: Array<{ pkg: string; m: Made; file: string }> = [];
     for (const [pkg, mine] of byPackage) {
-      must(pkg, [...addCommand(copy), ...STRYKER], config.within, "adding Stryker");
-      const listed = spawnSync("node", [lister, pkg, JSON.stringify(mine.map((s) => ({ ...s, file: join(copy, s.file) }))), ARID], {
-        cwd: pkg,
-        encoding: "utf8",
-        maxBuffer: 256 * 1024 * 1024,
-      });
-      if (listed.status !== 0) throw new Broke(`listing the mutants failed:\n${listed.stderr.trim().split("\n").slice(-15).join("\n")}`);
+      await must(pkg, [...addCommand(copy), ...STRYKER], config.within, "adding Stryker", stop);
+      const listed = await execute(
+        pkg,
+        ["node", lister, pkg, JSON.stringify(mine.map((s) => ({ ...s, file: join(copy, s.file) }))), ARID],
+        { env: process.env, seconds: null, most: 256 * 1024 * 1024 },
+        stop,
+      );
+      if (listed.ended._tag !== "Exited" || listed.ended.code !== 0) throw new Broke(`listing the mutants failed:\n${listed.stderr.trim().split("\n").slice(-15).join("\n")}`);
       for (const m of decodeMade(listed.stdout)) made.push({ pkg, m, file: relative(copy, m.fileName) });
     }
     const kept = made.filter((x) => x.m.status !== "Ignored");
@@ -282,7 +284,7 @@ export const mutateIn = (
           timeoutMS: 60_000,
         }),
       );
-      const ran = run(copy, [join(pkg, "node_modules", ".bin", "stryker"), "run", configFile], config.within);
+      const ran = await run(copy, [join(pkg, "node_modules", ".bin", "stryker"), "run", configFile], config.within, stop);
       if (ran.ok) {
         const report = decodeReport(readFileSync(out, "utf8"));
         for (const [name, entry] of Object.entries(report.files)) for (const m of entry.mutants) reported.push({ file: relative(copy, join(copy, name)), m });
@@ -306,7 +308,7 @@ export const mutateIn = (
 
     // A refusal by the typecheck only counts when the code passes it with no mutant in.
     let clean: boolean | null = null;
-    const takes = (file: string, m: Reported): { readonly takes: boolean; readonly original: string } => {
+    const takes = async (file: string, m: Reported): Promise<{ readonly takes: boolean; readonly original: string }> => {
       const at = join(copy, file);
       const text = readFileSync(at, "utf8");
       const mutated = withMutant(text, m);
@@ -314,12 +316,12 @@ export const mutateIn = (
       writeFileSync(at, mutated.text);
       let ok: boolean;
       try {
-        ok = run(copy, config.mutation.typecheck, config.within).ok;
+        ok = (await run(copy, config.mutation.typecheck, config.within, stop)).ok;
       } finally {
         writeFileSync(at, text);
       }
       if (ok) return { takes: true, original: mutated.original };
-      clean ??= run(copy, config.mutation.typecheck, config.within).ok;
+      clean ??= (await run(copy, config.mutation.typecheck, config.within, stop)).ok;
       return { takes: !clean, original: mutated.original };
     };
 
@@ -335,7 +337,7 @@ export const mutateIn = (
       if (KILLED.has(m.status)) killed++;
       else if (!UNCAUGHT.has(m.status)) compileErrors++;
       else {
-        const said = takes(file, m);
+        const said = await takes(file, m);
         if (!said.takes) compileErrors++;
         else survived.push({ mutant: id, mutator: m.mutatorName, original: said.original, replacement: m.replacement ?? "" });
       }
@@ -344,6 +346,8 @@ export const mutateIn = (
   } catch (e) {
     return { broken: e instanceof Broke ? e.message : `the mutation step broke: ${e instanceof Error ? e.message : String(e)}` };
   } finally {
+    // Stryker's test runs work in here, not in the copy.
+    if (stop?.aborted) stopLeftIn([scratch]);
     rmSync(scratch, { recursive: true, force: true });
   }
 };

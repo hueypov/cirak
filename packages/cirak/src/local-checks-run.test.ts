@@ -98,7 +98,7 @@ const viaForge = (root: string, head: string, config: Config, forge: Forge["Serv
   Effect.runPromise(checkHead(root, repo, 1, head, config).pipe(Effect.provideService(Forge, forge)) as Effect.Effect<LocalRun, never, never>);
 
 describe("one local run at a PR head", () => {
-  it("p4: each of two runs sees a fresh detached copy of exactly the committed files despite a dirty checkout", () => {
+  it("p4: each of two runs sees a fresh detached copy of exactly the committed files despite a dirty checkout", async () => {
     const w = world();
     writeFileSync(join(w.clone, "tracked"), "dirty\n");
     writeFileSync(join(w.clone, "dirty"), "uncommitted\n");
@@ -117,8 +117,8 @@ describe("one local run at a PR head", () => {
       ].join(" && "),
     ];
     const config = configOf({ checks: [{ name: "look", run: look }] });
-    const first = runLocal(w.clone, 1, w.head, config);
-    const second = runLocal(w.clone, 1, w.head, config);
+    const first = await runLocal(w.clone, 1, w.head, config);
+    const second = await runLocal(w.clone, 1, w.head, config);
     for (const run of [first, second]) {
       expect(run.at).toBe(w.head);
       expect(localAt([run], w.head)).toBe("green");
@@ -126,7 +126,7 @@ describe("one local run at a PR head", () => {
     expect(lines(w.log)).toEqual(["seen", "seen"]);
   }, 60_000);
 
-  it("p5: install runs first and then every check once, even after the first check fails", () => {
+  it("p5: install runs first and then every check once, even after the first check fails", async () => {
     const w = world();
     const config = configOf({
       install: record(w.log, "install"),
@@ -136,12 +136,12 @@ describe("one local run at a PR head", () => {
         { name: "three", run: record(w.log, "three") },
       ],
     });
-    const run = runLocal(w.clone, 1, w.head, config);
+    const run = await runLocal(w.clone, 1, w.head, config);
     expect(lines(w.log)).toEqual(["install", "one", "two", "three"]);
     expect(localAt([run], w.head)).toBe("red");
   }, 60_000);
 
-  it("p6: a failed install in a verified copy is red and starts no check", () => {
+  it("p6: a failed install in a verified copy is red and starts no check", async () => {
     const w = world();
     const config = configOf({
       install: record(w.log, "install", 1),
@@ -150,12 +150,12 @@ describe("one local run at a PR head", () => {
         { name: "two", run: record(w.log, "two") },
       ],
     });
-    const run = runLocal(w.clone, 1, w.head, config);
+    const run = await runLocal(w.clone, 1, w.head, config);
     expect(lines(w.log)).toEqual(["install"]);
     expect(localAt([run], w.head)).toBe("red");
   }, 60_000);
 
-  it("p7: no temporary checkout or registered worktree remains after success, failure, timeout or a failed copy", () => {
+  it("p7: no temporary checkout or registered worktree remains after success, failure, timeout or a failed copy", async () => {
     const cases: ReadonlyArray<{ readonly checks: Config["checks"]; readonly within: number; readonly brokenCopy: boolean }> = [
       { checks: [{ name: "ok", run: ["true"] }], within: 60, brokenCopy: false },
       { checks: [{ name: "bad", run: ["false"] }], within: 60, brokenCopy: false },
@@ -168,7 +168,7 @@ describe("one local run at a PR head", () => {
       const temp = join(w.dir, "tmp");
       mkdirSync(temp);
       process.env.TMPDIR = temp;
-      runLocal(w.clone, 1, w.head, configOf({ checks: c.checks, within: c.within }));
+      await runLocal(w.clone, 1, w.head, configOf({ checks: c.checks, within: c.within }));
       restore("TMPDIR", saved.TMPDIR);
       expect(readdirSync(temp)).toEqual([]);
       expect(worktrees(w.clone)).toBe(1);
@@ -248,7 +248,7 @@ describe("one local run at a PR head", () => {
     expect(localAt([badRun], red.head)).toBe("red");
   }, 60_000);
 
-  it("p25: the repo's gitleaks check scans the checkout once and a finding makes the run red", () => {
+  it("p25: the repo's gitleaks check scans the checkout once and a finding makes the run red", async () => {
     const w = world();
     const toml = readFileSync(fileURLToPath(new URL("../../../.cirak.toml", import.meta.url)), "utf8");
     const repoChecks = loadCommitted(toml, ".cirak.toml").checks;
@@ -261,7 +261,7 @@ describe("one local run at a PR head", () => {
     writeFileSync(fake, `#!/bin/sh\necho "$*" >> '${scanLog}'\necho "Finding: REDACTED"\nexit 1\n`);
     chmodSync(fake, 0o755);
     process.env.PATH = `${bin}:${saved.PATH ?? ""}`;
-    const run = runLocal(w.clone, 1, w.head, configOf({ checks: scans }));
+    const run = await runLocal(w.clone, 1, w.head, configOf({ checks: scans }));
     expect(lines(scanLog)).toHaveLength(1);
     expect(localAt([run], w.head)).toBe("red");
   }, 60_000);

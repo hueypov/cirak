@@ -284,7 +284,7 @@ const checks = (m: Machine) => {
   sh(root, "push", "-q", "origin", "HEAD:refs/pull/1/head");
   const script = join(m.dir, "fake-xcodebuild.mjs");
   writeFileSync(script, SCRIPT);
-  const check = (over: Partial<Job>, within = 60): CheckResult => {
+  const check = (over: Partial<Job>, within = 60): Promise<CheckResult> => {
     const job: Job = {
       builds: OWN_BUILD,
       dirs: ["App.xcodeproj"],
@@ -397,30 +397,30 @@ const buildEach = (w: LaneWorld): ReadonlyArray<string> =>
   });
 
 describe("Xcode's build folders", { timeout: 180_000 }, () => {
-  it("p1: a check that passes, or fails on the PR and the default branch, leaves none of its build folders", () => {
+  it("p1: a check that passes, or fails on the PR and the default branch, leaves none of its build folders", async () => {
     const passing = machine();
-    expect(checks(passing).check({})).toEqual({ _tag: "Green", ran: ["app"] });
+    expect(await checks(passing).check({})).toEqual({ _tag: "Green", ran: ["app"] });
     expect(madeBy(passing)).toHaveLength(1);
     expect(builds(passing)).toEqual([]);
 
     const failing = machine();
-    expect(checks(failing).check({ exit: 1 })).toMatchObject({ _tag: "MainRed", name: "app" });
+    expect(await checks(failing).check({ exit: 1 })).toMatchObject({ _tag: "MainRed", name: "app" });
     // One for the PR's copy, one for the default branch's.
     expect(new Set(madeBy(failing)).size).toBe(2);
     expect(builds(failing)).toEqual([]);
   });
 
-  it("p2: a check stopped at its time limit leaves no build folder and still says it was stopped", () => {
+  it("p2: a check stopped at its time limit leaves no build folder and still says it was stopped", async () => {
     const m = machine();
-    const answer = checks(m).check({ hang: true }, 3);
+    const answer = await checks(m).check({ hang: true }, 3);
     expect(madeBy(m)).toHaveLength(1);
     expect(answer).toMatchObject({ _tag: "Broken", why: expect.stringMatching(/stopped after 3\s?s/) });
     expect(builds(m)).toEqual([]);
   });
 
-  it("p3: a process that a stopped check left writing does not bring the build folder back", () => {
+  it("p3: a process that a stopped check left writing does not bring the build folder back", async () => {
     const m = machine();
-    const answer = checks(m).check({ hang: true, writer: true }, 5);
+    const answer = await checks(m).check({ hang: true, writer: true }, 5);
     expect(answer._tag).toBe("Broken");
     expect(madeBy(m)).toHaveLength(1);
     // The fixture holds: the second process ran.
@@ -451,7 +451,7 @@ describe("Xcode's build folders", { timeout: 180_000 }, () => {
   it("p5: a build folder goes whether its path is spelled through a link or resolved", async () => {
     for (const linked of [true, false]) {
       const m = machine({ linked: true });
-      expect(checks(m).check({ linked })._tag).toBe("Green");
+      expect((await checks(m).check({ linked }))._tag).toBe("Green");
       expect(madeBy(m)).toHaveLength(1);
       expect(builds(m), `check, linked: ${linked}`).toEqual([]);
     }
@@ -484,7 +484,7 @@ describe("Xcode's build folders", { timeout: 180_000 }, () => {
       "Link-6": buildOf("{copy}/elsewhere/App.xcodeproj"),
     };
     // The copy's own build folder is there too, so the clean-up has something to do.
-    expect(checks(m).check({ builds: { ...OWN_BUILD, ...kept }, links: [["elsewhere", own]] })._tag).toBe("Green");
+    expect((await checks(m).check({ builds: { ...OWN_BUILD, ...kept }, links: [["elsewhere", own]] }))._tag).toBe("Green");
     expect(madeBy(m)).toHaveLength(7);
     expectKept(m, kept, "check");
 
@@ -516,7 +516,7 @@ describe("Xcode's build folders", { timeout: 180_000 }, () => {
   it("p7: the shared module cache and folders with no usable WorkspacePath are kept", async () => {
     const m = machine();
     const kept = unreadable("{copy}", "{relative}");
-    expect(checks(m).check({ builds: { ...OWN_BUILD, ...kept } })._tag).toBe("Green");
+    expect((await checks(m).check({ builds: { ...OWN_BUILD, ...kept } }))._tag).toBe("Green");
     expect(madeBy(m)).toHaveLength(1 + Object.keys(kept).length);
     expectKept(m, kept, "check");
 
@@ -533,20 +533,20 @@ describe("Xcode's build folders", { timeout: 180_000 }, () => {
     }
   });
 
-  it("p8: a project with & in its name, in a folder with a non-ASCII name, leaves no build folder", () => {
+  it("p8: a project with & in its name, in a folder with a non-ASCII name, leaves no build folder", async () => {
     // The second time the copies' own folder has the & too, so the path is right only once it is decoded.
     for (const tmpName of ["tmp", "R&D"]) {
       const m = machine({ tmpName });
       const project = "Überblick-ışık/Salt & Pepper.xcodeproj";
       const build = buildOf(`{copy}/${project}`);
       expect(build["info.plist"]).toContain("Salt &amp; Pepper");
-      expect(checks(m).check({ dirs: [project], builds: { "Salt_&_Pepper-{hash}": build } })._tag).toBe("Green");
+      expect((await checks(m).check({ dirs: [project], builds: { "Salt_&_Pepper-{hash}": build } }))._tag).toBe("Green");
       expect(madeBy(m)).toHaveLength(1);
       expect(builds(m), tmpName).toEqual([]);
     }
   });
 
-  it("p9: a build folder that cannot be deleted, or an unreadable DerivedData, changes no check's answer", () => {
+  it("p9: a build folder that cannot be deleted, or an unreadable DerivedData, changes no check's answer", async () => {
     const outcomes = [
       { tag: "Green", job: { exit: 0 }, within: 60 },
       { tag: "MainRed", job: { exit: 1 }, within: 60 },
@@ -556,14 +556,14 @@ describe("Xcode's build folders", { timeout: 180_000 }, () => {
       const m = machine();
       expectLocksHold(m);
       const { root, check } = checks(m);
-      const plain = check({ ...job, builds: {} }, within);
+      const plain = await check({ ...job, builds: {} }, within);
       expect(plain._tag).toBe(tag);
       expect(madeBy(m)).toEqual([]);
 
       for (const fault of [{ locked: true }, { sealed: true }]) {
         const label = `${tag}, ${JSON.stringify(fault)}`;
         const before = madeBy(m).length;
-        const answer = check({ ...job, ...fault }, within);
+        const answer = await check({ ...job, ...fault }, within);
         expect(madeBy(m).length, label).toBeGreaterThan(before);
         expect(answer, label).toEqual(plain);
         expect(copies(m), label).toEqual([]);
@@ -622,8 +622,8 @@ describe("Xcode's build folders", { timeout: 180_000 }, () => {
       const m = machine();
       const before = fill(m);
       const { check } = checks(m);
-      expect(check({ builds: {} }), has).toEqual({ _tag: "Green", ran: ["app"] });
-      expect(check({ builds: {}, exit: 1 }), has).toMatchObject({ _tag: "MainRed", name: "app" });
+      expect(await check({ builds: {} }), has).toEqual({ _tag: "Green", ran: ["app"] });
+      expect(await check({ builds: {}, exit: 1 }), has).toMatchObject({ _tag: "MainRed", name: "app" });
       expect(copies(m), has).toEqual([]);
       same(m, before, `check, ${has}`);
 

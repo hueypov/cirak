@@ -4,14 +4,18 @@
  *
  * A check that fails at a PR's head is run again on the default branch's tip. If it fails there too, the PR did not
  * break it: the answer is `MainRed`, and the lane stops for a person instead of spending a fix round on it.
+ *
+ * Long commands never block the process: `next` renews the lane's lock beside them (lock.ts). Each function here takes
+ * a `stop` signal and hands it to its commands; `waitFor` ties that signal to an Effect's interruption.
  */
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Config } from "./config.ts";
-import { Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { fetchBase, fetchPr } from "./local.ts";
+import { stopLeftIn } from "./strays.ts";
 import { Report } from "./testwriter.ts";
 import { dropXcodeBuilds } from "./xcode.ts";
 
@@ -32,20 +36,109 @@ const tail = (text: string) => text.split("\n").slice(-TAIL).join("\n").trim();
 const git = (root: string, ...args: ReadonlyArray<string>) =>
   spawnSync("git", ["-C", root, ...args], { encoding: "utf8" });
 
-export const run = (cwd: string, command: ReadonlyArray<string>, seconds: number) => {
-  const [bin, ...args] = command;
-  const done = spawnSync(bin!, args, {
-    cwd,
-    encoding: "utf8",
-    timeout: seconds * 1000,
-    maxBuffer: 64 * 1024 * 1024,
-    env: { ...process.env, CI: "1" },
+/** How a command ended. */
+export type Ended =
+  | { readonly _tag: "Exited"; readonly code: number }
+  /** By a signal çırak did not send, or for printing more than `most`. */
+  | { readonly _tag: "Killed"; readonly signal: NodeJS.Signals | null }
+  | { readonly _tag: "TimedOut" }
+  | { readonly _tag: "NotStarted"; readonly why: string };
+
+/** How long a command that is told to stop may take before it is killed. */
+const GRACE_MS = 2_000;
+
+/**
+ * Runs one command without blocking the process, and answers once it has ended. `most`: the bytes of output it may
+ * print before it is stopped; null keeps no output. Rejects only when `stop` fires, and then after the command ended.
+ */
+export const execute = (
+  cwd: string,
+  command: ReadonlyArray<string>,
+  how: { readonly env: NodeJS.ProcessEnv; readonly seconds: number | null; readonly most: number | null; readonly kill?: NodeJS.Signals },
+  stop?: AbortSignal,
+): Promise<{ readonly ended: Ended; readonly stdout: string; readonly stderr: string }> =>
+  new Promise((resolve, reject) => {
+    stop?.throwIfAborted();
+    const [bin, ...args] = command;
+    const out: Array<Buffer> = [];
+    const err: Array<Buffer> = [];
+    const answer = (ended: Ended) => resolve({ ended, stdout: Buffer.concat(out).toString("utf8"), stderr: Buffer.concat(err).toString("utf8") });
+    const pipe = how.most === null ? "ignore" : "pipe";
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(bin!, args, { cwd, env: how.env, stdio: ["ignore", pipe, pipe] });
+    } catch (e) {
+      return answer({ _tag: "NotStarted", why: e instanceof Error ? e.message : String(e) });
+    }
+
+    let timedOut = false;
+    let killing: NodeJS.Timeout | undefined;
+    const end = () => {
+      if (killing !== undefined) return;
+      child.kill(how.kill ?? "SIGTERM");
+      killing = setTimeout(() => child.kill("SIGKILL"), GRACE_MS);
+      // why: a process the command left behind may hold these open, and the command's end would never be told.
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+    };
+    const limit =
+      how.seconds === null
+        ? undefined
+        : setTimeout(() => {
+            timedOut = true;
+            end();
+          }, how.seconds * 1000);
+    stop?.addEventListener("abort", end, { once: true });
+    const over = () => {
+      clearTimeout(limit);
+      clearTimeout(killing);
+      stop?.removeEventListener("abort", end);
+    };
+
+    let printed = 0;
+    const keep = (into: Array<Buffer>) => (chunk: Buffer) => {
+      into.push(chunk);
+      printed += chunk.length;
+      if (how.most !== null && printed > how.most) end();
+    };
+    child.stdout?.on("data", keep(out));
+    child.stderr?.on("data", keep(err));
+    child.on("error", (e) => {
+      // A child that runs has a pid: an error of it is a signal that could not be sent, and its end is still to come.
+      if (child.pid !== undefined) return;
+      over();
+      answer({ _tag: "NotStarted", why: e.message });
+    });
+    child.on("close", (code, signal) => {
+      if (child.pid === undefined) return;
+      over();
+      if (stop?.aborted) return reject(stop.reason);
+      answer(timedOut ? { _tag: "TimedOut" } : code === null ? { _tag: "Killed", signal } : { _tag: "Exited", code });
+    });
   });
-  const output = tail(`${done.stdout ?? ""}\n${done.stderr ?? ""}`) || "(no output)";
-  if (done.error && (done.error as NodeJS.ErrnoException).code === "ETIMEDOUT") {
-    return { ok: false, timedOut: true, output: `stopped after ${seconds}s\n${output}` };
-  }
-  return { ok: done.status === 0, timedOut: false, output };
+
+/**
+ * Waits for `work`, which runs long commands. When the waiting fiber is interrupted, `work` is told to stop, and the
+ * interruption goes on only once it has: its command has ended and its copy is gone.
+ */
+export const waitFor = <A>(work: (stop: AbortSignal) => Promise<A>): Effect.Effect<A> =>
+  Effect.callback<A>((resume) => {
+    const stop = new AbortController();
+    const done = work(stop.signal).then(
+      (a) => resume(Effect.succeed(a)),
+      (e) => resume(Effect.die(e)),
+    );
+    return Effect.promise(() => {
+      stop.abort();
+      return done;
+    });
+  });
+
+export const run = async (cwd: string, command: ReadonlyArray<string>, seconds: number, stop?: AbortSignal) => {
+  const done = await execute(cwd, command, { env: { ...process.env, CI: "1" }, seconds, most: 64 * 1024 * 1024 }, stop);
+  const output = tail(`${done.stdout}\n${done.stderr}`) || "(no output)";
+  if (done.ended._tag === "TimedOut") return { ok: false, timedOut: true, output: `stopped after ${seconds}s\n${output}` };
+  return { ok: done.ended._tag === "Exited" && done.ended.code === 0, timedOut: false, output };
 };
 
 export type Run =
@@ -55,20 +148,27 @@ export type Run =
 
 /**
  * Runs `use` in a throwaway worktree at `commit`, after the repo's install; removes the worktree after, and the build
- * folders Xcode made for it.
+ * folders Xcode made for it. Stopped by `stop`, it first ends what the stopped command left running in the worktree.
  */
-export const withCopy = <A>(root: string, commit: string, config: Config, use: (copy: string) => A): A | { readonly _tag: "Broken"; readonly why: string } => {
+export const withCopy = async <A>(
+  root: string,
+  commit: string,
+  config: Config,
+  use: (copy: string) => Promise<A>,
+  stop?: AbortSignal,
+): Promise<A | { readonly _tag: "Broken"; readonly why: string }> => {
   const at = mkdtempSync(join(tmpdir(), "cirak-check-"));
   const copy = join(at, "copy");
   try {
     const added = git(root, "worktree", "add", "--detach", "--quiet", copy, commit);
     if (added.status !== 0) return { _tag: "Broken", why: `could not make a worktree: ${tail(added.stderr)}` };
     if (config.install.length > 0) {
-      const installed = run(copy, config.install, config.within);
+      const installed = await run(copy, config.install, config.within, stop);
       if (!installed.ok) return { _tag: "Broken", why: `install failed (${config.install.join(" ")}):\n${installed.output}` };
     }
-    return use(copy);
+    return await use(copy);
   } finally {
+    if (stop?.aborted) stopLeftIn([copy]);
     dropXcodeBuilds([copy]);
     git(root, "worktree", "remove", "--force", copy);
     rmSync(at, { recursive: true, force: true });
@@ -76,21 +176,21 @@ export const withCopy = <A>(root: string, commit: string, config: Config, use: (
 };
 
 /** Installs and runs `checks` at `commit` in a throwaway worktree, stopping at the first that fails. */
-const runAt = (root: string, commit: string, checks: ReadonlyArray<Check>, config: Config): Run =>
-  withCopy(root, commit, config, (copy): Run => {
+const runAt = (root: string, commit: string, checks: ReadonlyArray<Check>, config: Config, stop?: AbortSignal): Promise<Run> =>
+  withCopy(root, commit, config, async (copy): Promise<Run> => {
     for (const check of checks) {
-      const result = run(copy, check.run, config.within);
+      const result = await run(copy, check.run, config.within, stop);
       if (result.timedOut) return { _tag: "Broken", why: `${check.name} ${result.output}` };
       if (!result.ok) return { _tag: "Failed", check, output: `${check.name} failed (${check.run.join(" ")}):\n${result.output}` };
     }
     return { _tag: "Passed" };
-  });
+  }, stop);
 
 /** Runs one check at `sha`, a commit in the project's git, with the repo's install first. */
-export const runCheck = (root: string, sha: string, check: Check, config: Config): Run => runAt(root, sha, [check], config);
+export const runCheck = (root: string, sha: string, check: Check, config: Config, stop?: AbortSignal): Promise<Run> => runAt(root, sha, [check], config, stop);
 
 /** Fetches PR `pr`'s head from `origin` and runs the checks there. `sha` is the head the caller expects. */
-export const checkPr = (root: string, pr: number, sha: string, config: Config): CheckResult => {
+export const checkPr = async (root: string, pr: number, sha: string, config: Config, stop?: AbortSignal): Promise<CheckResult> => {
   let head: string;
   try {
     head = fetchPr(root, pr);
@@ -98,14 +198,14 @@ export const checkPr = (root: string, pr: number, sha: string, config: Config): 
     return { _tag: "Broken", why: `could not fetch PR #${pr}: ${e instanceof Error ? e.message : String(e)}` };
   }
   if (head !== sha) return { _tag: "Broken", why: `PR #${pr} is at ${head}, not ${sha}` };
-  return checkAt(root, sha, config);
+  return checkAt(root, sha, config, stop);
 };
 
 /** Runs the checks at `sha`, a commit in the project's git; a failure is run again on the default branch's tip. */
-export const checkAt = (root: string, sha: string, config: Config): CheckResult => {
+export const checkAt = async (root: string, sha: string, config: Config, stop?: AbortSignal): Promise<CheckResult> => {
   if (config.checks.length === 0) return { _tag: "Broken", why: "no checks are set in .cirak.toml ([[checks.run]])" };
 
-  const atHead = runAt(root, sha, config.checks, config);
+  const atHead = await runAt(root, sha, config.checks, config, stop);
   switch (atHead._tag) {
     case "Passed":
       return { _tag: "Green", ran: config.checks.map((c) => c.name) };
@@ -118,7 +218,7 @@ export const checkAt = (root: string, sha: string, config: Config): CheckResult 
       } catch (e) {
         return { _tag: "Broken", why: `could not fetch the default branch: ${e instanceof Error ? e.message : String(e)}` };
       }
-      const onMain = runAt(root, main, [atHead.check], config);
+      const onMain = await runAt(root, main, [atHead.check], config, stop);
       return onMain._tag === "Failed"
         ? { _tag: "MainRed", name: atHead.check.name, output: onMain.output }
         : { _tag: "Red", name: atHead.check.name, output: atHead.output };
@@ -137,11 +237,11 @@ const decodeReport = Schema.decodeUnknownSync(Schema.fromJsonString(Report));
 const REPORT = ".cirak-tests.json";
 
 /** Runs `[tests] run` in `copy` and reads its report. A run that wrote no report, or one that is not vitest's, is broken. */
-export const testsIn = (copy: string, config: Config): Tested => {
+export const testsIn = async (copy: string, config: Config, stop?: AbortSignal): Promise<Tested> => {
   if (config.tests.run === null) return { _tag: "Broken", why: "no test command is set ([tests] run in .cirak.toml)" };
   const out = join(copy, REPORT);
   rmSync(out, { force: true });
-  const ran = run(copy, config.tests.run.map((word) => word.replaceAll("{out}", out)), config.within);
+  const ran = await run(copy, config.tests.run.map((word) => word.replaceAll("{out}", out)), config.within, stop);
   if (ran.timedOut) return { _tag: "Broken", why: `the tests ${ran.output}` };
   try {
     return { _tag: "Ran", green: ran.ok, report: decodeReport(readFileSync(out, "utf8")), output: ran.output };
@@ -151,4 +251,5 @@ export const testsIn = (copy: string, config: Config): Tested => {
 };
 
 /** Runs the repo's tests at `sha` in a throwaway copy, after the install. */
-export const testsAt = (root: string, sha: string, config: Config): Tested => withCopy(root, sha, config, (copy) => testsIn(copy, config));
+export const testsAt = (root: string, sha: string, config: Config, stop?: AbortSignal): Promise<Tested> =>
+  withCopy(root, sha, config, (copy) => testsIn(copy, config, stop), stop);
