@@ -50,7 +50,9 @@ file by name when staging the switch.
 On the Mac, install Git, sign in with GitHub CLI, and put the package manager and all check tools on PATH
 (in this repo, Node, pnpm and gitleaks). Run only trusted PRs. Install and checks execute on your Mac in
 a fresh detached checkout with a separate home and no inherited GitHub tokens. A failed install stops the run.
-Otherwise every named check runs in order. A moved head or unavailable runner leaves CI pending.
+Otherwise every named check runs in order. A check that fails, here or before the review, runs once more in a fresh
+checkout; if it passes there, it counts as passed. The issue comment on the checks, or `cirak next` on stderr, names each check
+that needed it. A check stopped at the time limit gets no second run. A moved head or unavailable runner leaves CI pending.
 Resume to retry. Each watch runs once and never dispatches a workflow.
 
 For a hand-opened PR, run `cirak check --pr N`. The short `cirak/checks` status shows the result on

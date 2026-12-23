@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { Effect } from "effect";
-import { execute, waitFor, withCopy } from "./check.ts";
+import { execute, type Retried, retriedOf, waitFor, withCopy } from "./check.ts";
 import type { Config } from "./config.ts";
 import { Forge, type Repo } from "./forge.ts";
 import { fetchPr, headOf } from "./local.ts";
@@ -10,10 +10,11 @@ type Result = { readonly name: string; readonly state: "green" | "red" };
 export type LocalRun = {
   readonly asked: string;
   readonly at: string | null;
+  /** One result per check: the second run's when it finished, else the first's. */
   readonly results: ReadonlyArray<Result>;
   readonly why?: string;
   readonly statusWarning?: string;
-};
+} & Retried;
 export type Verdict = "green" | "red" | "pending" | "stuck";
 
 export const localAt = (runs: ReadonlyArray<LocalRun>, head: string): Verdict => {
@@ -24,34 +25,71 @@ export const localAt = (runs: ReadonlyArray<LocalRun>, head: string): Verdict =>
 
 const missing = (asked: string, why: string): LocalRun => ({ asked, at: null, results: [], why });
 
+type Command = Config["checks"][number];
+type NoVerdict = { readonly why: string };
+
+/**
+ * Hands `use` a way to run commands in a fresh copy at `head`, under a clean environment with a home of its own. The
+ * copy is not installed: install belongs to the verdict here, so it runs like the checks do.
+ */
+const inCleanCopy = <A>(
+  root: string,
+  head: string,
+  config: Config,
+  use: (run: (command: Command) => Promise<Result | NoVerdict>) => Promise<A>,
+  stop?: AbortSignal,
+): Promise<A | NoVerdict> =>
+  withCopy(root, head, { ...config, install: [] }, async (copy): Promise<A | NoVerdict> => {
+    if (headOf(copy) !== head) return { why: "Worktree is at a different commit before checks" };
+    const home = join(copy, "..", "home");
+    mkdirSync(home);
+    const env = { PATH: process.env.PATH, TMPDIR: process.env.TMPDIR, HOME: home, CI: "1", GIT_TERMINAL_PROMPT: "0" };
+    return use(async ({ name, run }) => {
+      const { ended } = await execute(copy, run, { env, seconds: config.within, most: null, kill: "SIGKILL" }, stop);
+      if (ended._tag === "TimedOut") return { why: `${name} timed out after ${config.within}s` };
+      if (ended._tag === "NotStarted") return { why: `Could not start ${name}: ${ended.why}` };
+      if (ended._tag === "Killed") return { why: `${name} stopped by ${ended.signal ?? "an unknown signal"}` };
+      if (headOf(copy) !== head) return { why: `Worktree changed commit during ${name}` };
+      return { name, state: ended.code === 0 ? "green" : "red" };
+    });
+  }, stop);
+
+/** Runs the install and every check at `head`. A check that fails runs once more in a fresh copy, as in check.ts. */
 export const runLocal = async (root: string, pr: number, head: string, config: Config, stop?: AbortSignal): Promise<LocalRun> => {
+  const retried: Array<string> = [];
+  const noVerdict = (why: string): LocalRun => ({ ...missing(head, why), ...retriedOf(retried) });
   try {
-    if (!config.checks.length) return missing(head, "No checks configured in [[checks.run]]");
+    if (!config.checks.length) return noVerdict("No checks configured in [[checks.run]]");
     const fetched = fetchPr(root, pr);
-    if (fetched !== head) return missing(head, `PR #${pr} moved to ${fetched} before checks`);
-    // Install belongs to the verdict here, so run it alongside the checks under the same clean environment.
-    const run = await withCopy(root, head, { ...config, install: [] }, async (copy): Promise<LocalRun> => {
-      if (headOf(copy) !== head) return missing(head, "Worktree is at a different commit before checks");
-      const home = join(copy, "..", "home");
-      mkdirSync(home);
-      const env = { PATH: process.env.PATH, TMPDIR: process.env.TMPDIR, HOME: home, CI: "1", GIT_TERMINAL_PROMPT: "0" };
-      const results: Result[] = [];
-      const install = { name: "install", run: config.install };
-      const commands = config.install.length ? [install, ...config.checks] : config.checks;
-      for (const command of commands) {
-        const { ended } = await execute(copy, command.run, { env, seconds: config.within, most: null, kill: "SIGKILL" }, stop);
-        if (ended._tag === "TimedOut") return missing(head, `${command.name} timed out after ${config.within}s`);
-        if (ended._tag === "NotStarted") return missing(head, `Could not start ${command.name}: ${ended.why}`);
-        if (ended._tag === "Killed") return missing(head, `${command.name} stopped by ${ended.signal ?? "an unknown signal"}`);
-        if (headOf(copy) !== head) return missing(head, `Worktree changed commit during ${command.name}`);
-        results.push({ name: command.name, state: ended.code === 0 ? "green" : "red" });
-        if (command === install && ended.code !== 0) break;
+    if (fetched !== head) return noVerdict(`PR #${pr} moved to ${fetched} before checks`);
+    const install: Command | null = config.install.length ? { name: "install", run: config.install } : null;
+    const again = (check: Command) =>
+      inCleanCopy(root, head, config, async (run) => {
+        const installed = install && (await run(install));
+        if (installed && "why" in installed) return installed;
+        if (installed?.state === "red") return { why: "install failed" };
+        retried.push(check.name);
+        return run(check);
+      }, stop);
+    const results = await inCleanCopy(root, head, config, async (run) => {
+      const done: Array<Result> = [];
+      const installed = install && (await run(install));
+      if (installed) {
+        if ("why" in installed) return installed;
+        done.push(installed);
+        if (installed.state === "red") return done;
       }
-      return { asked: head, at: head, results };
+      for (const check of config.checks) {
+        const first = await run(check);
+        if ("why" in first) return first;
+        const last = first.state === "red" ? await again(check) : first;
+        done.push("why" in last ? first : last);
+      }
+      return done;
     }, stop);
-    return "_tag" in run ? missing(head, run.why) : run;
+    return "why" in results ? noVerdict(results.why) : { asked: head, at: head, results, ...retriedOf(retried) };
   } catch (error) {
-    return missing(head, `Could not check PR #${pr}: ${error instanceof Error ? error.message : String(error)}`);
+    return noVerdict(`Could not check PR #${pr}: ${error instanceof Error ? error.message : String(error)}`);
   }
 };
 
@@ -64,7 +102,7 @@ export const checkHead = (root: string, repo: Repo, pr: number, head: string, co
       onFailure: (error) => `Could not verify PR #${pr}: ${error.why}`,
       onSuccess: (current) => current.head === head ? null : `PR #${pr} moved to ${current.head} during checks`,
     }));
-    if (problem) return missing(head, problem);
+    if (problem) return { ...missing(head, problem), ...retriedOf(run.retried) };
 
     // why: unlike tea, show the owner the result on the PR. Delivery is optional and never supplies merge evidence.
     if (forge.postStatus) {
