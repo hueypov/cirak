@@ -146,7 +146,8 @@ that is still running.
 
 - One operator per issue, for the whole lane. çırak holds the lane for it: a second one is refused.
 - Never switch the project folder's branch or stash the owner's work for a lane: çırak works in its own copies.
-- Never record an agent step's result yourself, and never approve for the owner.
+- Never record an agent step's result yourself, and never approve for the owner. The one exception, for
+  approving only: a full-automation window the owner started in this chat, as the `full-automation` skill says.
 - Never edit the issue while a step is running: the step read it at its start and will miss the change. Wait until the
   lane stops for a person. Then write the owner's decision in the issue, under a `## Owner decision` heading, and
   continue the lane. If the decision cannot wait, stop the operator first.

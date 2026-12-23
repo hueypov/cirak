@@ -8,15 +8,19 @@ Fabrika's workflow on tea's cheap, code-driven loop, run from T3 with any model 
 pnpm install
 cd packages/cirak && pnpm link --global      # puts `cirak` on your PATH
 for d in ~/.claude/skills ~/.agents/skills; do
-  for k in setup-cirak adr domain-modeling; do ln -s "$PWD/../../skills/$k" "$d/$k"; done
+  for k in cirak full-automation setup-cirak adr domain-modeling; do ln -sfn "$PWD/../../skills/$k" "$d/$k"; done
 done
 ```
+
+The loop turns the skills on. It is safe to run again, from `packages/cirak`, when a skill is added.
 
 ## Use
 
 In any repo, say **"setup cirak"** in a chat. The agent runs `cirak init --facts`, reads the code, asks you a few
 questions, and opens one PR with `.cirak.toml`, `.kalfa/kalfa.toml`, `AGENTS.md`, and the glossary and decisions you
 confirmed.
+
+Say **"full automation until 7pm"** in a chat to have the agreed issues run one by one until then, and get one report.
 
 ## Where checks run
 
