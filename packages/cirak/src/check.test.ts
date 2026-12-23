@@ -40,23 +40,23 @@ const world = (mainOk: boolean, prOk: boolean) => {
 const config: Config = { ...defaults, checks: [{ name: "has-ok", run: ["test", "-f", "ok"] }] };
 
 describe("checkPr", () => {
-  it("is green when the check passes at the head", () => {
+  it("is green when the check passes at the head", async () => {
     const { clone, head } = world(true, true);
-    expect(checkPr(clone, 1, head, config)).toEqual({ _tag: "Green", ran: ["has-ok"] });
+    expect(await checkPr(clone, 1, head, config)).toEqual({ _tag: "Green", ran: ["has-ok"] });
   });
 
-  it("is red when the PR broke a check main passes", () => {
+  it("is red when the PR broke a check main passes", async () => {
     const { clone, head } = world(true, false);
-    expect(checkPr(clone, 1, head, config)).toMatchObject({ _tag: "Red", name: "has-ok" });
+    expect(await checkPr(clone, 1, head, config)).toMatchObject({ _tag: "Red", name: "has-ok" });
   });
 
-  it("says main is red when the check fails on main too", () => {
+  it("says main is red when the check fails on main too", async () => {
     const { clone, head } = world(false, false);
-    expect(checkPr(clone, 1, head, config)).toMatchObject({ _tag: "MainRed", name: "has-ok" });
+    expect(await checkPr(clone, 1, head, config)).toMatchObject({ _tag: "MainRed", name: "has-ok" });
   });
 
-  it("refuses a head that is not the one expected", () => {
+  it("refuses a head that is not the one expected", async () => {
     const { clone } = world(true, true);
-    expect(checkPr(clone, 1, "0".repeat(40), config)).toMatchObject({ _tag: "Broken" });
+    expect(await checkPr(clone, 1, "0".repeat(40), config)).toMatchObject({ _tag: "Broken" });
   });
 });

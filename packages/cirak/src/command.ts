@@ -28,12 +28,12 @@ import { REPORT_SHAPE, reportOf } from "./report.ts";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { Console, Effect, Layer, Option, Schema } from "effect";
+import { Console, Effect, Layer, Logger, Option, Schema } from "effect";
 import { Command, Flag } from "effect/cli";
 import { switchCiByPr } from "./ci-pr.ts";
 import { switchCi } from "./ci-settings.ts";
 import { checkHead, localAt } from "./local-checks.ts";
-import { checkPr } from "./check.ts";
+import { checkPr, waitFor } from "./check.ts";
 import { guard, handedOn, newerCopy } from "./guard.ts";
 import { stopLeftIn } from "./strays.ts";
 import { committed, type Place, workspace } from "./local.ts";
@@ -100,7 +100,8 @@ const target = (repo: Option.Option<string>, issue: number) =>
     return { repo: canonical, issue, root, config } satisfies Work.Target;
   });
 
-const live = Layer.mergeAll(ForgeLive.layer, StoreLive.layer, LeanLive.layer);
+// Warnings go to stderr: a caller reads stdout as JSON.
+const live = Layer.mergeAll(ForgeLive.layer, StoreLive.layer, LeanLive.layer, Layer.succeed(Logger.LogToStderr, true));
 
 const init = Command.make(
   "init",
@@ -318,7 +319,7 @@ const check = Command.make(
       const t = yield* target(repo, 0);
       const forge = yield* Forge;
       const info = yield* forge.pr(t.repo, pr);
-      if (t.config.github === null) return yield* json(checkPr(t.root, pr, info.head, t.config));
+      if (t.config.github === null) return yield* json(yield* waitFor((stop) => checkPr(t.root, pr, info.head, t.config, stop)));
       const run = yield* checkHead(t.root, t.repo, pr, info.head, t.config);
       yield* json({ ...run, verdict: localAt([run], info.head) });
     }).pipe(Effect.provide(ForgeLive.layer)),

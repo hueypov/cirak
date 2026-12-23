@@ -46,11 +46,13 @@ is never permission for another chat.
 One lane at a time, in the agreed order.
 
 - You may decide only this: answer triage from the owner's words, approve plans or send them back, approve rule changes,
-  merge, and cut the scope once when the fix rounds are spent. First read each plan against the issue and those words.
+  merge, cut the scope once when the fix rounds are spent, and take back a lane whose lock ran out. First read each
+  plan against the issue and those words.
+- A lane stopped because its lock ran out: first make sure the old operator's chat has ended and nothing else runs that
+  lane. Then run `cirak operator --issue <N> --take-over` and start a new operator. Cannot tell: leave it for the owner.
 - At any other stop, leave the issue for the owner: write why on it, go on to the next, and list it in the report.
   Such stops: tests written first that surprise, mutants no test can catch, a build that changed the test writer's
-  files, a triage question the owner's words do not answer, a lane parked for any other reason. Not a usage limit:
-  carry that lane on after the reset.
+  files, a triage question the owner's words do not answer, any other park. Not a usage limit: carry on after the reset.
 - Never skip checks or review. Never pick "merge it as it is" on a failed review.
 - You may file review leftovers. Build them only if the owner said so at the start.
 - Write each decision as a comment on that issue, while the lane is stopped and before the answering command. Say the
@@ -77,9 +79,9 @@ Leave such an issue as in Run. This list wins over Run, also for a plan or rule 
 
 ## End
 
-The window ends at its end time, when the list is done, or on the owner's "stop". Turn both schedules off, mark
-the file as over, and send the report. The normal rules are back: approve and start nothing more. A lane already in a
-step goes on until it next needs the owner: name it in the report.
+The window ends at its end time, on the owner's "stop", or when the list is done: every issue is merged or left for the
+owner. Then, right away, turn both schedules off, mark the file as over, and send the report. The normal rules are back:
+approve and start nothing more. A lane already in a step goes on until it next needs the owner: name it in the report.
 
 ## Report
 

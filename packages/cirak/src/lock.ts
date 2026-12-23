@@ -4,10 +4,13 @@
  *
  *   claim    a lease no one holds, or one that ran out, or one already mine, is taken (or renewed). One another
  *            operator holds and that has not run out is refused, unless the owner takes it over.
- *   renew    while `next` runs code, its process renews the lease every third of its time; an agent's or a person's
- *            step leaves it held long enough for that step.
+ *   renew    while `next` runs code, its process renews the lease every third of its time, also beside a long command.
+ *            A renewal that fails is tried again a third later. It only makes a lease longer that is still its own: it
+ *            never takes a lane back. An agent's or a person's step leaves the lease held long enough for that step.
  *   lost     an operator that dies stops renewing. Once its lease runs out, the next operator takes the lane on its
- *            own: no take-over needed. One whose lease was taken writes nothing more (`next` checks before each step).
+ *            own: no take-over needed. One whose lease was taken keeps no event (`next` checks before each step, and
+ *            before each event it keeps). One whose lease only ran out, with nobody on the lane, keeps the event of the
+ *            step it is in, then stops.
  *   release  a lane that is over is let go at once.
  *
  * Pure: the store keeps the lease, and takes a new one only at the revision it was read at, so two claims never
@@ -38,9 +41,13 @@ export const claimOf = (
   return { lease: { holder: id, until: at + ttl, fence } };
 };
 
+/** Whether `lease` is still the one `id` got under `fence`, run out or not: nobody took or let go the lane since. Pure. */
+export const isOwn = (lease: Lease | null, id: string, fence: number): lease is Lease =>
+  lease !== null && lease.holder === id && lease.fence === fence;
+
 /** Whether `id` still holds `lease` under `fence` at `at`. Pure. */
 export const holds = (lease: Lease | null, id: string, fence: number, at: number): boolean =>
-  lease !== null && lease.holder === id && lease.fence === fence && lease.until > at;
+  isOwn(lease, id, fence) && lease.until > at;
 
 /**
  * Why `id` no longer holds `lease` at `at`, in a person's words. Another holder took it over; otherwise its own lease

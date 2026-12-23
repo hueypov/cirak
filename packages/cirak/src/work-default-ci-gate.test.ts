@@ -126,7 +126,7 @@ const mergeStep = async (world: World) => {
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: START });
   base.workflows = world.workflows;
   vi.mocked(checkHead).mockReset().mockReturnValue(Effect.succeed(localRun(world.local)));
-  vi.mocked(checkAt).mockReset().mockReturnValue(localCheck(world.local));
+  vi.mocked(checkAt).mockReset().mockResolvedValue(localCheck(world.local));
   const config: Config = { ...defaults, github: world.github, checks: [{ name: LOCAL, run: ["node", "test.js"] }] };
   const target: Work.Target = { root, repo, issue, config };
   const listed = () => world.jobs.filter((job) => Date.now() - START >= (job.from ?? 0));
