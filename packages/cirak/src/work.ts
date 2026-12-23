@@ -595,7 +595,12 @@ const runLean = (
     asks,
   ).pipe(Effect.map((ran) => ("value" in ran ? ran.value : ran.stuck)));
 
-const tryOr = <A>(f: () => A) => Effect.try({ try: f, catch: (e) => (e instanceof Error ? e.message : String(e)) });
+/**
+ * Runs `f`, a step's short git work, which blocks the process. It yields first, so a lock renewal that is due runs
+ * between two of these: a row of them on a slow machine could otherwise outlast the lock.
+ */
+const tryOr = <A>(f: () => A) =>
+  Effect.yieldNow.pipe(Effect.andThen(Effect.try({ try: f, catch: (e) => (e instanceof Error ? e.message : String(e)) })));
 
 /** The review, run lean: pack, gate, one reviewer (tea runs one; a focus is only an option there), its form as the lane's event. */
 const review = (t: Target, lane: Extract<Lane, { _tag: "Review" }>, issue: Ticket, events: ReadonlyArray<Event>) =>
