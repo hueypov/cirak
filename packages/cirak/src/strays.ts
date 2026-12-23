@@ -16,7 +16,8 @@ const GRACE_MS = 2_000;
 
 type Row = { readonly pid: number; readonly ppid: number };
 
-const inside = (folder: string, path: string) => {
+/** Whether `path` is `folder` or in it, by whole path parts. Follows no links. Pure. */
+export const inside = (folder: string, path: string) => {
   const rel = relative(folder, path);
   return rel.split(sep)[0] !== ".." && !isAbsolute(rel);
 };

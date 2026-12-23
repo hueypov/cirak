@@ -11,6 +11,7 @@ import type { Repo } from "./forge.ts";
 import { unguardGone } from "./guard.ts";
 import { stopLeftIn } from "./strays.ts";
 import { workRoot } from "./home.ts";
+import { dropXcodeBuilds } from "./xcode.ts";
 
 export class GitError extends Error {
   readonly _tag = "GitError";
@@ -320,8 +321,8 @@ export const stepFolders = (repo: Repo, issue: number): ReadonlyArray<string> =>
 };
 
 /**
- * Removes every step folder of one issue, and the refs kept for it. Run when its lane has ended. `saved: "keep"` leaves
- * the lane's own ref, which may be the only copy of work that was never pushed. As tea does (`leaveTree`): git's remove,
+ * Removes every step folder of one issue, the build folders Xcode made for them, and the refs kept for it. Run when its
+ * lane has ended. `saved: "keep"` leaves the lane's own ref, which may be the only copy of work that was never pushed. As tea does (`leaveTree`): git's remove,
  * then the folder itself, since git refuses one it no longer lists. A folder that cannot go does not stop the others;
  * `stepFolders` still names it. Answers how many went.
  */
@@ -331,6 +332,7 @@ export const sweep = (root: string, repo: Repo, issue: number, pr: number | null
   git(root, "update-ref", "-d", rulesRef(issue));
   const folders = stepFolders(repo, issue);
   stopLeftIn(folders);
+  dropXcodeBuilds(folders);
   for (const at of folders) {
     git(root, "worktree", "remove", "--force", at);
     try {

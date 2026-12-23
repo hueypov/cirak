@@ -13,6 +13,7 @@ import type { Config } from "./config.ts";
 import { Schema } from "effect";
 import { fetchBase, fetchPr } from "./local.ts";
 import { Report } from "./testwriter.ts";
+import { dropXcodeBuilds } from "./xcode.ts";
 
 type Check = Config["checks"][number];
 
@@ -52,7 +53,10 @@ export type Run =
   | { readonly _tag: "Failed"; readonly check: Check; readonly output: string }
   | { readonly _tag: "Broken"; readonly why: string };
 
-/** Runs `use` in a throwaway worktree at `commit`, after the repo's install; removes the worktree after. */
+/**
+ * Runs `use` in a throwaway worktree at `commit`, after the repo's install; removes the worktree after, and the build
+ * folders Xcode made for it.
+ */
 export const withCopy = <A>(root: string, commit: string, config: Config, use: (copy: string) => A): A | { readonly _tag: "Broken"; readonly why: string } => {
   const at = mkdtempSync(join(tmpdir(), "cirak-check-"));
   const copy = join(at, "copy");
@@ -65,6 +69,7 @@ export const withCopy = <A>(root: string, commit: string, config: Config, use: (
     }
     return use(copy);
   } finally {
+    dropXcodeBuilds([copy]);
     git(root, "worktree", "remove", "--force", copy);
     rmSync(at, { recursive: true, force: true });
   }
