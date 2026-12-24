@@ -1624,7 +1624,7 @@ const answer = (t: Target, kept: Kept) =>
           step: lane._tag,
           at,
           ask: `${lane.question}${lane.options.length ? `\n\nOptions:\n${lane.options.map((o) => `- ${o}`).join("\n")}` : ""}`,
-          say: ["answer --text <their words>"],
+          say: ["answer --text <the answer, restated>"],
         } satisfies Next;
       case "Done":
         return {
