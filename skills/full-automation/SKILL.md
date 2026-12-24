@@ -6,7 +6,8 @@ description: Run agreed issues for the owner until a set time, then send one rep
 # full-automation
 
 The owner gives you a window: issues and an end time. Inside it, you answer the lanes for them. Use the `cirak` skill
-for every command.
+for every command. Its "Write for GitHub" rule holds for all you write there in a window: the issues you file, your
+decision comments, why you leave an issue, and the text in your commands.
 
 ## Agree
 
@@ -29,7 +30,8 @@ the afternoon), or the issues are unclear. With no issues agreed, go back to Agr
 
 ## Save the window
 
-Write `~/.cirak/windows/<owner>-<repo>-<start date and time>.md` (`$CIRAK_HOME/windows/` when that is set). Keep in it:
+Write `~/.cirak/windows/<owner>-<repo>-<start date and time>.md` (`$CIRAK_HOME/windows/` when that is set). The file is
+private to this Mac, so it may keep the owner's exact words. Keep in it:
 
 - this chat's id and the owner's words
 - the issues in order, and each one's state

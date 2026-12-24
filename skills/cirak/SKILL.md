@@ -27,6 +27,22 @@ in another folder, tell the owner to start the lane from a chat in that project,
 
 The repo must be set up: `.cirak.toml` at the root. If it is missing, run the `setup-cirak` skill first and come back.
 
+## Write for GitHub
+
+This holds for all you write for GitHub or the repo's files: issue titles and bodies, `## Owner decision` sections,
+comments, PR text, decision records, and the text you give to `cirak answer`, `changes`, `cut` and `close`, which çırak
+posts on the issue as it is.
+
+- State the decision in neutral, professional, technical language. Never repeat or closely copy the owner's chat
+  sentences: the chat is private, and a repo may be public one day.
+- Keep every detail: what was decided, limits, numbers, names of things, and the reason if they gave one. Add nothing
+  the owner did not decide.
+- If the meaning is not clear enough to restate, ask the owner first.
+- Exact text meant for the product (a label, a message, an example input) stays exact. Naming the owner is fine.
+
+Example: the owner says "nah make it shorter lol, nobody reads that". You write: "Shorten the description to one
+sentence. Users are unlikely to read a longer text."
+
 ## File it (when there is no issue yet)
 
 Write the issue from the conversation: a title, what and why in a few lines, and a first guess at "done when". File it
@@ -50,34 +66,34 @@ instead of starting a new one (below).
 Its answer is one line of JSON from `cirak next` (or `cirak failed: …`). Act on `mover`:
 
 - **person, step AwaitAnswer** — triage needs something only the owner knows. Ask them the question (`ask`) as
-  it is, in one message. When they answer, run `cirak answer --issue <N> --text "<their words>"`, then continue the
+  it is, in one message. When they answer, run `cirak answer --issue <N> --text "<the decision, restated>"`, then continue the
   operator: triage runs again with the answer.
 - **person, step AwaitPlanOk** — show the plan (`ask`) to the owner, short, and ask: "Build this?" On their yes, run
-  `cirak approve --issue <N>`; on changes, `cirak changes --issue <N> --note "<their words>"`. Then continue the
+  `cirak approve --issue <N>`; on changes, `cirak changes --issue <N> --note "<the decision, restated>"`. Then continue the
   operator. The plan opens with its size and why: say that first. Small means no test writer and no mutation step: the
   builder writes the tests, then checks, one review, merge. If the owner wants the other size, their yes is
   `cirak approve --issue <N> --size full` (or `--size small`, refused for a plan with more than one task, a rule change
   or more than 5 properties).
 - **person, step AwaitExamOk** — the plan's rule changes are open as their own PR, and its checks and review passed. Give the owner its link and the
   changes (`ask`), and ask: "Merge these first?" On yes, `cirak approve --issue <N>`; on changes,
-  `cirak changes --issue <N> --note "<their words>"`. When the owner rules a listed change out, drop it:
-  `cirak cut --issue <N> --note "<their words>" --drop <path,path>`. Never send that as a note to the writer, who must
+  `cirak changes --issue <N> --note "<the decision, restated>"`. When the owner rules a listed change out, drop it:
+  `cirak cut --issue <N> --note "<the decision, restated>" --drop <path,path>`. Never send that as a note to the writer, who must
   hand back every listed file. The writer then writes the others again; when none is left, the PR is closed and the work
-  starts. When the plan itself is wrong, `cirak changes --issue <N> --replan --note "<their words>"` closes the PR and
+  starts. When the plan itself is wrong, `cirak changes --issue <N> --replan --note "<the decision, restated>"` closes the PR and
   goes back to planning. Then continue the operator.
 - **person, step AwaitTestsOk** — the tests written first (or for a review's findings) surprised: a new property's test already passes, an
   existing one's fails, or the writer says no test can check one. Show `ask` as it is. On "build on them", run
-  `cirak approve --issue <N>`; on what the writer should do instead, `cirak changes --issue <N> --note "<their words>"`.
+  `cirak approve --issue <N>`; on what the writer should do instead, `cirak changes --issue <N> --note "<the decision, restated>"`.
   Then continue the operator.
 - **person, step AwaitMutantsOk** — the test writer says no test can tell some mutants apart from the code. Show
-  `ask`. On "let them live", `cirak approve --issue <N>`; on how a test can, `cirak changes --issue <N> --note "<their
-  words>"`. Then continue the operator. A redo goes only to the test writer, who can only add new test files. Never
+  `ask`. On "let them live", `cirak approve --issue <N>`; on how a test can, `cirak changes --issue <N> --note "<the
+  decision, restated>"`. Then continue the operator. A redo goes only to the test writer, who can only add new test files. Never
   offer a redo that needs the code itself to change (a split, a new export): offer to let them live and file that
   change as its own issue.
 - **person, step AwaitTouchedOk** — a build or fix changed tests the test writer wrote. Its work is kept. Show `ask`,
   which names the files, and any reason the builder gave in the issue's last comment, and ask which was wrong. On "take
   the changed tests", `cirak approve --issue <N>`: the checks run next. On "send it back", `cirak changes --issue <N>
-  --note "<their words>"`: code puts those files back, then one fix round starts with the note. Then continue the
+  --note "<the decision, restated>"`: code puts those files back, then one fix round starts with the note. Then continue the
   operator.
 - **person, step AwaitShipOk** — ask "Merge #<pr>?" If `ask` says why it needs their yes (files CODEOWNERS gives to
   others, or changes to what judges the work: AGENTS.md, CLAUDE.md, `.cirak.toml`, the rubric, CI, Stryker), say that
@@ -89,7 +105,7 @@ Its answer is one line of JSON from `cirak next` (or `cirak failed: …`). Act o
   - "merge it as it is": `cirak approve --issue <N>`. It is offered only when a review stopped the lane, so the checks
     passed. Code takes in main and runs the checks again, then merges with no further review. If the checks fail, or
     someone pushes a commit, this yes no longer counts.
-  - "cut the scope": `cirak cut --issue <N> --note "<their words>"`, with `--drop c2,c3` for done-when lines they give
+  - "cut the scope": `cirak cut --issue <N> --note "<the decision, restated>"`, with `--drop c2,c3` for done-when lines they give
     up. The rest gets one fix round.
   - "close": as in "Closing a lane" below.
   Plain `cirak resume` is refused here. Use `cirak resume --recheck --issue <N>` only when the fault was outside the
@@ -108,7 +124,7 @@ Its answer is one line of JSON from `cirak next` (or `cirak failed: …`). Act o
   Parked because the builder changed nothing (what the task asks was already built): the owner may say go on, which
   takes the work as it is to the checks (`cirak approve --issue <N>`). Resume only runs the builder again.
 - **Closing a lane** — when the owner says to close, drop or stop a lane for good (a split, a change of mind), ask why
-  if they didn't say, then run `cirak close --issue <N> --why "<their reason>"`. It works at any step before the end,
+  if they didn't say, then run `cirak close --issue <N> --why "<the reason, restated>"`. It works at any step before the end,
   posts the reason on the issue, closes the issue as not planned, and leaves the branch and any PR as they are.
   Closing removes the step folders; commits already saved on the lane stay at `refs/cirak/lane/<N>`. If the owner wants
   a fresh lane on the same issue later, add `--keep-issue`.
@@ -149,6 +165,6 @@ that is still running.
 - Never record an agent step's result yourself, and never approve for the owner. The one exception, for
   approving only: a full-automation window the owner started in this chat, as the `full-automation` skill says.
 - Never edit the issue while a step is running: the step read it at its start and will miss the change. Wait until the
-  lane stops for a person. Then write the owner's decision in the issue, under a `## Owner decision` heading, and
-  continue the lane. If the decision cannot wait, stop the operator first.
+  lane stops for a person. Then write the owner's decision in the issue, under a `## Owner decision` heading and
+  restated as in "Write for GitHub", and continue the lane. If the decision cannot wait, stop the operator first.
 - Keep messages to the owner short: what happened, and what you need from them.

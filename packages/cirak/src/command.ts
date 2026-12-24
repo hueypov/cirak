@@ -231,7 +231,7 @@ const answer = Command.make(
   {
     repo: repoFlag,
     issue: issueFlag,
-    text: Flag.String("text").pipe(Flag.withDescription("the owner's answer to triage's question, in their words")),
+    text: Flag.String("text").pipe(Flag.withDescription("the owner's answer to triage's question, restated in neutral wording")),
   },
   ({ repo, issue, text }) =>
     target(repo, issue).pipe(
@@ -265,7 +265,7 @@ const cut = Command.make(
   {
     repo: repoFlag,
     issue: issueFlag,
-    note: Flag.String("note").pipe(Flag.withDescription("what to leave out and why, in the owner's words")),
+    note: Flag.String("note").pipe(Flag.withDescription("what to leave out and why, restated in neutral wording")),
     drop: Flag.String("drop").pipe(
       Flag.withDescription("what to drop, with commas: at a stop, done-when ids such as c2,c3; at the rule changes' PR, listed paths"),
       Flag.withDefault(""),
