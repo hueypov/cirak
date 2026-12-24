@@ -405,8 +405,8 @@ describe("Xcode's build folders", { timeout: 180_000 }, () => {
 
     const failing = machine();
     expect(await checks(failing).check({ exit: 1 })).toMatchObject({ _tag: "MainRed", name: "app" });
-    // One for the PR's copy, one for the default branch's.
-    expect(new Set(madeBy(failing)).size).toBe(2);
+    // Two for the PR's copies, two for the default branch's: a check that fails runs once more in a fresh copy.
+    expect(new Set(madeBy(failing)).size).toBe(4);
     expect(builds(failing)).toEqual([]);
   });
 

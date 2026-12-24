@@ -2,8 +2,11 @@
  * Runs a repo's checks at one commit, in a fresh worktree of it, with no agent. The lane's Check step and
  * `cirak check` both come here.
  *
- * A check that fails at a PR's head is run again on the default branch's tip. If it fails there too, the PR did not
- * break it: the answer is `MainRed`, and the lane stops for a person instead of spending a fix round on it.
+ * A check that fails runs once more at the same commit, in a fresh copy: a busy machine alone can make one fail. If it
+ * passes then, it counts as passed. A check stopped at the time limit gets no second run.
+ *
+ * A check that fails at a PR's head is then run on the default branch's tip, under the same rule. If it fails there too,
+ * the PR did not break it: the answer is `MainRed`, and the lane stops for a person instead of spending a fix round on it.
  *
  * Long commands never block the process: `next` renews the lane's lock beside them (lock.ts). Each function here takes
  * a `stop` signal and hands it to its commands; `waitFor` ties that signal to an Effect's interruption.
@@ -21,14 +24,24 @@ import { dropXcodeBuilds } from "./xcode.ts";
 
 type Check = Config["checks"][number];
 
-export type CheckResult =
+/** The names of the checks that ran a second time, in order. Left out when none did. */
+export type Retried = { readonly retried?: readonly [string, ...string[]] };
+
+/** `names` as the field, each once. */
+export const retriedOf = (names: ReadonlyArray<string> = []): Retried => {
+  const [first, ...rest] = new Set(names);
+  return first === undefined ? {} : { retried: [first, ...rest] };
+};
+
+export type CheckResult = (
   | { readonly _tag: "Green"; readonly ran: ReadonlyArray<string> }
   /** A check failed at the PR's head and passes on the default branch: the PR's to fix. */
   | { readonly _tag: "Red"; readonly name: string; readonly output: string }
   /** A check fails on the default branch too: no fix to the PR can make it pass. */
   | { readonly _tag: "MainRed"; readonly name: string; readonly output: string }
   /** The checks could not run at all: no commit, no install, a timeout. */
-  | { readonly _tag: "Broken"; readonly why: string };
+  | { readonly _tag: "Broken"; readonly why: string }
+) & Retried;
 
 const TAIL = 80;
 const tail = (text: string) => text.split("\n").slice(-TAIL).join("\n").trim();
@@ -141,10 +154,11 @@ export const run = async (cwd: string, command: ReadonlyArray<string>, seconds: 
   return { ok: done.ended._tag === "Exited" && done.ended.code === 0, timedOut: false, output };
 };
 
-export type Run =
+export type Run = (
   | { readonly _tag: "Passed" }
   | { readonly _tag: "Failed"; readonly check: Check; readonly output: string }
-  | { readonly _tag: "Broken"; readonly why: string };
+  | { readonly _tag: "Broken"; readonly why: string }
+) & Retried;
 
 /**
  * Runs `use` in a throwaway worktree at `commit`, after the repo's install; removes the worktree after, and the build
@@ -175,15 +189,33 @@ export const withCopy = async <A>(
   }
 };
 
-/** Installs and runs `checks` at `commit` in a throwaway worktree, stopping at the first that fails. */
+/** Runs one check in `copy`, once. */
+const runIn = async (copy: string, check: Check, config: Config, stop?: AbortSignal): Promise<Run> => {
+  const result = await run(copy, check.run, config.within, stop);
+  if (result.timedOut) return { _tag: "Broken", why: `${check.name} ${result.output}` };
+  if (!result.ok) return { _tag: "Failed", check, output: `${check.name} failed (${check.run.join(" ")}):\n${result.output}` };
+  return { _tag: "Passed" };
+};
+
+/**
+ * Installs and runs `checks` at `commit` in a throwaway worktree, stopping at the first that fails twice. The second
+ * run has a worktree of its own; when it could not finish, the first failure stands.
+ */
 const runAt = (root: string, commit: string, checks: ReadonlyArray<Check>, config: Config, stop?: AbortSignal): Promise<Run> =>
   withCopy(root, commit, config, async (copy): Promise<Run> => {
+    const retried: Array<string> = [];
     for (const check of checks) {
-      const result = await run(copy, check.run, config.within, stop);
-      if (result.timedOut) return { _tag: "Broken", why: `${check.name} ${result.output}` };
-      if (!result.ok) return { _tag: "Failed", check, output: `${check.name} failed (${check.run.join(" ")}):\n${result.output}` };
+      let result = await runIn(copy, check, config, stop);
+      if (result._tag === "Failed") {
+        const second = await withCopy(root, commit, config, (fresh) => {
+          retried.push(check.name);
+          return runIn(fresh, check, config, stop);
+        }, stop);
+        if (second._tag !== "Broken") result = second;
+      }
+      if (result._tag !== "Passed") return { ...result, ...retriedOf(retried) };
     }
-    return { _tag: "Passed" };
+    return { _tag: "Passed", ...retriedOf(retried) };
   }, stop);
 
 /** Runs one check at `sha`, a commit in the project's git, with the repo's install first. */
@@ -201,14 +233,14 @@ export const checkPr = async (root: string, pr: number, sha: string, config: Con
   return checkAt(root, sha, config, stop);
 };
 
-/** Runs the checks at `sha`, a commit in the project's git; a failure is run again on the default branch's tip. */
+/** Runs the checks at `sha`, a commit in the project's git; one that fails twice is run on the default branch's tip. */
 export const checkAt = async (root: string, sha: string, config: Config, stop?: AbortSignal): Promise<CheckResult> => {
   if (config.checks.length === 0) return { _tag: "Broken", why: "no checks are set in .cirak.toml ([[checks.run]])" };
 
   const atHead = await runAt(root, sha, config.checks, config, stop);
   switch (atHead._tag) {
     case "Passed":
-      return { _tag: "Green", ran: config.checks.map((c) => c.name) };
+      return { _tag: "Green", ran: config.checks.map((c) => c.name), ...retriedOf(atHead.retried) };
     case "Broken":
       return atHead;
     case "Failed": {
@@ -216,12 +248,13 @@ export const checkAt = async (root: string, sha: string, config: Config, stop?: 
       try {
         main = fetchBase(root);
       } catch (e) {
-        return { _tag: "Broken", why: `could not fetch the default branch: ${e instanceof Error ? e.message : String(e)}` };
+        return { _tag: "Broken", why: `could not fetch the default branch: ${e instanceof Error ? e.message : String(e)}`, ...retriedOf(atHead.retried) };
       }
       const onMain = await runAt(root, main, [atHead.check], config, stop);
+      const retried = retriedOf([...(atHead.retried ?? []), ...(onMain.retried ?? [])]);
       return onMain._tag === "Failed"
-        ? { _tag: "MainRed", name: atHead.check.name, output: onMain.output }
-        : { _tag: "Red", name: atHead.check.name, output: atHead.output };
+        ? { _tag: "MainRed", name: atHead.check.name, output: onMain.output, ...retried }
+        : { _tag: "Red", name: atHead.check.name, output: atHead.output, ...retried };
     }
   }
 };

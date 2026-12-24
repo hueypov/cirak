@@ -6,7 +6,7 @@ import { Cause, Effect, Fiber } from "effect";
 import { CODE_TTL, claimOf, holds, isOwn, lostWhy, WAIT_TTL } from "./lock.ts";
 import { once } from "./writes.ts";
 import { type AgentLane, briefOf, followUpOf } from "./briefs.ts";
-import { checkAt, testsAt, testsIn, waitFor, withCopy } from "./check.ts";
+import { checkAt, type Retried, retriedOf, testsAt, testsIn, waitFor, withCopy } from "./check.ts";
 import { writtenFiles } from "./tests.ts";
 import { mutantsForm, mutantsPrompt, mutateIn, readAnswered, spansOf } from "./mutation.ts";
 import { mutantText, placeIn } from "./mutant.ts";
@@ -94,6 +94,12 @@ const labelOf = (lane: Lane): string => {
 };
 
 const short = (sha: string) => sha.slice(0, 7);
+
+const retriedWords = (names: ReadonlyArray<string>) => `Needed a second run: ${names.join(", ")}`;
+
+/** Where no comment says how the checks ended, a warning names the ones that needed a second run. */
+const warnRetried = ({ retried }: Retried) => (retried ? Effect.logWarning(retriedWords(retried)) : Effect.void);
+
 const numbered = (lines: ReadonlyArray<string>, from = 0) => lines.map((line, i) => `${from + i + 1}. ${line}`).join("\n");
 /**
  * As `numbered`, with an item's later lines indented to its text, so a code fence it leaves open ends with the item and
@@ -321,11 +327,11 @@ export const commentOf = (event: Event, lane: Lane): string => {
       case "MainMoved":
         return "GitHub would not merge: the default branch moved. Catching up and checking again.";
       case "ChecksPassed":
-        return `Checks passed at ${short(event.sha)}.`;
+        return `Checks passed at ${short(event.sha)}.${event.retried ? ` ${retriedWords(event.retried)}.` : ""}`;
       case "CiFailed":
         return `GitHub's CI failed at ${short(event.sha)}.\n\n<details><summary>output</summary>\n\n\`\`\`\n${event.output}\n\`\`\`\n</details>`;
       case "ChecksFailed":
-        return `Checks failed at ${short(event.sha)}.\n\n<details><summary>output</summary>\n\n\`\`\`\n${event.output}\n\`\`\`\n</details>`;
+        return `Checks failed at ${short(event.sha)}.${event.retried ? ` ${retriedWords(event.retried)}.` : ""}\n\n<details><summary>output</summary>\n\n\`\`\`\n${event.output}\n\`\`\`\n</details>`;
       case "ReviewPassed":
         if (event.carried) return `Review carried from ${short(event.carried)} to ${short(event.sha)}: only main moved under it, and the reviewed diff replays to exactly this head.`;
         return `Review passed at ${short(event.sha)}.${gradesOf(event, lane)}${event.advice?.length ? adviceBlock(event.advice) : ""}${reviewTail(event)}`;
@@ -745,6 +751,7 @@ const watchCi = (t: Target, pr: number, sha: string) =>
     const run = yield* checkHead(t.root, t.repo, pr, sha, t.config);
     if (run.statusWarning) yield* Effect.logWarning(run.statusWarning);
     if (run.why) yield* Effect.logWarning(run.why);
+    yield* warnRetried(run);
     const local = localAt([run], sha);
     const started = Date.now();
     for (;;) {
@@ -835,15 +842,17 @@ const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, S
       const result = yield* waitFor((stop) => checkAt(t.root, head, t.config, stop));
       switch (result._tag) {
         case "Green":
-          return yield* move(t, kept, { _tag: "ChecksPassed", sha: head });
+          return yield* move(t, kept, { _tag: "ChecksPassed", sha: head, ...retriedOf(result.retried) });
         case "Red":
-          return yield* move(t, kept, { _tag: "ChecksFailed", sha: head, output: result.output });
+          return yield* move(t, kept, { _tag: "ChecksFailed", sha: head, output: result.output, ...retriedOf(result.retried) });
         case "MainRed":
+          yield* warnRetried(result);
           return yield* move(t, kept, {
             _tag: "Stuck",
             reason: `main is already red: ${result.name} fails on the default branch too, so the PR cannot fix it. Make it pass on main (or fix the check in .cirak.toml), then resume.\n\n${result.output}`,
           });
         case "Broken":
+          yield* warnRetried(result);
           return yield* move(t, kept, { _tag: "Stuck", reason: result.why });
       }
     }
@@ -1060,6 +1069,7 @@ const reviewExam = (t: Target, lane: Extract<Lane, { _tag: "ExamReview" }>, issu
     if (pr.head !== lane.sha)
       return { _tag: "Stuck", reason: `the rule changes' PR #${lane.pr} is at ${short(pr.head)}, not ${short(lane.sha)} where the writer left it. Someone changed it; resume once it is back.` } satisfies Event;
     const checked = yield* waitFor((stop) => checkAt(t.root, lane.sha, t.config, stop));
+    yield* warnRetried(checked);
     if (checked._tag === "Red") return { _tag: "ExamRedo", note: `the checks failed on the rule changes:\n${checked.output}` } satisfies Event;
     if (checked._tag === "MainRed") return { _tag: "Stuck", reason: `main is already red: ${checked.name} fails on the default branch too.\n\n${checked.output}` } satisfies Event;
     if (checked._tag === "Broken") return { _tag: "Stuck", reason: checked.why } satisfies Event;

@@ -126,7 +126,7 @@ describe("one local run at a PR head", () => {
     expect(lines(w.log)).toEqual(["seen", "seen"]);
   }, 60_000);
 
-  it("p5: install runs first and then every check once, even after the first check fails", async () => {
+  it("p5: install runs first and then every check, even after the first check fails twice", async () => {
     const w = world();
     const config = configOf({
       install: record(w.log, "install"),
@@ -137,7 +137,7 @@ describe("one local run at a PR head", () => {
       ],
     });
     const run = await runLocal(w.clone, 1, w.head, config);
-    expect(lines(w.log)).toEqual(["install", "one", "two", "three"]);
+    expect(lines(w.log)).toEqual(["install", "one", "install", "one", "two", "three"]);
     expect(localAt([run], w.head)).toBe("red");
   }, 60_000);
 
@@ -248,7 +248,7 @@ describe("one local run at a PR head", () => {
     expect(localAt([badRun], red.head)).toBe("red");
   }, 60_000);
 
-  it("p25: the repo's gitleaks check scans the checkout once and a finding makes the run red", async () => {
+  it("p25: the repo's gitleaks check scans the checkout, and a finding is scanned once more and makes the run red", async () => {
     const w = world();
     const toml = readFileSync(fileURLToPath(new URL("../../../.cirak.toml", import.meta.url)), "utf8");
     const repoChecks = loadCommitted(toml, ".cirak.toml").checks;
@@ -262,7 +262,7 @@ describe("one local run at a PR head", () => {
     chmodSync(fake, 0o755);
     process.env.PATH = `${bin}:${saved.PATH ?? ""}`;
     const run = await runLocal(w.clone, 1, w.head, configOf({ checks: scans }));
-    expect(lines(scanLog)).toHaveLength(1);
+    expect(lines(scanLog)).toHaveLength(2);
     expect(localAt([run], w.head)).toBe("red");
   }, 60_000);
 });

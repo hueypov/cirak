@@ -228,8 +228,9 @@ export const Event = Schema.Union([
   Schema.TaggedStruct("MainConflicts", { files: Schema.NonEmptyArray(Text) }),
   /** GitHub would not merge, and the default branch is not in the PR: catch up and check again. */
   Schema.TaggedStruct("MainMoved", {}),
-  Schema.TaggedStruct("ChecksPassed", { sha: Sha }),
-  Schema.TaggedStruct("ChecksFailed", { sha: Sha, output: Text }),
+  /** `retried`, here and below: the checks that needed a second run. Left out when none did, and on older lanes. */
+  Schema.TaggedStruct("ChecksPassed", { sha: Sha, retried: Schema.optionalKey(Schema.NonEmptyArray(Text)) }),
+  Schema.TaggedStruct("ChecksFailed", { sha: Sha, output: Text, retried: Schema.optionalKey(Schema.NonEmptyArray(Text)) }),
   /** GitHub's CI failed on the PR at `sha`; `output` is the failed jobs' log ends. */
   Schema.TaggedStruct("CiFailed", { sha: Sha, output: Text }),
   /** `judged`: each criterion at the version the review passed it. Merge needs every current one (ready.ts). */
