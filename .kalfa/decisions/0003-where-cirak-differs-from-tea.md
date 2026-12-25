@@ -55,3 +55,7 @@ Tea parity is the rule (0001). The owner chose these differences; a parity check
   at both again before turning it on (owner, 2026-12-22, #24).
 - Tea stops every process its builder started (`build/guard.ts:8-29`). T3 starts our builders, so çırak stops what still
   runs in the builder's folder, and what runs under it. A process that moved to another folder can stay (#24).
+- Tea's `adr` skill has the record written with the pull request that builds the choice, and a second reader looks for
+  clashes with other records (`.agents/skills/adr/SKILL.md`). In çırak the planner names the record, the owner approves
+  it with the plan, and the builder writes it in the same PR. The second reader is left out, because çırak's review
+  already reads every PR. The number is the PR's number, as in tea (its decision 3699) (#132).
