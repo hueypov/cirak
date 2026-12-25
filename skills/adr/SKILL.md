@@ -12,6 +12,10 @@ request that adds the record, padded to four digits: `0140-slug.md` for PR 140. 
 have. The format is the ADR format in the `domain-modeling` skill: a title, then one to three sentences of context, what
 we decided and why. Read the ADR format (`../domain-modeling/ADR-FORMAT.md`, beside this skill) before you write one.
 
+The one exception to "one file each" is `<number>-setup-decisions.md`: the `setup-cirak` skill writes it, with one `##`
+section per decision. A decision made after setup gets a file of its own, even on a related topic. When one decision in
+the setup file changes, delete only its section, never the whole file.
+
 Write an ADR only when all three hold: the decision is hard to reverse, a reader of the code would
 find it surprising, and it was a real trade-off between options. Anything else is a setting, a
 guideline in the docs, or nothing to record.

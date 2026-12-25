@@ -46,7 +46,8 @@ Stop at about eight. Cover, in this order, skipping what is already clear:
 1. "This is <two-sentence summary>. Right?"
 2. Checks: "Before a PR merges, run <checks from facts>?" (and the install command).
 3. Merge: "Merge on its own once checks and review pass, or ask you first?" Default: on its own.
-4. Each settled choice you found: "Is <choice> settled on purpose?" A yes becomes an ADR.
+4. Each settled choice you found: "Is <choice> settled on purpose?" A yes goes in the setup decisions file (step 4) if it
+   passes the three tests in the `adr` skill.
 5. Each unclear or doubled domain word: "Is **Member** the same as **User** here?"
 
 For an empty repo, ask instead: what it is, the stack, the test command, and where it deploys.
@@ -115,7 +116,10 @@ With none, use tea's layout (`.kalfa/…`). Create a folder only when a file goe
   `@AGENTS.md`.
 - **Glossary** — the domain words the owner confirmed, in `domain-modeling/GLOSSARY-FORMAT.md`'s format, in the
   glossary folder (`GLOSSARY.md`). Only confirmed words.
-- **Decisions** — one ADR per choice the owner confirmed as settled, with the `adr` skill. None the owner didn't confirm.
+- **Decisions** — one file, `<number>-setup-decisions.md`, for every choice the owner confirmed as settled that passes
+  the three tests in the `adr` skill. Draft it as `0000-setup-decisions.md` in the decisions folder: a title, then one
+  `##` section per decision, each with one to three sentences of context, choice and why. If no confirmed choice passes,
+  write no file. None the owner didn't confirm.
 
 Apply the first answer after writing the checks. Confirm which CI workflows to manage with the owner.
 Add `# cirak: managed` as their first line. Leave mutation.yaml and unrelated workflows untouched.
@@ -129,7 +133,12 @@ Explain that the default branch's committed settings take effect after merge.
 - If the repo has no commits (`git.hasCommits` false), ask before making the first commit on the default branch.
 - Otherwise branch `<prefix>cirak-init` (the owner's branch prefix if they have one, e.g. `huey/`), commit, push, and
   open one PR titled "Set up çırak". The body lists each file and one line on why.
+- If you drafted `0000-setup-decisions.md`, rename it to the PR's number, padded to four digits
+  (`0001-setup-decisions.md` for PR 1), update any mention of the draft name, the PR body included, and push. Do this
+  before you tell the owner the PR is ready.
 - If there is no GitHub remote (`git.github` null), commit on the branch and tell the owner it is local only.
+  There is no PR number, so before you commit, name the decisions file `0001-setup-decisions.md`, or the next free
+  number if a record already has that one, and update any mention of the draft name.
 
 ## 6. Report
 
