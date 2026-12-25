@@ -2,7 +2,7 @@
 
 > **Where records live.** Read `.kalfa/kalfa.toml`: each `[[records.kinds]]` names its folder. Repos set up by çırak in tea's layout use `.kalfa/decisions/` and `.kalfa/glossary/`; repos with fabrika's layout use `.decisions/` and `.glossary/`. Below, `.kalfa/decisions/` means "the decisions folder this repo names". With no `kalfa.toml`, run `cirak init --facts` and read `records`.
 
-ADRs live in `.kalfa/decisions/` and use sequential numbering: `0001-slug.md`, `0002-slug.md`, etc.
+ADRs live in `.kalfa/decisions/` and are named `<number>-slug.md`, by the number of the pull request that adds them: `0140-slug.md` for PR 140.
 
 Create the `.kalfa/decisions/` directory lazily: only when the first ADR is needed.
 
@@ -29,7 +29,9 @@ The code says _what_ the app does, and stays the source of truth for it. An ADR 
 
 ## Numbering
 
-Scan `.kalfa/decisions/` for the highest existing number and increment by one.
+A new ADR takes the number of the pull request that adds it, padded to four digits. Two pull requests then cannot pick the same number. Existing ADRs keep their numbers.
+
+Write it as `0000-slug.md` until the pull request is open. In a çırak lane, code then renames it. By hand: open the pull request, rename the file to its number, update any mention of the draft name, and push. A `0000-` file never reaches the default branch.
 
 ## When to offer an ADR
 

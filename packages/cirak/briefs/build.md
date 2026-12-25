@@ -72,6 +72,9 @@ These paths are the exam:
 <!-- why: tea says "say so under `left`". A çırak builder that stops hands back no report, so it records Stuck instead (briefs.ts COMMON). tea's builder may never change the test writer's files; a change to one keeps the work and asks a person (program.ts:1407), and çırak does the same (work.ts touchedIn). -->
 You never add, change or delete a file there. If a test or law looks wrong or impossible, stop and record Stuck with why. Never work around it. A change to a test listed above stops the lane for the owner, whether or not a deviation names it.
 
+<!-- why: tea's adr skill has the record written with the code. In çırak the plan names it and code numbers it once the PR is open (issue #132, ADR 0003), so a fix round may find it under its number. -->
+One exception: when the plan names a new decision record, write it in this work. Put it in the repo's decisions folder (`.kalfa/decisions/` or `.decisions/`), under the draft name the plan gives, `0000-<slug>.md`. Use the ADR format: a `# ` title, then one to three sentences with the context, the choice and why. Do not pick a number: code puts the PR's number in place of `0000` later. Where other files cite the record, use its whole file name, so code can update it. If a fix round finds the record already numbered, edit that file and add no second one. Everything else in `.kalfa/` stays off limits.
+
 # What the last review left open
 
 {open}

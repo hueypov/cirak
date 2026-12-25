@@ -13,6 +13,7 @@ import { fetchBase } from "./local.ts";
 import { fenced, RULE_FILES, type Ticket, ticketWords, withComments } from "./review.ts";
 import type { Property } from "./testwriter.ts";
 import type { ExamChange } from "./exam.ts";
+import { isDraft, isRecord } from "./record.ts";
 import { fillBrief, loadBrief } from "./prompts.ts";
 
 export type IntakePack = {
@@ -366,6 +367,7 @@ export type RepoView = { readonly exists: (path: string) => boolean; readonly is
 
 export const checkPlan = (form: PlanForm, criteria: Criteria, repo: RepoView): ReadonlyArray<string> => {
   const { exists, isRule } = repo;
+  const isNewRecord = (path: string) => isRecord(path) && !exists(path);
   const problems: Array<string> = [];
   const plan = form.plan.trim();
   if (!plan) problems.push("The plan is empty.");
@@ -389,8 +391,12 @@ export const checkPlan = (form: PlanForm, criteria: Criteria, repo: RepoView): R
     if (!f.path) problems.push("files has an empty path.");
     else if (f.new && exists(f.path)) problems.push(`${f.path} is marked new, but it is already on the default branch.`);
     else if (!f.new && !exists(f.path)) problems.push(`${f.path} is not on the default branch. Check the path, or mark it new.`);
-    if (f.path && isRule(f.path)) problems.push(`${f.path} judges the work: a rule change goes in exam, not files.`);
+    if (isNewRecord(f.path)) {
+      if (!isDraft(f.path)) problems.push(`${f.path} is a new decision record: name it 0000-<slug>.md. Code gives it its PR's number.`);
+    } else if (f.path && isRule(f.path)) problems.push(`${f.path} judges the work: a rule change goes in exam, not files.`);
   }
+  const records = [...new Set(paths.map((f) => f.path).filter(isNewRecord))];
+  if (records.length > 1) problems.push(`A plan names at most one new decision record, and this one names ${records.join(", ")}.`);
 
   if (form.properties.length === 0 && !form.noTestsWhy?.trim())
     problems.push("properties is empty: give the claims tests will check, or say in noTestsWhy why the change needs none.");
@@ -409,6 +415,7 @@ export const checkPlan = (form: PlanForm, criteria: Criteria, repo: RepoView): R
   form.exam.forEach((e, i) => {
     const path = examPaths[i]!;
     if (!path) problems.push(`Exam change ${i + 1} has no path.`);
+    else if (isNewRecord(path)) problems.push(`${path} is a new decision record: it goes in files, as 0000-<slug>.md, and the builder writes it.`);
     else if (!isRule(path)) problems.push(`${path} is not a rule file: it goes in files, and the builder changes it.`);
     else if (examPaths.indexOf(path) !== i) problems.push(`${path} is in exam twice: say each file's change once.`);
     if (!e.change.trim() || !e.why.trim()) problems.push(`Exam change ${i + 1} needs its change and why, each said.`);
@@ -455,6 +462,10 @@ export const planTextOf = (form: PlanForm, criteria: Criteria): string => {
   const exam = form.exam.length
     ? `\n\n**Rule changes**, landed first in a PR of their own, after your yes\n\n${form.exam.map((e) => `- \`${pathOf(e.path)}\`: ${e.change.trim()} (why: ${e.why.trim()})`).join("\n")}`
     : "";
+  const { record } = recordOf(form);
+  const recorded = record
+    ? `\n\n**New decision record**, written in the same PR as the code; your yes covers it too\n\n- \`${record}\`. It takes the PR's number in place of 0000.`
+    : "";
   const questions = (form.questions ?? []).filter((q) => q.ask.trim());
   const asked = questions.length
     ? `\n\n**Open questions**, planned with the lean; your yes takes each lean\n\n${questions.map(questionLine).join("\n")}`
@@ -462,7 +473,7 @@ export const planTextOf = (form: PlanForm, criteria: Criteria): string => {
   const gaps = (form.gaps ?? []).map((g) => g.trim()).filter(Boolean);
   const gapped = gaps.length ? `\n\n**Gaps** the planner found\n\n${gaps.map((g) => `- ${g}`).join("\n")}` : "";
   const size = form.size ? `**Size: ${form.size.small ? "small" : "full"}.** ${form.size.why.trim()}\n\n` : "";
-  return `${size}${form.plan.trim()}\n\n**Covers**\n\n${covers.join("\n")}${props}${exam}${tasks}${asked}${gapped}`;
+  return `${size}${form.plan.trim()}\n\n**Covers**\n\n${covers.join("\n")}${props}${exam}${recorded}${tasks}${asked}${gapped}`;
 };
 
 /** One open question as the owner reads it: the ask, the options, the lean and why, and what is unsure. Pure. */
@@ -496,6 +507,12 @@ const testsOf = (form: PlanForm): { readonly properties?: readonly [Property, ..
 const examOf = (form: PlanForm): { readonly exam?: readonly [ExamChange, ...ExamChange[]] } => {
   const [first, ...rest] = form.exam.map((e) => ({ path: pathOf(e.path), change: e.change.trim(), why: e.why.trim() }));
   return first ? { exam: [first, ...rest] } : {};
+};
+
+/** The one new record the plan lists, as its draft path (checkPlan refuses a second). Pure. */
+const recordOf = (form: PlanForm): { readonly record?: string } => {
+  const record = form.files.map((f) => pathOf(f.path)).find(isDraft);
+  return record === undefined ? {} : { record };
 };
 
 /** The form's tasks as the lane keeps them: trimmed, paths cleaned. Pure. */
@@ -535,6 +552,7 @@ export const eventOfPlan = (form: unknown, now: Criteria, ownerAsked: boolean, r
       ...(read.size ? { size: { small: read.size.small, why: read.size.why.trim() } } : {}),
       ...testsOf(read),
       ...examOf(read),
+      ...recordOf(read),
       ...guidesOf(read),
       ...(read.tasks.length > 1 ? { tasks: tasksOf(read) } : {}),
       ...(criteria !== now ? { criteria: [first!, ...rest] } : {}),

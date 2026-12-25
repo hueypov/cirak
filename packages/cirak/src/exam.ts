@@ -42,10 +42,19 @@ export const addedLines = (diff: string): ReadonlyArray<Added> => {
   return added;
 };
 
-/** Why the owner must say yes before this merges, from the changed files and the diff; empty when nothing judges itself. Pure. */
-export const examReasons = (files: ReadonlyArray<string>, diff: string, extra: ReadonlyArray<string>): ReadonlyArray<string> => {
+/**
+ * Why the owner must say yes before this merges, from the changed files and the diff; empty when nothing judges itself.
+ * `planned`: the one path that needs no yes, the planned record's numbered name when the PR newly adds it (the owner
+ * said yes to it with the plan). Pure.
+ */
+export const examReasons = (
+  files: ReadonlyArray<string>,
+  diff: string,
+  extra: ReadonlyArray<string>,
+  planned: string | null = null,
+): ReadonlyArray<string> => {
   const patterns = [...EXAM_PATHS, ...extra].map(patternOf);
-  const judged = files.filter((path) => patterns.some((p) => p.test(path)));
+  const judged = files.filter((path) => path !== planned && patterns.some((p) => p.test(path)));
   const disables = addedLines(diff).filter((a) => /Stryker\s+disable/i.test(a.text));
   return [
     ...(judged.length ? [`it changes files that judge the work: ${judged.join(", ")}`] : []),

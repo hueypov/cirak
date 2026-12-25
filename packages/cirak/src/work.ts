@@ -19,6 +19,7 @@ import { approvalOf, CODEOWNERS_FILES, ownerRulesOf } from "./codeowners.ts";
 import { examCriteria, examForm, examPrompt, type ExamChange, examReasons, isRuleOf, readExam } from "./exam.ts";
 import { criteriaOf, listOf } from "./criteria.ts";
 import { readyRules, readyToMerge } from "./ready.ts";
+import { isDraft, numberedAs } from "./record.ts";
 import { Lean, type LeanAsk, type LeanError, READ_TOOLS } from "./lean.ts";
 import { childSpends } from "./logs.ts";
 import {
@@ -40,6 +41,7 @@ import {
   laneRef,
   fetchBase,
   fetchRules,
+  nameRecord,
   onBase,
   prHasMain,
   putBack,
@@ -351,6 +353,8 @@ export const commentOf = (event: Event, lane: Lane): string => {
         return `Tests put back at ${short(event.sha)}, on top of the kept work. Fixing.`;
       case "HeadMoved":
         return `The work moved to ${short(event.sha)}. Checking again.`;
+      case "RecordNamed":
+        return `The new decision record now has its PR's number, at ${short(event.sha)}. Nothing else changed, so no new review is needed.`;
       case "MergeAsked":
         return `This merges only after the owner says yes in their chat, because:\n${event.reasons.map((r) => `- ${r}`).join("\n")}`;
       case "ShipApproved":
@@ -680,7 +684,8 @@ const intake = (t: Target, lane: Extract<Lane, { _tag: "Triage" | "Plan" }>, iss
 
 /**
  * The last passing review, carried to `sha` when only main moved under it (tea: stages/pipeline/carry.ts, `replayed`):
- * its diff, replayed onto the main `sha` was tested on, gives exactly `sha`'s tree. Null when it must be reviewed.
+ * its diff, replayed onto the main `sha` was tested on, gives exactly `sha`'s tree. When code then gave the reviewed
+ * work's record its number, the replay starts from that commit. Null when it must be reviewed.
  */
 const carryOf = (t: Target, events: ReadonlyArray<Event>, lane: Extract<Lane, { _tag: "Review" }>): Event | null => {
   const sha = lane.sha;
@@ -691,7 +696,9 @@ const carryOf = (t: Target, events: ReadonlyArray<Event>, lane: Extract<Lane, { 
   const then = (last.judged ?? []).map((j) => `${j.id} v${j.version}`);
   if (now.length !== then.length || now.some((x) => !then.includes(x))) return null;
   const base = testedOn(t.root, sha);
-  if (!replays(t.root, { head: last.sha, base: last.base }, { head: sha, base })) return null;
+  const named = events.findLast((e) => e._tag === "RecordNamed" && e.from === last.sha);
+  const head = named?._tag === "RecordNamed" ? named.sha : last.sha;
+  if (!replays(t.root, { head, base: last.base }, { head: sha, base })) return null;
   const { carried: _, ...rest } = last;
   return { ...rest, sha, base, carried: last.sha };
 };
@@ -792,18 +799,45 @@ const watchCi = (t: Target, pr: number, sha: string) =>
  */
 /**
  * Whose yes the merge waits on (tea's ship gate): the files that judge the work (exam.ts), and CODEOWNERS' approval at
- * the head (codeowners.ts). `mine`: the owner already said yes in their chat. A repo with no CODEOWNERS needs none.
+ * the head (codeowners.ts). `mine`: the owner already said yes in their chat. `record`: the plan's new decision record,
+ * as its draft path; the owner said yes to it with the plan. A repo with no CODEOWNERS needs none.
  */
-const approvalAt = (t: Target, pr: number, sha: string, mine: boolean) =>
+const approvalAt = (t: Target, pr: number, sha: string, mine: boolean, record: string | undefined) =>
   Effect.gen(function* () {
     const text = yield* tryOr(() => CODEOWNERS_FILES.map((path) => committed(t.root, path)).find((found) => found !== null) ?? null);
     const files = yield* tryOr(() => changedFiles(t.root, sha));
-    const exam = mine ? [] : examReasons(files, yield* tryOr(() => diffOf(t.root, sha)), t.config.exam);
+    const named = record === undefined ? null : numberedAs(record, pr);
+    // Only a record the PR newly adds: an edit to one already on the default branch still asks.
+    const planned = named === null || onBase(t.root, named) ? null : named;
+    const exam = mine ? [] : examReasons(files, yield* tryOr(() => diffOf(t.root, sha)), t.config.exam, planned);
     if (text === null) return { exam, approval: { _tag: "not_needed" } as const };
     const forge = yield* Forge;
     const me = yield* forge.login().pipe(Effect.mapError((e) => e.why));
     const reviews = yield* forge.reviews(t.repo, pr).pipe(Effect.mapError((e) => e.why));
     return { exam, approval: approvalOf(ownerRulesOf(text), files, me, mine, reviews, sha) };
+  });
+
+/**
+ * Gives the work's draft decision record its PR's number, in one commit pushed to the PR, before anything else at the
+ * merge step: every merge goes through here, so no draft name reaches the default branch. After a stop between the push
+ * and the save, `head` is already that commit, and only the event is missing. Null: no draft, or someone else pushed.
+ */
+const nameDraft = (t: Target, lane: Extract<Lane, { _tag: "Ship" }>, head: string, guard: Effect.Effect<void, StoreError, Store>) =>
+  Effect.gen(function* () {
+    if (!(yield* tryOr(() => changedFiles(t.root, lane.sha))).some(isDraft)) return null;
+    const cannot = (why: string) => ({ _tag: "Stuck", reason: `could not give the decision record its PR's number: ${why}` }) satisfies Event;
+    const naming = yield* tryOr(() => nameRecord(t.root, lane.sha, lane.pr)).pipe(Effect.result);
+    // A commit someone pushed may be the fix, so it is looked at before this one's problem stops the lane.
+    if (naming._tag === "Failure") return head === lane.sha ? cannot(naming.failure) : null;
+    const sha = naming.success;
+    if (sha === lane.sha || (head !== lane.sha && head !== sha)) return null;
+    if (head === lane.sha) {
+      yield* guard;
+      const pushed = yield* tryOr(() => saveLane(t.root, homeOf(t, lane.pr), sha)).pipe(Effect.result);
+      if (pushed._tag === "Failure") return cannot(pushed.failure);
+      yield* untilHeadIs(t, lane.pr, sha);
+    }
+    return { _tag: "RecordNamed", from: lane.sha, sha } satisfies Event;
   });
 
 /** What one code step left: the lane, or that it waits on GitHub and `next` must be run again. */
@@ -906,6 +940,8 @@ const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, S
     if (lane._tag === "Ship") {
       const pr = yield* forge.pr(t.repo, lane.pr);
       if (pr.state === "closed") return yield* move(t, kept, { _tag: "Stuck", reason: `PR #${lane.pr} was closed` });
+      const named = pr.state === "open" ? yield* nameDraft(t, lane, pr.head, guard) : null;
+      if (named !== null) return yield* move(t, kept, named);
       if (pr.head !== lane.sha) return yield* move(t, kept, { _tag: "HeadMoved", sha: pr.head });
       const main = yield* tryOr(() => {
         fetchBase(t.root);
@@ -917,7 +953,7 @@ const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, S
       if (ci._tag === "Red") return yield* move(t, kept, { _tag: "CiFailed", sha: lane.sha, output: ci.output });
       if (ci._tag === "Pending")
         return { waiting: `CI is pending on #${lane.pr}${ci.names.length ? `: ${ci.names.join(", ")}` : ""}` };
-      const asked = yield* approvalAt(t, lane.pr, lane.sha, lane.approved).pipe(Effect.result);
+      const asked = yield* approvalAt(t, lane.pr, lane.sha, lane.approved, lane.brief.record).pipe(Effect.result);
       if (asked._tag === "Failure") return yield* move(t, kept, { _tag: "Stuck", reason: `could not tell whose yes the merge needs: ${asked.failure}` });
       const { exam, approval } = asked.success;
       if (approval._tag === "unknown")

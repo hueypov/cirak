@@ -39,7 +39,7 @@
  *
  * Check first takes the default branch in (CaughtUp, or MainConflicts to a fix round); Ship goes back to Check when
  * GitHub will not merge because the default branch moved (MainMoved), and to a fix round when GitHub's CI fails on the
- * PR (CiFailed).
+ * PR (CiFailed). Ship first gives a new decision record its PR's number (RecordNamed), which keeps the review and any yes.
  *
  * When the fix rounds are spent, or fixing stalls, the lane parks with a `Stop`: what is left, and whether the checks
  * passed there. The owner then takes the work as it is (TakenAsIs: checks again, then Publish and Ship with no mutation
@@ -117,6 +117,8 @@ export const Event = Schema.Union([
     api: Schema.optionalKey(Text),
     /** Rule files the plan changes: they land first, in a PR of their own. */
     exam: Schema.optionalKey(Schema.NonEmptyArray(ExamChange)),
+    /** The new decision record the work adds, as its draft path (record.ts). Missing: none, or a plan from before #132. */
+    record: Schema.optionalKey(Text),
     tasks: Schema.optionalKey(Schema.Array(Task)),
     criteria: Schema.optionalKey(Schema.NonEmptyArray(Criterion)),
     /** Places worth reading. Missing: none, or a plan from before #28. */
@@ -292,6 +294,11 @@ export const Event = Schema.Union([
   Schema.TaggedStruct("FilesPutBack", { sha: Sha }),
   Schema.TaggedStruct("HeadMoved", { sha: Sha }),
   /**
+   * Code gave the work's draft decision record its PR's number, in one commit `sha` on top of `from`, the lane's head.
+   * Nothing else changed, so what passed at `from` stands at `sha`.
+   */
+  Schema.TaggedStruct("RecordNamed", { from: Sha, sha: Sha }),
+  /**
    * The owner must say yes before this merges, for these reasons: it touches files CODEOWNERS gives to others, or files
    * that judge the work (exam.ts).
    */
@@ -336,6 +343,8 @@ export type Brief = {
   readonly properties: ReadonlyArray<Property>;
   /** The names a `new` property's test compiles against; null when the plan gives none. */
   readonly api: string | null;
+  /** The new decision record the work adds, as its draft path. Missing: none. */
+  readonly record?: string;
   /** Places worth reading. Missing: none (a lane planned before #28). */
   readonly pointers?: ReadonlyArray<Pointer>;
   /** Each task's whole job, and the plan's own. Missing: none (a lane planned before #28). */
@@ -432,6 +441,7 @@ export type Lane =
       readonly properties: ReadonlyArray<Property>;
       readonly api: string | null;
       readonly exam: ReadonlyArray<ExamChange>;
+      readonly record?: string;
       readonly pointers: ReadonlyArray<Pointer>;
       readonly jobs: ReadonlyArray<Job>;
       readonly size?: Size;
@@ -833,6 +843,7 @@ const transition = (lane: Lane, event: Event, rules: Rules, legacyFoundIds: bool
             exam: event.exam ?? [],
             pointers: event.pointers ?? [],
             jobs: event.jobs ?? [],
+            ...(event.record !== undefined && { record: event.record }),
             ...(event.size && { size: event.size }),
           }
         : refuse();
@@ -853,6 +864,7 @@ const transition = (lane: Lane, event: Event, rules: Rules, legacyFoundIds: bool
           pointers: lane.pointers,
           jobs: lane.jobs,
           tests: null,
+          ...(lane.record !== undefined && { record: lane.record }),
           ...(small && { small: true }),
         };
         return lane.exam.length > 0 ? { _tag: "Exam", brief, changes: lane.exam, tries: 0, redo: null } : toWork(brief, rules);
@@ -1026,6 +1038,8 @@ const transition = (lane: Lane, event: Event, rules: Rules, legacyFoundIds: bool
     case "Ship":
       if (event._tag === "Merged") return { _tag: "Done", pr: lane.pr, sha: event.sha };
       if (event._tag === "HeadMoved") return checkAgain(lane);
+      // The same work under its last name: the review's grades and the owner's yes still hold.
+      if (event._tag === "RecordNamed" && event.from === lane.sha) return { ...lane, sha: event.sha };
       if (event._tag === "MainMoved") return stillTaken(lane);
       if (event._tag === "CiFailed")
         return event.sha === lane.sha ? fix(lane, { from: "ci", output: event.output }, rules, redStop("GitHub's CI checks")) : checkAgain(lane);
