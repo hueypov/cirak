@@ -6,9 +6,10 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { Repo } from "./forge.ts";
 import { unguardGone } from "./guard.ts";
+import { isDraft, numberedAs } from "./record.ts";
 import { stopLeftIn } from "./strays.ts";
 import { workRoot } from "./home.ts";
 import { dropXcodeBuilds } from "./xcode.ts";
@@ -105,9 +106,9 @@ export const committed = (root: string, path: string): string | null => {
   return done.status === 0 ? done.stdout : null;
 };
 
-/** The files `sha` changes against the default branch as last fetched (`fetchBase`). */
+/** The files `sha` changes against the default branch as last fetched (`fetchBase`). A moved file is both its paths. */
 export const changedFiles = (root: string, sha: string): ReadonlyArray<string> =>
-  must(root, "diff", "--name-only", `refs/cirak/base...${sha}`).split("\n").filter(Boolean);
+  raw(root, "diff", "--name-only", "--no-renames", "-z", `refs/cirak/base...${sha}`).split("\0").filter(Boolean);
 
 /** Every file that differs between commits `from` and `to`. */
 export const changedBetween = (root: string, from: string, to: string): ReadonlyArray<string> =>
@@ -141,11 +142,19 @@ export const textAt = (root: string, sha: string, path: string): string | null =
   return done.status === 0 ? done.stdout : null;
 };
 
-/** Runs git on a scratch index that starts as `commit`'s tree, so no checkout, ref or folder is touched. */
-const onScratchIndex = <A>(root: string, commit: string, use: (run: (args: ReadonlyArray<string>, input?: string) => string) => A): A => {
+/**
+ * Runs git on a scratch index that starts as `commit`'s tree, so no checkout, ref or folder is touched. `extra`: more
+ * environment for git, such as a commit's dates.
+ */
+const onScratchIndex = <A>(
+  root: string,
+  commit: string,
+  use: (run: (args: ReadonlyArray<string>, input?: string | Buffer) => string) => A,
+  extra: Readonly<Record<string, string>> = {},
+): A => {
   const at = mkdtempSync(join(tmpdir(), "cirak-index-"));
-  const env = { ...process.env, GIT_INDEX_FILE: join(at, "index") };
-  const run = (args: ReadonlyArray<string>, input?: string): string => {
+  const env = { ...process.env, ...extra, GIT_INDEX_FILE: join(at, "index") };
+  const run = (args: ReadonlyArray<string>, input?: string | Buffer): string => {
     const done = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", env, ...(input === undefined ? {} : { input }) });
     if (done.status !== 0) throw new GitError(`git ${args[0]} failed: ${lastLine(done.stderr || done.stdout)}`);
     return done.stdout.trim();
@@ -189,6 +198,70 @@ export const putBack = (root: string, head: string, from: string, files: Readonl
     const tree = run(["write-tree"]);
     return tree === must(root, "rev-parse", `${head}^{tree}`) ? head : run(["commit-tree", tree, "-p", head, "-m", message]);
   });
+};
+
+/** What git printed, as bytes: for files that may not be UTF-8, and for long output. */
+const bytes = (root: string, ...args: ReadonlyArray<string>): Buffer => {
+  const done = spawnSync("git", ["-C", root, ...args], { maxBuffer: 256 * 1024 * 1024 });
+  if (done.status !== 0) throw new GitError(`git ${args[0]} failed: ${lastLine(done.stderr?.toString("utf8") ?? "")}`);
+  return done.stdout;
+};
+
+type Row = { readonly path: string; readonly mode: string; readonly id: string; readonly added: boolean };
+
+/** Each file `sha` changes against the default branch as last fetched and still has: its mode and blob there. */
+const changedRows = (root: string, sha: string): ReadonlyArray<Row> => {
+  // `-z --raw` prints `:<old mode> <mode> <old id> <id> <status>`, then the path, each ended by NUL.
+  const parts = bytes(root, "diff", "--raw", "--no-abbrev", "--no-renames", "-z", `refs/cirak/base...${sha}`).toString("utf8").split("\0");
+  const rows: Array<Row> = [];
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    const [, mode, , id, status] = parts[i]!.split(" ");
+    if (status !== "D") rows.push({ path: parts[i + 1]!, mode: mode!, id: id!, added: status === "A" });
+  }
+  return rows;
+};
+
+const GITLINK = "160000";
+
+/**
+ * Commits the rename of the one draft record (record.ts) that `sha` adds against the default branch as last fetched, on
+ * top of `sha`: the file takes PR `pr`'s number, and its name follows in the text files the work changed. Every other
+ * byte and mode stays. Answers the new commit, or `sha` when it adds no draft. The commit takes its author and dates
+ * from `sha`, so the same input always gives the same commit, and a run after a stop knows it again. Moves no ref.
+ * Throws when there are two drafts, or the numbered name is taken.
+ */
+export const nameRecord = (root: string, sha: string, pr: number): string => {
+  const rows = changedRows(root, sha);
+  const [draft, second] = rows.filter((row) => row.added && isDraft(row.path));
+  if (draft === undefined) return sha;
+  if (second !== undefined) throw new GitError(`the PR adds two draft decision records, ${draft.path} and ${second.path}, and its number can name only one`);
+  const named = numberedAs(draft.path, pr);
+  if (git(root, "cat-file", "-e", `${sha}:${named}`).status === 0) throw new GitError(`the decision record ${draft.path} cannot become ${named}: the work already has that file`);
+  // One character per byte, so a file in any encoding comes back as it was.
+  const nameIn = (path: string) => Buffer.from(basename(path)).toString("latin1");
+  const [from, to] = [nameIn(draft.path), nameIn(named)];
+  const [name = "", email = "", date = ""] = raw(root, "log", "-1", "--no-show-signature", "--date=raw", "--format=%cn%x00%ce%x00%cd", sha).trim().split("\0");
+  const by = {
+    GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: email, GIT_AUTHOR_DATE: `@${date}`,
+    GIT_COMMITTER_NAME: name, GIT_COMMITTER_EMAIL: email, GIT_COMMITTER_DATE: `@${date}`,
+  };
+  return onScratchIndex(
+    root,
+    sha,
+    (run) => {
+      const entries = rows.flatMap((row) => {
+        const text = row.mode === GITLINK ? "" : bytes(root, "cat-file", "blob", row.id).toString("latin1");
+        const mentions = text.includes(from) && !text.includes("\0");
+        if (row !== draft && !mentions) return [];
+        const id = mentions ? run(["hash-object", "-w", "--stdin"], Buffer.from(text.replaceAll(from, () => to), "latin1")) : row.id;
+        return [`${row.mode} ${id}\t${row === draft ? named : row.path}\0`];
+      });
+      // Mode 0 removes a path.
+      run(["update-index", "-z", "--index-info"], `0 ${"0".repeat(sha.length)}\t${draft.path}\0${entries.join("")}`);
+      return run(["commit-tree", run(["write-tree"]), "-p", sha, "-m", `Give the decision record the number of PR ${pr}`]);
+    },
+    by,
+  );
 };
 
 /** Whether `path` is on the default branch as last fetched (`fetchBase`). Does not fetch: cheap enough to ask per path. */
