@@ -18,7 +18,8 @@
  *   cirak built --issue N --report-file F    the builder is done: save its commits on the lane, keep Built
  *   cirak fixed --issue N --report-file F    the fixer is done: save it on the lane (push, once the PR is open), keep Fixed
  *   cirak operator --issue N                 claim the issue on GitHub, then the operator's T3 target and its fixed prompt (JSON)
- *   cirak operator --issue N --take-issue    the same, taking the issue over from whoever else is assigned to it
+ *   cirak operator --issue N --take-issue L,L  the same, taking the issue over from the people named, by GitHub login.
+ *                                            Refused unless the others assigned to it are exactly those
  *   cirak rate --issue N --finding K --as W  the owner's word on a finding of the last review: fix or noise
  *   cirak rules                              the rubric's rules, the owner's ratings, and which only advise
  *   cirak who                                who is working on what in this repo, read from GitHub alone (JSON)
@@ -125,7 +126,7 @@ const operatorFlag = Flag.String("operator").pipe(
 const next = Command.make("next", { repo: repoFlag, issue: issueFlag, operator: operatorFlag }, ({ repo, issue, operator }) =>
   target(repo, issue).pipe(
     // Run by hand, this may be what starts the lane. With an id, `cirak operator` has claimed the issue already.
-    Effect.tap((t) => (Option.isNone(operator) ? Work.start(t, null, { operator: false, issue: false }) : Effect.void)),
+    Effect.tap((t) => (Option.isNone(operator) ? Work.start(t, null, { operator: false, issue: null }) : Effect.void)),
     Effect.flatMap((t) => Work.next(t, Option.getOrNull(operator))),
     Effect.flatMap(json),
     Effect.provide(live),
@@ -401,16 +402,25 @@ const operator = Command.make(
       Flag.withDescription("the operator that holds this lane is gone: give the lane to a new one"),
       Flag.withDefault(false),
     ),
-    takeIssue: Flag.Boolean("take-issue").pipe(
-      Flag.withDescription("the issue is assigned to someone else on GitHub: take it over from them, and say so in a comment"),
-      Flag.withDefault(false),
+    takeIssue: Flag.String("take-issue").pipe(
+      Flag.withDescription(
+        "the issue is assigned to these people on GitHub (logins, with commas): take it over from them, and say so in a comment. Refused if anyone else is assigned, or one of them no longer is",
+      ),
+      Flag.filterMap(
+        (text) => {
+          const logins = text.split(",").map((login) => login.trim().replace(/^@/, "")).filter(Boolean);
+          return logins.length > 0 ? Option.some(logins) : Option.none();
+        },
+        () => "name who to take the issue from, by GitHub login",
+      ),
+      Flag.optional,
     ),
   },
   ({ repo, issue, takeOver, takeIssue }) =>
     Effect.gen(function* () {
       const t = yield* target(repo, issue);
       const id = randomUUID();
-      yield* Work.start(t, id, { operator: takeOver, issue: takeIssue });
+      yield* Work.start(t, id, { operator: takeOver, issue: Option.getOrNull(takeIssue) });
       yield* json({ target: targetOf(t.config.agents.operator.model), task: operatorBrief(t.repo, t.issue, id) });
     }).pipe(Effect.provide(live)),
 );
