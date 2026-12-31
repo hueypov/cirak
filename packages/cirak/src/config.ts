@@ -1,14 +1,14 @@
 /**
  * çırak's settings, decided key by key. For the models (`[agents.*]`) the user file (`~/.config/cirak/config.toml`)
  * wins, then the repo's `.cirak.toml`, then the code's defaults. For everything else the repo's file wins, then the user
- * file, then the defaults. An unknown key or a value that does not fit is refused with its file and key, so a typo is
- * never quietly ignored.
+ * file, then the defaults. `[accounts.*]` is read from the user file alone. An unknown key or a value that does not fit
+ * is refused in one line with its file and key, so a typo is never quietly ignored.
  */
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { Option, Schema } from "effect";
-import { parse } from "smol-toml";
+import { Option, Result, Schema, SchemaIssue } from "effect";
+import { parse, TomlError } from "smol-toml";
 import type { Rules } from "./lane.ts";
 
 /**
@@ -23,8 +23,10 @@ export const CIRAK_VERSION: number = 1;
 export const AGENT_STEPS = ["operator", "triage", "plan", "tests", "build", "fix", "review"] as const;
 export type AgentStep = (typeof AGENT_STEPS)[number];
 
-/** `provider:model`, as T3 names them: `claude:claude-opus-5-5`, `codex:gpt-6-luna`. */
-const ModelId = Schema.String.pipe(Schema.check(Schema.isPattern(/^[a-zA-Z0-9-]+:[^\s:]+$/)));
+/** `provider:model`, where the provider is `claude`, `codex` or a named account: `codex:gpt-6-luna`, `second:claude-opus-5-5`. */
+const ModelId = Schema.String.pipe(
+  Schema.check(Schema.isPattern(/^[a-zA-Z0-9_-]+:[^\s:]+$/, { message: "must be written <claude, codex or an account>:<model>" })),
+);
 const Command = Schema.NonEmptyArray(Schema.NonEmptyString);
 const strict = { onExcessProperty: "error" } as const;
 
@@ -45,8 +47,22 @@ export type GithubChecks = typeof GithubChecks.Type;
 /** `minimum`: the oldest çırak the repo accepts. `decodeText` checks it, so it is not part of `Config`. */
 const Cirak = Schema.Struct({ minimum: Schema.optionalKey(Schema.Int.pipe(Schema.check(Schema.isGreaterThan(0)))) });
 
+const PROVIDERS = ["claude", "codex"] as const;
+type Provider = (typeof PROVIDERS)[number];
+
+/** One `[accounts.<name>]`, as the user file writes it. */
+const AccountKeys = Schema.Struct({
+  provider: Schema.optionalKey(Schema.Literals(PROVIDERS)),
+  t3: Schema.optionalKey(Schema.NonEmptyString),
+  config_dir: Schema.optionalKey(
+    Schema.String.pipe(Schema.check(Schema.isPattern(/^(~\/|\/)/, { message: "must be a full path, starting with / or ~/" }))),
+  ),
+});
+type AccountKey = keyof typeof AccountKeys.Type;
+
 /** One file's shape: every key optional, none unknown. */
 const File = Schema.Struct({
+  accounts: Schema.optionalKey(Schema.Record(Schema.String, AccountKeys)),
   cirak: Schema.optionalKey(Cirak),
   git: Schema.optionalKey(Schema.Struct({ prefix: Schema.optionalKey(Schema.String) })),
   agents: Schema.optionalKey(
@@ -96,20 +112,43 @@ export type Model = {
   readonly effort: Effort | null;
 };
 
+/** A second login, named by the person who has it. */
+export type Account = {
+  /** The program that runs lean steps; null when not set. */
+  readonly provider: Provider | null;
+  /** T3's provider id; null when not set. */
+  readonly t3: string | null;
+  /** Full path of the login folder, `~/` already expanded; null when not set. */
+  readonly configDir: string | null;
+};
+export type Accounts = Readonly<Record<string, Account>>;
+
+/** The part of a model id before the `:`. */
+const providerOf = (id: string): string => id.slice(0, id.indexOf(":"));
+
+/** The named account of a model id; null for `claude:` and `codex:`. Own keys only: `constructor:x` names no account. */
+export const accountOf = (id: string, accounts: Accounts = {}): Account | null =>
+  Object.hasOwn(accounts, providerOf(id)) ? accounts[providerOf(id)]! : null;
+
 /** What T3's `delegate_task` takes as `target`. */
 export type Target = { readonly providerInstanceId: string; readonly model: string };
 
-/** T3 names Claude's provider `claudeAgent`; every other provider goes by the name the id uses. */
+/** T3 names Claude's provider `claudeAgent`, and Codex's by the name the id uses. A named account says its own T3 id. */
 const T3_PROVIDER: Readonly<Record<string, string>> = { claude: "claudeAgent" };
 
-export const targetOf = (id: string): Target => {
-  const at = id.indexOf(":");
-  const provider = id.slice(0, at);
-  return { providerInstanceId: T3_PROVIDER[provider] ?? provider, model: id.slice(at + 1) };
+/** `accounts` left out: only `claude` and `codex` are known. */
+export const targetOf = (id: string, accounts: Accounts = {}): Target => {
+  const provider = providerOf(id);
+  return {
+    providerInstanceId: accountOf(id, accounts)?.t3 ?? T3_PROVIDER[provider] ?? provider,
+    model: id.slice(provider.length + 1),
+  };
 };
 
 export type Config = {
   readonly prefix: string;
+  /** The user file's `[accounts.*]`, by name. `claude` and `codex` are not among them. */
+  readonly accounts: Accounts;
   readonly agents: Readonly<Record<AgentStep, Model>>;
   readonly install: ReadonlyArray<string>;
   readonly github: GithubChecks | null;
@@ -147,6 +186,7 @@ export type Config = {
 const OPUS = "claude:claude-opus-5-5";
 export const defaults: Config = {
   prefix: "",
+  accounts: {},
   agents: {
     operator: { model: "claude:claude-haiku-5-5", backup: OPUS, budget: null, effort: null },
     triage: { model: "claude:claude-haiku-5-5", backup: OPUS, budget: 0.1, effort: null },
@@ -169,14 +209,18 @@ export const defaults: Config = {
   files: [],
 };
 
+/** Settings that do not load. Always one line, whatever the message or a key in it holds. */
 export class ConfigError extends Error {
   readonly _tag = "ConfigError";
+  constructor(message: string) {
+    super(message.replace(/\s*[\r\n]+\s*/g, " "));
+  }
 }
 
 export const userFile = () => join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "cirak", "config.toml");
 export const repoFile = (root: string) => join(root, ".cirak.toml");
 
-const decodeFile = Schema.decodeUnknownSync(File);
+const decodeFile = Schema.decodeUnknownResult(File);
 
 /** Reads only `[cirak] minimum`, past any key this çırak does not know. None: not set, or not valid, which `decodeFile` refuses. */
 const decodeMinimum = Schema.decodeUnknownOption(Schema.Struct({ cirak: Cirak }));
@@ -189,19 +233,133 @@ const refuseOlder = (parsed: unknown): void => {
     );
 };
 
-const decodeText = (text: string, label: string): File => {
+/** Every key of an account as it could be written, for the errors. */
+const accountLines = (name: string, provider: Provider): Readonly<Record<AccountKey, string>> => ({
+  provider: `provider = "${provider}"`,
+  t3: `t3 = "${provider === "claude" ? "claudeAgent" : provider}_${name}"`,
+  config_dir: `config_dir = "~/.${provider}-${name}"`,
+});
+
+const modelExample = (step: AgentStep, key: "model" | "backup") => `Example: ${key} = "${defaults.agents[step][key]}"`;
+
+/** `[fix] rounds`, `[agents.build] model`, `[checks] run[0].name`: a key as a person finds it in the file. */
+const keyText = (path: ReadonlyArray<PropertyKey>): string => {
+  const table = path.slice(0, path[0] === "agents" || path[0] === "accounts" ? 2 : 1);
+  const rest = path.slice(table.length).map((part) => (typeof part === "number" ? `[${part}]` : `.${String(part)}`)).join("");
+  return `[${table.map(String).join(".")}]${rest === "" ? "" : ` ${rest.slice(1)}`}`;
+};
+
+/** An example that fits at this path; empty where only models and accounts have one. */
+const exampleAt = (path: ReadonlyArray<PropertyKey>): string => {
+  const [table, name, key] = path.map(String);
+  if (table === "agents" && (key === "model" || key === "backup")) return `. ${modelExample(name as AgentStep, key)}`;
+  if (table !== "accounts") return "";
+  const lines = accountLines("second", "claude");
+  const fits = key !== undefined && Object.hasOwn(lines, key) ? lines[key as AccountKey] : Object.values(lines).join(", ");
+  return `. Example: [accounts.second] with ${fits}`;
+};
+
+const issuesOf = SchemaIssue.makeFormatterStandardSchemaV1({
+  leafHook: (issue) => (issue._tag === "UnexpectedKey" ? "is not a key çırak knows" : SchemaIssue.defaultLeafHook(issue)),
+});
+
+/** The first thing that does not fit: its key, what is wrong, and for a model or an account an example. */
+const misfit = (issue: SchemaIssue.Issue): string => {
+  const [first] = issuesOf(issue).issues;
+  const path = (first?.path ?? []).map((part) => (typeof part === "object" ? part.key : part));
+  return `${path.length === 0 ? "" : `${keyText(path)}: `}${first?.message ?? "does not fit"}${exampleAt(path)}`;
+};
+
+/** Whose file it is: only a person's own may name accounts. */
+type Whose = "user" | "repo";
+
+const refuseShared = (parsed: Readonly<Record<string, unknown>>): void => {
+  if (parsed.accounts === undefined) return;
+  const [name] = Object.keys(parsed.accounts ?? {});
+  throw new ConfigError(
+    `[accounts${name === undefined ? "" : `.${name}`}] does not belong in a repo's file, since logins differ per machine. Move it to your own: ${userFile()}`,
+  );
+};
+
+/** What the shape alone cannot say about the accounts. */
+const refuseAccounts = (accounts: NonNullable<File["accounts"]>): void => {
+  for (const [name, account] of Object.entries(accounts)) {
+    if ((PROVIDERS as ReadonlyArray<string>).includes(name))
+      throw new ConfigError(`[accounts.${name}]: \`${name}\` always means the login you already have. Pick another name. Example: [accounts.second]`);
+    if (!/^[a-zA-Z0-9_-]+$/.test(name))
+      throw new ConfigError(`[accounts.${JSON.stringify(name)}]: a name holds only letters, digits, - and _. Example: [accounts.second]`);
+    if (account.config_dir !== undefined && account.provider === undefined)
+      throw new ConfigError(
+        `[accounts.${name}] config_dir needs a provider beside it, "claude" or "codex". Example: ${accountLines(name, "claude").provider}`,
+      );
+  }
+};
+
+const decodeText = (text: string, label: string, whose: Whose): File => {
   try {
     const parsed = parse(text);
     // Before the strict decode: a repo that needs a newer çırak may also use keys only that one knows.
     refuseOlder(parsed);
-    return decodeFile(parsed, strict);
+    if (whose === "repo") refuseShared(parsed);
+    const file = decodeFile(parsed, strict);
+    if (Result.isFailure(file)) throw new ConfigError(misfit(file.failure.issue));
+    refuseAccounts(file.success.accounts ?? {});
+    return file.success;
   } catch (error) {
+    // A TOML error's first line says what is wrong; the rest draws the place over several lines.
+    if (error instanceof TomlError)
+      throw new ConfigError(`${label}: ${error.message.split("\n")[0]} (line ${error.line}, column ${error.column})`);
     throw new ConfigError(`${label}: ${error instanceof Error ? error.message : String(error)}`);
   }
 };
 
-export const readFile = (path: string): File | null =>
-  existsSync(path) ? decodeText(readFileSync(path, "utf8"), path) : null;
+const readFile = (path: string, whose: Whose): File | null =>
+  existsSync(path) ? decodeText(readFileSync(path, "utf8"), path, whose) : null;
+
+const accountsOf = (file: File | null): Accounts =>
+  Object.fromEntries(
+    Object.entries(file?.accounts ?? {}).map(([name, { provider, t3, config_dir }]) => [
+      name,
+      {
+        provider: provider ?? null,
+        t3: t3 ?? null,
+        configDir: config_dir === undefined ? null : config_dir.startsWith("~/") ? join(homedir(), config_dir.slice(2)) : config_dir,
+      },
+    ]),
+  );
+
+/** What each step runs on: T3 starts these three, and the rest are lean runs of the account's own program. */
+const needsOf = (step: AgentStep): ReadonlyArray<AccountKey> =>
+  step === "operator" || step === "build" || step === "fix" ? ["t3"] : ["provider", "config_dir"];
+
+/** Refuses a model in force that its step cannot run on. `files`: the ones that set models, the winning one first. */
+const refuseModels = (
+  { agents, accounts }: Config,
+  files: ReadonlyArray<{ readonly file: File | null; readonly path: string }>,
+): void => {
+  for (const step of AGENT_STEPS)
+    for (const key of ["model", "backup"] as const) {
+      const from = files.find(({ file }) => file?.agents?.[step]?.[key] !== undefined);
+      const id = agents[step][key];
+      const name = providerOf(id);
+      // çırak's own defaults name no account.
+      if (from === undefined || (PROVIDERS as ReadonlyArray<string>).includes(name)) continue;
+      const at = `${from.path}: [agents.${step}] ${key} "${id}"`;
+      const account = accountOf(id, accounts);
+      if (account === null)
+        throw new ConfigError(
+          `${at} names no account. Use claude:<model>, codex:<model>, or add [accounts.${name}] to ${userFile()}. ${modelExample(step, key)}`,
+        );
+      const has: Readonly<Record<AccountKey, string | null>> = { provider: account.provider, t3: account.t3, config_dir: account.configDir };
+      const missing = needsOf(step).filter((need) => has[need] === null);
+      if (missing.length > 0) {
+        const lines = accountLines(name, account.provider ?? "claude");
+        throw new ConfigError(
+          `${at} needs ${missing.join(" and ")} on its account. Add to [accounts.${name}] in ${userFile()}, for example: ${missing.map((need) => lines[need]).join(", ")}`,
+        );
+      }
+    }
+};
 
 /** Lays one file's `[agents.*]` over the models: each key it sets wins. */
 const layerAgents = (agents: Config["agents"], file: File | null): Config["agents"] =>
@@ -209,6 +367,7 @@ const layerAgents = (agents: Config["agents"], file: File | null): Config["agent
 
 /** Lays one file over a config: each key it sets wins. `settings` below decides the order of the files. */
 export const layer = (config: Config, file: File, path: string): Config => ({
+  accounts: config.accounts,
   prefix: file.git?.prefix ?? config.prefix,
   agents: layerAgents(config.agents, file),
   install: file.checks?.install ?? config.install,
@@ -230,22 +389,25 @@ export const layer = (config: Config, file: File, path: string): Config => ({
 
 /**
  * The one order of the files: the defaults, the user file, then the repo's, and the user file's `[agents.*]` keys once
- * more on top. A repo's models are only a fallback; every other setting it shares wins. `checks.github` is the repo's alone.
+ * more on top. A repo's models are only a fallback; every other setting it shares wins. `checks.github` is the repo's alone,
+ * and `[accounts.*]` the user's. The models are checked last, so one that another file overrides cannot stop anyone.
  */
 const settings = (repo: File | null, path: string): Config => {
-  const user = readFile(userFile());
-  const base = user === null ? defaults : { ...layer(defaults, user, userFile()), github: null };
-  if (repo === null) return base;
-  const shared = layer(base, repo, path);
-  return { ...shared, agents: layerAgents(shared.agents, user) };
+  const user = readFile(userFile(), "user");
+  const base: Config =
+    user === null ? defaults : { ...layer(defaults, user, userFile()), accounts: accountsOf(user), github: null };
+  const shared = repo === null ? base : layer(base, repo, path);
+  const config: Config = { ...shared, agents: layerAgents(shared.agents, user) };
+  refuseModels(config, [{ file: user, path: userFile() }, { file: repo, path }]);
+  return config;
 };
 
 /** The settings for a checkout on disk: its `.cirak.toml` as it is now over the user file, but the user file's models first. */
-export const load = (root: string): Config => settings(readFile(repoFile(root)), repoFile(root));
+export const load = (root: string): Config => settings(readFile(repoFile(root), "repo"), repoFile(root));
 
 /** The settings a lane runs on: as `load`, with `.cirak.toml` as committed on the default branch. */
 export const loadCommitted = (text: string | null, label: string): Config =>
-  settings(text === null ? null : decodeText(text, label), label);
+  settings(text === null ? null : decodeText(text, label, "repo"), label);
 
 export const rulesOf = (config: Config): Rules => ({
   rounds: config.rounds,

@@ -67,7 +67,7 @@ import { findingsOf, idsRaisedAs } from "./findings.ts";
 import { briefOf as reviewBriefOf, decisionsOf, gateReview, OWN_COMMENT, packReview, readSheet, reviewForm, reviewPrompt, ruleOf, type Ticket, verdictOf } from "./review.ts";
 import { foundOf, type Found, mergedOf, modeOf, noiseOf, NONE, type RatingWord, talliesOf } from "./ratings.ts";
 import { KINDS, rubricFor } from "./rubric.ts";
-import { type AgentStep, type Config, rulesOf, type Target as T3Target, targetOf } from "./config.ts";
+import { accountOf, type AgentStep, type Config, rulesOf, type Target as T3Target, targetOf } from "./config.ts";
 import { Forge, ForgeError, type OpenIssue, type OpenPr, type Repo } from "./forge.ts";
 import { agentEvents, buildsOf, type Covered, cutProblem, type Event, examCutProblem, judgedIds, type Lane, type Left, moverOf, personEvents, smallProblems, type Step, unbuiltOf } from "./lane.ts";
 import { type Kept, Store, StoreError } from "./store.ts";
@@ -535,14 +535,15 @@ const stuck = (reason: string): Ran<never> => ({ stuck: { _tag: "Stuck", reason 
 
 /**
  * One lean run, read by `readOf`: its model, then its backup if the run fails. A refused form is asked again, in the
- * same session, up to `asks` times: cheap, since the session is cached. Every run's spend is kept. Answers what
+ * same session, up to `asks` times: cheap, since the session is cached. If asking again fails, the backup starts afresh
+ * with the full prompt, since a session belongs to one account. Every run's spend is kept. Answers what
  * `readOf` read, or the Stuck event that says why there is nothing.
  */
 const leanRead = <A>(
   t: Target,
   step: Step,
   agent: AgentStep,
-  ask: Omit<LeanAsk, "model" | "effort" | "budget" | "resume">,
+  ask: Omit<LeanAsk, "model" | "account" | "effort" | "budget" | "resume">,
   readOf: (form: unknown) => Read<A>,
   asks = 1,
 ) =>
@@ -559,8 +560,8 @@ const leanRead = <A>(
     const settings = t.config.agents[agent];
     const models = [...new Set([settings.model, settings.backup])];
     const fails: Array<string> = [];
-    for (const model of models) {
-      const base = { ...ask, model, effort: settings.effort, budget: settings.budget, resume: null };
+    nextModel: for (const model of models) {
+      const base = { ...ask, model, account: accountOf(model, t.config.accounts), effort: settings.effort, budget: settings.budget, resume: null };
       const first = yield* lean.run(base).pipe(Effect.result);
       if (first._tag === "Failure") {
         yield* keepSpend(t, step, model, null, first.failure);
@@ -578,7 +579,10 @@ const leanRead = <A>(
           .pipe(Effect.result);
         if (again._tag === "Failure") {
           yield* keepSpend(t, step, model, session, again.failure);
-          return stuck(`the ${agent} form was refused (${read.refused}), and asking again failed: ${again.failure.why}`);
+          const why = `form was refused (${read.refused}), and asking again failed: ${again.failure.why}`;
+          if (again.failure.kind === "budget") return stuck(`the ${agent} ${why}`);
+          fails.push(`${model}: the ${why}`);
+          continue nextModel;
         }
         session = again.success.session;
         yield* keepSpend(t, step, model, session, again.success);
@@ -595,7 +599,7 @@ const runLean = (
   t: Target,
   step: Step,
   agent: AgentStep,
-  ask: Omit<LeanAsk, "model" | "effort" | "budget" | "resume">,
+  ask: Omit<LeanAsk, "model" | "account" | "effort" | "budget" | "resume">,
   answerOf: (form: unknown) => Answer,
   asks = 1,
 ) =>
@@ -1646,8 +1650,8 @@ const answer = (t: Target, kept: Kept) =>
           mover: "agent",
           step: lane._tag,
           at,
-          target: targetOf(model.model),
-          backup: targetOf(model.backup),
+          target: targetOf(model.model, t.config.accounts),
+          backup: targetOf(model.backup, t.config.accounts),
           brief: briefOf(lane, t.repo, t.issue, info, t.config, decisionsOf(kept.events), written),
           ...followUpOf(lane, t.repo, t.issue, t.config, decisionsOf(kept.events), info, written),
         } satisfies Next;
