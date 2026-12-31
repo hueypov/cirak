@@ -23,7 +23,7 @@ const ISSUE = 8;
 const URL = `https://github.com/o/r/issues/${ISSUE}`;
 const ME = "ada-signed-in";
 const BORA = "bora-other";
-const PLAIN = { operator: false, issue: false };
+const PLAIN = { operator: false, issue: null };
 const HOUR = 60 * 60_000;
 const SHA = "9".repeat(40);
 
