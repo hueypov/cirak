@@ -10,6 +10,7 @@ import { rulesOf } from "./config.ts";
 import { Forge, type Repo } from "./forge.ts";
 import type { Event, Lane } from "./lane.ts";
 import { Lean, type LeanAsk, LeanError } from "./lean.ts";
+import { publishLane, workspace } from "./local.ts";
 import { type Kept, Store, testLayer } from "./store.ts";
 import { fixed, next, type Target } from "./work.ts";
 
@@ -295,5 +296,37 @@ describe("a writer's broken test goes back with its real error, and stays safe",
     expect(parked).toBe("Parked");
     expect(resumed.length).toBeGreaterThanOrEqual(1);
     expect(resumed[0]).toContain(MARK);
+  });
+});
+
+describe("a fix saved from the agent's copy once the PR is open", () => {
+  it("#137 p1: `fixed`, run with the copy as its root, moves the PR's branch on the remote and the lane to the fix", async () => {
+    const w = world();
+    const home = { issue: ISSUE, branch: `cirak-${ISSUE}`, published: true };
+    publishLane(w.root, home, w.main);
+    const at = workspace(w.root, repo, ISSUE, "Fix", { _tag: "Lane", home });
+    writeFileSync(join(at, "src", "posts.ts"), "export const post = () => 2;\n");
+    commit(at, "the fix");
+    const fix = sh(at, "rev-parse", "HEAD");
+    // As the command does in the copy: the target's root is the copy.
+    const t: Target = { repo, issue: ISSUE, root: at, config: configOf(w.runner) };
+
+    const lanes = await withStore(t, (h) =>
+      Effect.gen(function* () {
+        yield* h.keep([
+          ...toTests,
+          { _tag: "TestsWritten", sha: w.main, files: ["src/x.test.ts"], checked: [{ property: "p1", result: "red" }] },
+          { _tag: "Built", pr: PR } as Event,
+          { _tag: "ChecksFailed", sha: w.main, output: "it posts twice" },
+        ]);
+        const before = (yield* h.read()).lane._tag;
+        const after = yield* fixed(t, at, { summary: "fixed the guard", deviations: [], notes: [] });
+        return { before, after: after._tag };
+      }),
+    );
+    expect(lanes.before).toBe("Fix");
+    expect(lanes.after).not.toBe("Fix");
+    expect(sh(join(w.dir, "origin.git"), "rev-parse", `refs/heads/${home.branch}`)).toBe(fix);
+    expect(sh(w.root, "rev-parse", `refs/cirak/lane/${ISSUE}`)).toBe(fix);
   });
 });

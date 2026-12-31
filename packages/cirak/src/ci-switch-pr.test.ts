@@ -51,6 +51,7 @@ vi.mock("./forge.ts", async (importOriginal) => {
 
 import { command } from "./command.ts";
 import { load, loadCommitted } from "./config.ts";
+import { workspace } from "./local.ts";
 
 const ENV = ["CIRAK_HOME", "XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"] as const;
 const saved = Object.fromEntries(ENV.map((key) => [key, process.env[key]]));
@@ -290,6 +291,18 @@ describe("cirak ci opens a PR with the switch", () => {
       expect(state.prs[0]!.repo).toMatchObject({ owner: "acme", name: "web" });
       expect(state.prs[0]!.pr).toMatchObject({ head: branches[0], base: "trunk" });
       expect(ended.printed).toMatch(/https:\/\/github\.com\/acme\/web\/pull\/41(?!\d)/);
+    }
+  }, 60_000);
+
+  it("#137 p5: run inside an agent's copy, each command pushes its branch and opens its PR", async () => {
+    for (const { start, args } of BOTH) {
+      state.prs.splice(0);
+      const w = world(start);
+      const copy = workspace(w.clone, { owner: "acme", name: "web" }, 1, "Build", { _tag: "Default" });
+      expect(await cirak(copy, ...args)).toMatchObject({ ok: true, message: "" });
+      const branches = newBranches(w.origin);
+      expect(branches).toHaveLength(1);
+      expect(state.prs.map((opened) => opened.pr.head)).toEqual(branches);
     }
   }, 60_000);
 
