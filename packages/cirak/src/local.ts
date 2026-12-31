@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { type Repo, repoText } from "./forge.ts";
-import { unguardGone } from "./guard.ts";
+import { handedOn, newerCopy, unguardGone } from "./guard.ts";
 import { isDraft, numberedAs } from "./record.ts";
 import { stopLeftIn } from "./strays.ts";
 import { home as cirakHome, workRoot } from "./home.ts";
@@ -400,6 +400,9 @@ export type Asker = { readonly caller: string; readonly turn: number };
 /** The key, in the config git keeps for one copy, that holds who asked for it. It goes away with the copy. */
 const ASKED_BY = "cirak.askedBy";
 
+/** The key beside it that holds when the `cirak workspace` call that made the copy started. */
+const STARTED_AT = "cirak.startedAt";
+
 /**
  * The longest one call waits for the copies' lock, in milliseconds: it takes the lock at most once. Its fetches, with
  * their retries, end before that and add nothing to this figure; they have no time limit of their own.
@@ -434,8 +437,12 @@ const oneAtATime = <A>(use: () => A): A => {
  * path. One session keeps its copy: when `asker` already has one for this step, at the same turn of the lane, that one
  * is answered and nothing in it changes, also when a newer child has a newer copy. Any other asker, and a call that
  * names none, gets a fresh copy, which is then the step's newest.
+ *
+ * The call that started last owns the step. `startedAt` is when this one did, in milliseconds. When a copy of the step
+ * was made by a call that started later, this one stalled and the step was handed on meanwhile: it throws, makes
+ * nothing and stops nothing. A call with no `startedAt`, and a copy made by one, take no part in this.
  */
-export const workspace = (root: string, repo: Repo, issue: number, step: string, place: Place, asker?: Asker): string => {
+export const workspace = (root: string, repo: Repo, issue: number, step: string, place: Place, asker?: Asker, startedAt?: number): string => {
   mkdirSync(workRoot(), { recursive: true });
   const stem = `${stemOf(repo, issue)}${step.toLowerCase()}-`;
   // One value, written at once. It names the repo too: `a-b/c` and `a/b-c` have the same folder names.
@@ -446,6 +453,11 @@ export const workspace = (root: string, repo: Repo, issue: number, step: string,
       : stepFolders(repo, issue).find(
           (copy) => basename(copy).startsWith(stem) && git(copy, "config", "--worktree", "--get", ASKED_BY).stdout.trim() === askedBy,
         );
+  /** Was `copy` made by a call that started after this one? The value names the repo, as the other mark does. */
+  const startedLater = (copy: string) => {
+    const [of, at] = git(copy, "config", "--worktree", "--get", STARTED_AT).stdout.trim().split(" ");
+    return startedAt !== undefined && of === repoText(repo) && Number(at) > startedAt;
+  };
   // Safe without the lock: the mark is written last, so a copy that has it is finished.
   const had = ownCopy();
   if (had !== undefined) return had;
@@ -454,10 +466,14 @@ export const workspace = (root: string, repo: Repo, issue: number, step: string,
     // Again: a call at the same time, from the same session, may have made it since.
     const own = ownCopy();
     if (own !== undefined) return { at: own, older: [] };
+    const later = stepFolders(repo, issue).find((copy) => basename(copy).startsWith(stem) && startedLater(copy));
+    if (later !== undefined) throw new GitError(handedOn(newerCopy(later) ?? later));
     const n = readdirSync(workRoot()).filter((name) => name.startsWith(stem)).length + 1;
     const fresh = join(workRoot(), `${stem}${n}`);
     must(root, "worktree", "add", "--detach", "--quiet", fresh, commit);
     guard(root, fresh);
+    if (startedAt !== undefined) must(fresh, "config", "--worktree", STARTED_AT, `${repoText(repo)} ${startedAt}`);
+    // Last: a copy with this mark is finished.
     if (askedBy !== null) must(fresh, "config", "--worktree", ASKED_BY, askedBy);
     return { at: fresh, older: Array.from({ length: n - 1 }, (_, i) => join(workRoot(), `${stem}${i + 1}`)) };
   });
