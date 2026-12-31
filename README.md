@@ -22,6 +22,19 @@ confirmed.
 
 Say **"full automation until 7pm"** in a chat to have the agreed issues run one by one until then, and get one report.
 
+## Settings
+
+Two files, both optional: yours at `~/.config/cirak/config.toml`, and the repo's `.cirak.toml`. Each key is decided on
+its own:
+
+| Settings | First | Then | Last |
+| --- | --- | --- | --- |
+| `[agents.<step>]`: `model`, `backup`, `effort`, `budget` | your file | the repo's `.cirak.toml` | çırak's defaults |
+| everything else | the repo's `.cirak.toml` | your file | çırak's defaults |
+
+So a repo's models are defaults for people without their own; a repo cannot force a model. `checks.github` is read only
+from the repo's file. `cirak config` prints the result.
+
 ## Where checks run
 
 Without `checks.github`, the default branch decides. If it has a `.github/workflows` folder, the merge needs the
