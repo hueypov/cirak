@@ -50,8 +50,8 @@ const inCleanCopy = <A>(
   }, stop);
 
 /**
- * Runs the install and every check at `head`: for `cirak check`, and at the merge of a commit the lane holds no clean
- * pass for (`watchCi`). A check that fails runs once more in a fresh copy, as in check.ts.
+ * Runs the install and every check at `head`: for `cirak check`, and at the merge of a commit for which the lane holds no
+ * clean pass that covers the checks set now (`watchCi`). A check that fails runs once more in a fresh copy, as in check.ts.
  */
 export const runLocal = async (root: string, pr: number, head: string, config: Config, stop?: AbortSignal): Promise<LocalRun> => {
   const retried: Array<string> = [];
@@ -91,7 +91,7 @@ export const runLocal = async (root: string, pr: number, head: string, config: C
   }
 };
 
-/** The run a clean pass before review stands for: every check green at `head`. */
+/** The run a clean pass before review stands for: every check in `config` green at `head`. Only for a pass known to cover them (`passedClean`). */
 export const passedAt = (head: string, config: Config): LocalRun => ({
   asked: head,
   at: head,

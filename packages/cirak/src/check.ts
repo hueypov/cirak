@@ -9,8 +9,9 @@
  * the PR did not break it: the answer is `MainRed`, and the lane stops for a person instead of spending a fix round on it.
  *
  * The lane's runs are clean (`checkAt`): the install and every check get an empty home and only a few variables, and a
- * command that moves its copy to another commit gives no result. The merge trusts such a pass at the same commit, and
- * runs the checks itself (local-checks.ts) only when the lane holds none. `checkPr` keeps çırak's own environment.
+ * command that moves its copy to another commit gives no result. The merge trusts such a pass at the same commit when it
+ * covers the checks and install set then, and runs the checks itself (local-checks.ts) only when the lane holds none that
+ * does. `checkPr` keeps çırak's own environment.
  *
  * Long commands never block the process: `next` renews the lane's lock beside them (lock.ts). Each function here takes
  * a `stop` signal and hands it to its commands; `waitFor` ties that signal to an Effect's interruption.

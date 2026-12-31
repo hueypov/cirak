@@ -94,8 +94,16 @@ alone decide, as with `none`. An optional GitHub check never holds the merge in 
 A head that no check passed is never merged.
 
 The local checks run once, before the review, in a clean environment (below). The merge trusts that pass while the
-commit is the same and the default branch has not moved. It runs them again only for a commit with no such pass in the
-lane: the one that gives a decision record its number, or one whose pass is from an older çırak.
+commit is the same, the default branch has not moved, and the pass covers the checks and install set now: the same
+install command, and every check with the same name and command. These commits have no such pass, so they are checked at
+the merge:
+
+- the one that gives a decision record its number;
+- one whose pass is from an older çırak;
+- the one that takes a moved default branch into the rule changes' own PR.
+
+The checks also run at the merge when the recorded pass does not cover the current checks, for example because a check
+was added after it.
 
 Run one command in the project's folder. It opens a PR with the settings and workflow moves, prints its link, and
 leaves your folder alone. With `--here` it edits the files in the current folder instead, with no commit and no PR.
