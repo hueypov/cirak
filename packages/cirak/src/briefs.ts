@@ -138,7 +138,7 @@ export const briefOf = (
   decisions: ReadonlyArray<Decision>,
   written: ReadonlyArray<string> = [],
 ): string => {
-  const head = `You are one step of çırak's lane for ${info.url}\nIssue: ${info.title}\n\nFirst run \`cirak workspace --repo ${repoText(repo)} --issue ${issue} --step ${lane._tag}\` and \`cd\` into the folder it prints. It is your own fresh copy of the repo.`;
+  const head = `You are one step of çırak's lane for ${info.url}\nIssue: ${info.title}\n\nFirst run \`cirak workspace --repo ${repoText(repo)} --issue ${issue} --step ${lane._tag}\` once, on its own, before any other command. Then \`cd\` into the folder it prints. It is your own fresh copy of the repo.`;
   const r = (events: ReadonlyArray<string>) => record(repo, issue, lane._tag, [...events, STUCK]);
 
   switch (lane._tag) {

@@ -57,7 +57,9 @@ For an empty repo, ask instead: what it is, the stack, the test command, and whe
 Use the layout the facts name. With `records.layout` `fabrika`, keep its folders and point `kalfa.toml` at them.
 With none, use tea's layout (`.kalfa/…`). Create a folder only when a file goes in it.
 
-- **`.cirak.toml`** — the repo's settings. Leave models out unless the owner asked: the user file holds the defaults.
+- **`.cirak.toml`** — the repo's settings. Leave models out unless the owner asked: models here are only a
+  fallback for people who set none in their user file (`~/.config/cirak/config.toml`). Every other setting here wins
+  over the user file.
 
   ```toml
   [checks]

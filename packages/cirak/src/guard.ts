@@ -33,6 +33,17 @@ const marks = () => join(home(), "guarded");
 /** A session id as Claude Code makes them. Anything else names no file here. */
 const SESSION = /^[A-Za-z0-9_-]{1,128}$/;
 
+/**
+ * Who runs this command, as one text: every agent session id in `env`, taken together. A Codex child started under a
+ * Claude session may inherit that session's id, so one id alone can name two children. `null` when there is no id, or
+ * one that is no session id: such a caller cannot be told apart from another.
+ */
+export const callerOf = (env: NodeJS.ProcessEnv): string | null => {
+  const ids = ["CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"].flatMap((name) => (env[name] ? [{ name, id: env[name] }] : []));
+  if (ids.length === 0 || !ids.every(({ id }) => SESSION.test(id))) return null;
+  return ids.map(({ name, id }) => `${name}=${id}`).join(" ");
+};
+
 /** Marks `session` as working in `copy`: each of its tool calls is checked from now on. */
 export const guard = (session: string, copy: string): void => {
   if (!SESSION.test(session)) return;
@@ -63,7 +74,8 @@ export const unguardGone = (): void => {
 /**
  * The newest copy made for the same step as `copy`, when that is not `copy`: the step was handed to a newer child,
  * and this one must stop (tea holds one builder per copy with a lock; here the operator starts a new child only once
- * the last one ended, so the newest one owns the step). Copies are named `<repo>-<issue>-<step>-<n>`, n from 1
+ * the last one ended, and one session keeps its copy however often it asks. So only a new child makes a newer copy,
+ * and the newest one owns the step). Copies are named `<repo>-<issue>-<step>-<n>`, n from 1
  * (`workspace`, ./local.ts). `null` for the newest copy, or a folder that is no copy.
  */
 export const newerCopy = (copy: string): string | null => {

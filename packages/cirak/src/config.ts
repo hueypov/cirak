@@ -1,7 +1,8 @@
 /**
- * çırak's settings: the code's defaults, then the user file (`~/.config/cirak/config.toml`), then the repo's
- * `.cirak.toml`. A later file wins key by key. An unknown key or a value that does not fit is refused with its file and
- * key, so a typo is never quietly ignored.
+ * çırak's settings, decided key by key. For the models (`[agents.*]`) the user file (`~/.config/cirak/config.toml`)
+ * wins, then the repo's `.cirak.toml`, then the code's defaults. For everything else the repo's file wins, then the user
+ * file, then the defaults. An unknown key or a value that does not fit is refused with its file and key, so a typo is
+ * never quietly ignored.
  */
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -177,12 +178,14 @@ const decodeText = (text: string, label: string): File => {
 export const readFile = (path: string): File | null =>
   existsSync(path) ? decodeText(readFileSync(path, "utf8"), path) : null;
 
-/** Lays one file over a config: each key it sets wins. */
+/** Lays one file's `[agents.*]` over the models: each key it sets wins. */
+const layerAgents = (agents: Config["agents"], file: File | null): Config["agents"] =>
+  Object.fromEntries(AGENT_STEPS.map((step) => [step, { ...agents[step], ...file?.agents?.[step] }])) as Config["agents"];
+
+/** Lays one file over a config: each key it sets wins. `settings` below decides the order of the files. */
 export const layer = (config: Config, file: File, path: string): Config => ({
   prefix: file.git?.prefix ?? config.prefix,
-  agents: Object.fromEntries(
-    AGENT_STEPS.map((step) => [step, { ...config.agents[step], ...file.agents?.[step] }]),
-  ) as Config["agents"],
+  agents: layerAgents(config.agents, file),
   install: file.checks?.install ?? config.install,
   github: file.checks?.github ?? null,
   checks: file.checks?.run ?? config.checks,
@@ -200,20 +203,24 @@ export const layer = (config: Config, file: File, path: string): Config => ({
   files: [...config.files, path],
 });
 
-const withUser = (): Config => {
+/**
+ * The one order of the files: the defaults, the user file, then the repo's, and the user file's `[agents.*]` keys once
+ * more on top. A repo's models are only a fallback; every other setting it shares wins. `checks.github` is the repo's alone.
+ */
+const settings = (repo: File | null, path: string): Config => {
   const user = readFile(userFile());
-  return user === null ? defaults : { ...layer(defaults, user, userFile()), github: null };
+  const base = user === null ? defaults : { ...layer(defaults, user, userFile()), github: null };
+  if (repo === null) return base;
+  const shared = layer(base, repo, path);
+  return { ...shared, agents: layerAgents(shared.agents, user) };
 };
 
-/** The settings for a checkout on disk: the user file, then its `.cirak.toml` as it is now. */
-export const load = (root: string): Config => {
-  const repo = readFile(repoFile(root));
-  return repo === null ? withUser() : layer(withUser(), repo, repoFile(root));
-};
+/** The settings for a checkout on disk: its `.cirak.toml` as it is now over the user file, but the user file's models first. */
+export const load = (root: string): Config => settings(readFile(repoFile(root)), repoFile(root));
 
-/** The settings a lane runs on: the user file, then `.cirak.toml` as committed on the default branch. */
+/** The settings a lane runs on: as `load`, with `.cirak.toml` as committed on the default branch. */
 export const loadCommitted = (text: string | null, label: string): Config =>
-  text === null ? withUser() : layer(withUser(), decodeText(text, label), label);
+  settings(text === null ? null : decodeText(text, label), label);
 
 export const rulesOf = (config: Config): Rules => ({
   rounds: config.rounds,
