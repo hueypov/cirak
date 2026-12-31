@@ -74,9 +74,17 @@ const reach = (events: ReadonlyArray<Event>) =>
   });
 const stopOf = (lane: Lane) => (lane._tag === "Parked" ? lane.stop : undefined);
 
-it("p1: after one failed fix round the lane stops and its comment gives each finding's answer and the three choices", async () => {
-  const stopped = await run(reach(reviewStop([true, false])));
-  const lane = stopped.value.lane;
+it("p1: after one failed fix round the lane stops, and the owner's chat gives each finding's answer and the three choices", async () => {
+  const stopAt = (events: ReadonlyArray<Event>) =>
+    run(
+      Effect.gen(function* () {
+        const { lane } = yield* reach(events);
+        const asked = yield* next(target);
+        return { lane, ask: asked.mover === "person" ? asked.ask : "" };
+      }),
+    );
+  const stopped = await stopAt(reviewStop([true, false]));
+  const { lane, ask } = stopped.value;
   expect(lane._tag).toBe("Parked");
   expect(stopOf(lane)?.left).toEqual([
     { text: expect.stringContaining(BREAKS), breaks: true },
@@ -86,14 +94,19 @@ it("p1: after one failed fix round the lane stops and its comment gives each fin
   const comment = stopped.comments.at(-1)!;
   expect(comment).toContain(BREAKS);
   expect(comment).toContain(TYPO);
-  expect(comment).toMatch(/normal run/i);
-  expect(comment).toMatch(AS_IS);
-  expect(comment).toMatch(CUT);
-  expect(comment).toMatch(CLOSE);
+  expect(comment).not.toMatch(/normal run/i);
+  for (const choice of [AS_IS, CUT, CLOSE]) {
+    expect(ask).toMatch(choice);
+    expect(comment).not.toMatch(choice);
+  }
 
   // The answer is shown for each finding: changing either one changes what the owner reads.
-  const others = await Promise.all([[false, true], [true, true], [false, false]].map((breaks) => run(reach(reviewStop(breaks)))));
-  expect(new Set([comment, ...others.map((o) => o.comments.at(-1)!)]).size).toBe(4);
+  const others = await Promise.all([[false, true], [true, true], [false, false]].map((breaks) => stopAt(reviewStop(breaks))));
+  expect(new Set([ask, ...others.map((o) => o.value.ask)]).size).toBe(4);
+
+  // A review that gave no answer is shown as such.
+  const silent = await stopAt([...reviewStop().slice(0, -1), { _tag: "ReviewFailed", sha: B, findings: [BREAKS, TYPO] }]);
+  expect(silent.value.ask.match(/breaks a normal run: not said/g)).toHaveLength(2);
 });
 
 it("p2: a stop on failing checks does not offer merge as it is, and refuses the owner's approve", async () => {
@@ -114,9 +127,11 @@ it("p2: a stop on failing checks does not offer merge as it is, and refuses the 
   expect(stopOf(value.before.lane)?.mergeable).toBe(false);
 
   const comment = comments.at(-1)!;
-  expect(comment).toMatch(CUT);
-  expect(comment).toMatch(CLOSE);
-  expect(comment).not.toMatch(AS_IS);
+  expect(comment).toMatch(/checks failed/i);
+  const ask = value.asked.mover === "person" ? value.asked.ask : "";
+  expect(ask).toMatch(CUT);
+  expect(ask).toMatch(CLOSE);
+  for (const text of [ask, comment]) expect(text).not.toMatch(AS_IS);
   const choices = value.asked.mover === "person" ? value.asked.say : [];
   expect(choices.length).toBeGreaterThan(0);
   expect(choices.filter((c) => /^(cirak )?approve\b/.test(c))).toEqual([]);

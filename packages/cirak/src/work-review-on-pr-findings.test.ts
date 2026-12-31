@@ -226,7 +226,7 @@ describe("review results go on the PR, after the review's findings", () => {
     expect(onIssue.some((p) => p.body === commentOf({ _tag: "ExamApproved" }, value))).toBe(true);
   });
 
-  it("p5: the failed exam review that spends the last redo posts its findings on exam PR #20, with a linked line and the resume ask on the issue", async () => {
+  it("p5: the failed exam review that spends the last redo posts its findings on exam PR #20, with a linked line and no ask on the issue", async () => {
     const examFindings = ["the rule contradicts AGENTS.md line 4", "the new rule has no example"] as const;
     const redo = {
       _tag: "ExamRedo",
@@ -252,7 +252,7 @@ describe("review results go on the PR, after the review's findings", () => {
     const onIssue = on(posted, ISSUE);
     expect(onIssue).toHaveLength(1);
     expect(onIssue[0]!.body).toContain(onPr[0]!.url);
-    expect(onIssue[0]!.body).toMatch(/resume/i);
+    expect(onIssue[0]!.body).not.toMatch(/resume|needs you/i);
     for (const f of examFindings) expect(onIssue[0]!.body).not.toContain(f);
   });
 

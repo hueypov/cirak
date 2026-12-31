@@ -554,28 +554,27 @@ describe("a lane whose issue someone else has", { timeout: 60_000 }, () => {
   };
   const STUCK: Event = { _tag: "Stuck", reason: "the builder needs a person" };
 
-  it("p16: a parked lane's comment on the issue gives the take-over command with exactly the people assigned", async () => {
+  it("p16: a plain stop posts nothing, and a failed review that parks the lane posts no take-over command", async () => {
     const w = world(configOf({ rounds: 0 }));
     const failed: Event = { _tag: "ReviewFailed", sha: w.sha, findings: ["it could post twice"], breaks: [false] };
     for (const assigned of [[ME], [ME, CEM]]) {
       const stuck = await park(w, assigned, toBuild, STUCK);
       const reviewed = await park(w, assigned, toReview(w.sha, PR), failed);
+      expect(stuck).toEqual({ issue: [], pr: [] });
       expect(reviewed.pr, "the full review is on the PR").toHaveLength(1);
-      for (const comments of [stuck.issue, reviewed.issue]) {
-        const found = new RegExp(`cirak operator --issue ${ISSUE} --take-issue ([A-Za-z0-9,-]+)`).exec(comments.join("\n"));
-        expect(found, comments.join("\n")).not.toBeNull();
-        expect(found![1]!.split(",").sort()).toEqual([...assigned].sort());
-      }
+      expect(reviewed.issue, "its line is on the issue").toHaveLength(1);
+      expect([...reviewed.pr, ...reviewed.issue].join("\n")).not.toContain("cirak operator");
     }
   });
 
-  it("p17: with nobody assigned, or an unreadable list, the parked comment is posted with the plain start command", async () => {
-    const w = world();
+  it("p17: with nobody assigned, or an unreadable list, a parked lane's result is posted with no take-over command", async () => {
+    const w = world(configOf({ rounds: 0 }));
+    const failed: Event = { _tag: "ReviewFailed", sha: w.sha, findings: ["it could post twice"], breaks: [false] };
     for (const fails of [false, true]) {
-      const { issue } = await park(w, fails ? [ME] : [], toBuild, STUCK, fails);
-      const text = issue.join("\n");
-      expect(text, `unreadable: ${fails}`).toContain(`cirak operator --issue ${ISSUE}`);
-      expect(text, `unreadable: ${fails}`).not.toContain("--take-issue");
+      const { issue, pr } = await park(w, fails ? [ME] : [], toReview(w.sha, PR), failed, fails);
+      expect(pr, `unreadable: ${fails}`).toHaveLength(1);
+      expect(issue, `unreadable: ${fails}`).toHaveLength(1);
+      expect([...pr, ...issue].join("\n"), `unreadable: ${fails}`).not.toContain("cirak operator");
     }
   });
 

@@ -8,8 +8,8 @@ import type { Event, Lane } from "./lane.ts";
 import { type Kept, Store, testLayer } from "./store.ts";
 import { move, type Target } from "./work.ts";
 
-// What the owner reads after a review on a PR: one issue line that holds the only link and the ask, and a PR comment
-// whose approval words always show (issue #60).
+// What a review on a PR leaves: one issue line that holds the only link and no ask (issue #184), and a PR comment whose
+// closing words always show (issue #60).
 
 const repo: Repo = { owner: "acme", name: "web" };
 const ISSUE = 58;
@@ -75,6 +75,9 @@ const onlyOn = (posted: ReadonlyArray<Posted>, n: number): Posted => {
 
 const linkTargets = (body: string): ReadonlyArray<string> => [...body.matchAll(/\]\(([^)]*)\)/g)].map((m) => m[1]!);
 
+/** Words that ask the owner something. They belong in the owner's chat. */
+const ASK = /needs you|decision|resume|merge as it is|cut the scope|\bclose\b/i;
+
 /** The body links to `url` once, and to nothing else; the URL is not printed bare either. */
 const expectOneLink = (body: string, url: string) => {
   expect(linkTargets(body)).toEqual([url]);
@@ -98,18 +101,17 @@ const examOnPr: ReadonlyArray<Event> = [
 describe("the issue line of a review that needs the owner", () => {
   const dispute = "the owner chose a queue, but one call in order is enough";
 
-  it("p1: a passed review that questions a decision leaves one line with one link and the ask", async () => {
+  it("p1: a passed review that questions a decision leaves one line with one link and no ask", async () => {
     const { lane, posted } = await moved(workOnPr, { _tag: "ReviewPassed", sha: SHA, disputes: [dispute] });
     expect(lane._tag).toBe("AwaitDecision");
     const { url } = onlyOn(posted, 12);
     const { body } = onlyOn(posted, ISSUE);
     expect(body).not.toContain("\n");
     expectOneLink(body, url);
-    expect(body).toMatch(/needs you/i);
-    expect(body).toMatch(/decision/i);
+    expect(body).not.toMatch(ASK);
   });
 
-  it("p2: with two pieces of advice, the decision ask is on the link's line, above the numbered advice", async () => {
+  it("p2: with two pieces of advice, the link's line is above the numbered advice, and nothing asks about the decision", async () => {
     const advice = ["name the flag", "split the parser"];
     const { lane, posted } = await moved(workOnPr, { _tag: "ReviewPassed", sha: SHA, advice, disputes: [dispute] });
     expect(lane._tag).toBe("AwaitDecision");
@@ -118,12 +120,12 @@ describe("the issue line of a review that needs the owner", () => {
     expectOneLink(body, url);
     const lines = body.split("\n");
     const linked = lines.findIndex((line) => line.includes(url));
-    expect(lines[linked]).toMatch(/needs you/i);
-    expect(lines[linked]).toMatch(/decision/i);
+    expect(linked).toBeGreaterThanOrEqual(0);
+    expect(body).not.toMatch(ASK);
     for (const [i, text] of advice.entries()) expect(lines.indexOf(`${i + 1}. ${text}`), text).toBeGreaterThan(linked);
   });
 
-  it("p3: a failed rule-change review that spends the writer's last try leaves one line with one link and the resume ask", async () => {
+  it("p3: a failed rule-change review that spends the writer's last try leaves one line with one link and no ask", async () => {
     const findings = ["the rule contradicts AGENTS.md line 4", "the new rule has no example"] as const;
     const { lane, posted } = await moved(
       [
@@ -144,10 +146,10 @@ describe("the issue line of a review that needs the owner", () => {
     const { body } = onlyOn(posted, ISSUE);
     expect(body).not.toContain("\n");
     expectOneLink(body, url);
-    expect(body).toMatch(/\bresume\b/i);
+    expect(body).not.toMatch(ASK);
   });
 
-  it("p4: a failed review after the last fix round leaves one line with one link, the ask and the names of the choices", async () => {
+  it("p4: a failed review after the last fix round leaves one line with one link, and neither the ask nor the choices", async () => {
     const failed = (sha: string): Event => ({
       _tag: "ReviewFailed",
       sha,
@@ -165,8 +167,7 @@ describe("the issue line of a review that needs the owner", () => {
       const { body } = onlyOn(posted, ISSUE);
       expect(body, name).not.toContain("\n");
       expectOneLink(body, url);
-      expect(body, name).toMatch(/needs you/i);
-      for (const choice of [/\bmerge as it is\b/i, /\bcut the scope\b/i, /\bclose\b/i]) expect(body, name).toMatch(choice);
+      expect(body, name).not.toMatch(ASK);
     }
   });
 });
@@ -219,17 +220,17 @@ const examComment = async (advice: ReadonlyArray<string>): Promise<string> => {
   return onlyOn(posted, 20).body;
 };
 
-/** The type of each top-level block that holds the words asking for the ok: `**` still shows when they are in code. */
-const approvalBlocks = (markdown: string) =>
+/** The type of each top-level block that holds the closing words, which name the PR: a "paragraph" when they show as text. */
+const closingBlocks = (markdown: string) =>
   blocksOf(markdown)
-    .filter((node) => /\bsay\W+ok\b/i.test(textOf(node)))
+    .filter((node) => /rule changes are in #20/i.test(textOf(node)))
     .map((node) => node.type);
 
 const nine = Array.from({ length: 9 }, (_, i) => `plain advice number ${i + 1}`);
 const second = "the rule could name the file";
 
 describe("code fences in the advice of a passed rule-change review", () => {
-  it("p8: a fence that opens on a later line and never closes does not hide the approval words", async () => {
+  it("p8: a fence that opens on a later line and never closes does not hide the closing words", async () => {
     for (const fence of ["```", "```ts", "````", "~~~"]) {
       const open = `show an example such as\n${fence}\nconst a = 1;`;
       const cases: ReadonlyArray<readonly [string, ReadonlyArray<string>]> = [
@@ -238,7 +239,7 @@ describe("code fences in the advice of a passed rule-change review", () => {
         ["the last of two", [second, open]],
         ["the tenth", [...nine, open]],
       ];
-      for (const [where, advice] of cases) expect(approvalBlocks(await examComment(advice)), `${fence} in ${where}`).toEqual(["paragraph"]);
+      for (const [where, advice] of cases) expect(closingBlocks(await examComment(advice)), `${fence} in ${where}`).toEqual(["paragraph"]);
     }
   });
 
@@ -256,7 +257,7 @@ describe("code fences in the advice of a passed rule-change review", () => {
     }
   });
 
-  it("p10: a closed fence, or one that opens on the item's first line, does not hide the approval words", async () => {
+  it("p10: a closed fence, or one that opens on the item's first line, does not hide the closing words", async () => {
     for (const fence of ["```", "~~~"]) {
       const closed = `show an example such as\n${fence}\nconst a = 1;\n${fence}`;
       const onFirstLine = `${fence}ts\nconst a = 1;`;
@@ -268,7 +269,7 @@ describe("code fences in the advice of a passed rule-change review", () => {
         ["on the first line, the last of two", [second, onFirstLine]],
         ["on the first line, the tenth", [...nine, onFirstLine]],
       ];
-      for (const [where, advice] of cases) expect(approvalBlocks(await examComment(advice)), `${fence} ${where}`).toEqual(["paragraph"]);
+      for (const [where, advice] of cases) expect(closingBlocks(await examComment(advice)), `${fence} ${where}`).toEqual(["paragraph"]);
     }
   });
 });

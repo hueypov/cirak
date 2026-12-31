@@ -342,17 +342,14 @@ describe("review round 2: a writer's broken test goes back with its real error, 
 });
 
 describe("review round 2: the comment when the writer's try is used up", () => {
-  it("p6: the exhausted-failure comment says the lane parked and that resume gives the writer one more try", () => {
+  it("p6: the exhausted failure leaves no comment, since it only stops the lane", () => {
     const event = { _tag: "TestsBroke", sha: "a".repeat(40), files: ["src/x.test.ts"], output: `ReferenceError: ${DIAG}` } as Event;
     const lane = {
       _tag: "Parked",
       from: { _tag: "Tests", tries: 2 },
       reason: `the writer's tests failed to run 2 times: ReferenceError: ${DIAG}. Resume for one more try.`,
     } as unknown as Lane;
-    const text = commentOf(event, lane);
-    expect(text).toMatch(/parked/i);
-    expect(text).toMatch(/one more (try|attempt)/i);
-    expect(text).toMatch(/resume/i);
+    expect(commentOf(event, lane)).toBe("");
   });
 });
 
