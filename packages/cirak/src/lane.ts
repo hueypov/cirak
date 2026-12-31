@@ -60,6 +60,13 @@ const Sha = Schema.String.pipe(Schema.check(Schema.isPattern(/^[0-9a-f]{40}$/)))
 const Text = Schema.NonEmptyString;
 const Pr = Schema.Int.pipe(Schema.check(Schema.isGreaterThan(0)));
 
+/** What a pass of the checks ran: the install command, and each check's name and command. */
+export const Covered = Schema.Struct({
+  install: Schema.Array(Schema.String),
+  checks: Schema.Array(Schema.Struct({ name: Schema.String, run: Schema.Array(Schema.String) })),
+});
+export type Covered = typeof Covered.Type;
+
 /** One part of a plan that a fresh builder builds and commits on its own: the criteria it meets, and its files. */
 export const Task = Schema.Struct({ title: Text, criteria: Schema.Array(CriterionId), files: Schema.Array(Text) });
 export type Task = typeof Task.Type;
@@ -137,8 +144,10 @@ export const Event = Schema.Union([
     sha: Sha,
     /** Points the reviewer marked `blocking: false`: shown, never failing the exam review. */
     advice: Schema.optionalKey(Schema.Array(Text)),
-    /** The checks ran in the clean environment, so the merge does not run them again at `sha`. Missing on older lanes. */
+    /** The checks ran in the clean environment. The merge skips them at `sha` only when `covered` holds every check set then. Missing on older lanes. */
     clean: Schema.optionalKey(Schema.Literal(true)),
+    /** What ran for this pass. Missing on older lanes, whose checks run again at the merge. */
+    covered: Schema.optionalKey(Covered),
   }),
   /** The owner says yes to the rule changes. */
   Schema.TaggedStruct("ExamApproved", {}),
@@ -238,8 +247,10 @@ export const Event = Schema.Union([
   Schema.TaggedStruct("ChecksPassed", {
     sha: Sha,
     retried: Schema.optionalKey(Schema.NonEmptyArray(Text)),
-    /** The checks ran in the clean environment, so the merge does not run them again at `sha`. Missing on older lanes. */
+    /** The checks ran in the clean environment. The merge skips them at `sha` only when `covered` holds every check set then. Missing on older lanes. */
     clean: Schema.optionalKey(Schema.Literal(true)),
+    /** What ran for this pass. Missing on older lanes, whose checks run again at the merge. */
+    covered: Schema.optionalKey(Covered),
   }),
   Schema.TaggedStruct("ChecksFailed", { sha: Sha, output: Text, retried: Schema.optionalKey(Schema.NonEmptyArray(Text)) }),
   /** GitHub's CI failed on the PR at `sha`; `output` is the failed jobs' log ends. */
