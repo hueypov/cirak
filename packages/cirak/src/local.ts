@@ -377,7 +377,10 @@ export type Asker = { readonly caller: string; readonly turn: number };
 /** The key, in the config git keeps for one copy, that holds who asked for it. It goes away with the copy. */
 const ASKED_BY = "cirak.askedBy";
 
-/** How long a call waits for the copies' lock, in milliseconds: longer than another call's slow fetch. */
+/**
+ * The longest one call waits for the copies' lock, in milliseconds: it takes the lock at most once. Its fetches, with
+ * their retries, end before that and add nothing to this figure; they have no time limit of their own.
+ */
 const LOCK_MS = 120_000;
 
 /** SQLite's code for a lock that another connection holds. */
@@ -385,7 +388,8 @@ const SQLITE_BUSY = 5;
 
 /**
  * Runs `use` while no other process makes a copy. The lock is a write transaction on a SQLite file that holds nothing,
- * so the system frees it when its process dies, however it dies.
+ * so the system frees it when its process dies, however it dies. One lock serves every project on the machine, so no
+ * fetch may run in `use`: one that hangs would fail the copies of every lane.
  */
 const oneAtATime = <A>(use: () => A): A => {
   const db = new DatabaseSync(join(cirakHome(), "workspace-lock.db"), { timeout: LOCK_MS });
@@ -413,17 +417,22 @@ export const workspace = (root: string, repo: Repo, issue: number, step: string,
   const stem = `${stemOf(repo, issue)}${step.toLowerCase()}-`;
   // One value, written at once. It names the repo too: `a-b/c` and `a/b-c` have the same folder names.
   const askedBy = asker === undefined ? null : `${repoText(repo)} ${asker.caller} turn=${asker.turn}`;
+  const ownCopy = () =>
+    askedBy === null
+      ? undefined
+      : stepFolders(repo, issue).find(
+          (copy) => basename(copy).startsWith(stem) && git(copy, "config", "--worktree", "--get", ASKED_BY).stdout.trim() === askedBy,
+        );
+  // Safe without the lock: the mark is written last, so a copy that has it is finished.
+  const had = ownCopy();
+  if (had !== undefined) return had;
+  const commit = place._tag === "Lane" ? tipOf(root, place.home) : place._tag === "At" ? place.sha : fetchBase(root);
   const { at, older } = oneAtATime(() => {
-    const own =
-      askedBy === null
-        ? undefined
-        : stepFolders(repo, issue).find(
-            (copy) => basename(copy).startsWith(stem) && git(copy, "config", "--worktree", "--get", ASKED_BY).stdout.trim() === askedBy,
-          );
+    // Again: a call at the same time, from the same session, may have made it since.
+    const own = ownCopy();
     if (own !== undefined) return { at: own, older: [] };
     const n = readdirSync(workRoot()).filter((name) => name.startsWith(stem)).length + 1;
     const fresh = join(workRoot(), `${stem}${n}`);
-    const commit = place._tag === "Lane" ? tipOf(root, place.home) : place._tag === "At" ? place.sha : fetchBase(root);
     must(root, "worktree", "add", "--detach", "--quiet", fresh, commit);
     guard(root, fresh);
     if (askedBy !== null) must(fresh, "config", "--worktree", ASKED_BY, askedBy);
