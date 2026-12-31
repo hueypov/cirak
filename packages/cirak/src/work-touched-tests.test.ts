@@ -1,12 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as MemoryLedger from "@kalfa/ledger/memory";
 import { Effect, Exit, Layer, Logger } from "effect";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type Config, defaults, rulesOf } from "./config.ts";
 import { Forge, type Repo } from "./forge.ts";
+import { type Template, templateOf } from "./git-template.ts";
 import type { Event, Lane } from "./lane.ts";
 import { Lean, type LeanAsk, LeanError } from "./lean.ts";
 import type { Report } from "./report.ts";
@@ -15,7 +16,8 @@ import { writerForm } from "./testwriter.ts";
 import { built, fixed, type Next, next, say, type Target } from "./work.ts";
 
 // A build or fix that changes a file the test writer wrote stops for the owner (issue #22). Each test runs on a real
-// git origin, project folder and store. Only GitHub and the model are stand-ins.
+// git origin, project folder and store. Only GitHub and the model are stand-ins. The project is built once for each
+// place a lane starts from, and copied for each test.
 
 const made: Array<string> = [];
 let saved: string | undefined;
@@ -79,12 +81,11 @@ const commit = (at: string, message: string): string => {
 
 const tip = (w: World) => sh(w.root, "rev-parse", REF);
 
-/** An origin with main, the project folder on main, and a lane at main's tip. */
-const world = (): World => {
-  const dir = mkdtempSync(join(tmpdir(), "cirak-touched-"));
-  made.push(dir);
-  const origin = join(dir, "origin.git");
-  const root = join(dir, "work");
+const worldIn = (dir: string): World => ({ root: join(dir, "work"), origin: join(dir, "origin.git"), dir });
+
+/** In `dir`: an origin with main, the project folder on main, and a lane at main's tip. */
+const project = (dir: string): void => {
+  const { root, origin } = worldIn(dir);
   execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
   execFileSync("git", ["init", "-q", "-b", "main", root]);
   sh(root, "config", "user.email", "t@t");
@@ -96,7 +97,6 @@ const world = (): World => {
   sh(root, "push", "-q", "origin", "main");
   sh(root, "update-ref", "refs/cirak/base", "HEAD");
   sh(root, "update-ref", REF, "HEAD");
-  return { root, origin, dir };
 };
 
 /** One agent's round: a fresh copy at the lane's head, changed and committed. `merge`: main is merged in first. */
@@ -241,7 +241,7 @@ const checksFailed = (w: World) => ({ _tag: "ChecksFailed", sha: tip(w), output:
 const checksPassed = (w: World) => ({ _tag: "ChecksPassed", sha: tip(w) });
 
 /** To the first build: the writer's two files are on the lane. A has the executable bit and no newline at its end. */
-const toBuild = (w: World, split = false): ReadonlyArray<Event> => {
+const toBuild = (w: World, split: boolean): ReadonlyArray<Event> => {
   const sha = land(w, { [A]: { text: "// the writer's first test\r\n// it checks the second post", mode: 0o755 }, [B]: "// the writer's second test\n" });
   const task = (title: string) => ({ title, criteria: ["c1"], files: [POSTS] });
   return list(
@@ -257,35 +257,60 @@ const toBuild = (w: World, split = false): ReadonlyArray<Event> => {
   );
 };
 
-/** Past the first build, which left the writer's files alone. */
-const toCheck = (w: World): ReadonlyArray<Event> => {
-  const before = toBuild(w);
-  land(w, { [POSTS]: "export const post = () => 1;\n" });
-  return list(...before, { _tag: "Built" });
+/** The file in each template and copy that holds the lane's events so far. */
+const EVENTS = "events.json";
+const eventsIn = (dir: string) => JSON.parse(readFileSync(join(dir, EVENTS), "utf8")) as ReadonlyArray<Event>;
+
+const templates: Array<Template> = [];
+afterAll(() => templates.forEach((template) => template.drop()));
+
+/** A project whose lane is where `move` brings it. `move` gets the events so far and answers all of them. `from`: the lane it goes on from. */
+const laneAt = (move: (w: World, before: ReadonlyArray<Event>) => ReadonlyArray<Event>, from?: Template): Template => {
+  const template = templateOf((dir) => {
+    if (from === undefined) project(dir);
+    else from.copyTo(dir);
+    writeFileSync(join(dir, EVENTS), JSON.stringify(move(worldIn(dir), from === undefined ? [] : eventsIn(dir))));
+  });
+  templates.push(template);
+  return template;
 };
 
-type Kind = "review" | "checks" | "ci" | "main";
+const building = laneAt((w) => toBuild(w, false));
+/** Past the first build, which left the writer's files alone. */
+const checking = laneAt((w, before) => {
+  land(w, { [POSTS]: "export const post = () => 1;\n" });
+  return list(...before, { _tag: "Built" });
+}, building);
 
-/** To a fix round of each kind. */
-const toFix = (w: World, kind: Kind): ReadonlyArray<Event> => {
-  const before = toCheck(w);
-  switch (kind) {
-    case "checks":
-      return list(...before, checksFailed(w));
-    case "ci":
-      sh(w.root, "push", "-q", "origin", `${tip(w)}:${BRANCH}`);
-      return list(...before, checksPassed(w), { _tag: "ReviewPassed", sha: tip(w) }, { _tag: "Published", pr: PR }, { _tag: "CiFailed", sha: tip(w), output: "red on Linux" });
-    case "main":
-      write(w.root, { [POSTS]: "export const post = () => 9;\n" });
-      commit(w.root, "main moves");
-      sh(w.root, "push", "-q", "origin", "main");
-      sh(w.root, "update-ref", "refs/cirak/base", "HEAD");
-      return list(...before, { _tag: "MainConflicts", files: [POSTS] });
-    case "review": {
-      const reviewed = [checksPassed(w), { _tag: "ReviewFailed", sha: tip(w), findings: FINDINGS }];
-      return list(...before, ...reviewed, written(land(w, { [FOUND]: "// the finding's test\n" }), FOUND));
-    }
-  }
+/** Where a test's lane can start. The last four are a fix round of each kind. */
+const STARTS = {
+  build: building,
+  "build of the first task": laneAt((w) => toBuild(w, true)),
+  check: checking,
+  checks: laneAt((w, before) => list(...before, checksFailed(w)), checking),
+  ci: laneAt((w, before) => {
+    sh(w.root, "push", "-q", "origin", `${tip(w)}:${BRANCH}`);
+    return list(...before, checksPassed(w), { _tag: "ReviewPassed", sha: tip(w) }, { _tag: "Published", pr: PR }, { _tag: "CiFailed", sha: tip(w), output: "red on Linux" });
+  }, checking),
+  main: laneAt((w, before) => {
+    write(w.root, { [POSTS]: "export const post = () => 9;\n" });
+    commit(w.root, "main moves");
+    sh(w.root, "push", "-q", "origin", "main");
+    sh(w.root, "update-ref", "refs/cirak/base", "HEAD");
+    return list(...before, { _tag: "MainConflicts", files: [POSTS] });
+  }, checking),
+  review: laneAt((w, before) => {
+    const reviewed = [checksPassed(w), { _tag: "ReviewFailed", sha: tip(w), findings: FINDINGS }];
+    return list(...before, ...reviewed, written(land(w, { [FOUND]: "// the finding's test\n" }), FOUND));
+  }, checking),
+} satisfies Record<string, Template>;
+
+/** The test's own copy of a project whose lane is at `start`, and the events that brought it there. */
+const world = (start: keyof typeof STARTS): World & { readonly events: ReadonlyArray<Event> } => {
+  const dir = mkdtempSync(join(tmpdir(), "cirak-touched-"));
+  made.push(dir);
+  STARTS[start].copyTo(dir);
+  return { ...worldIn(dir), events: eventsIn(dir) };
 };
 
 const fixing = { [POSTS]: "export const post = () => 2;\n" };
@@ -304,10 +329,10 @@ const times = (text: string, part: string) => text.split(part).length - 1;
 describe("a build or fix that changes the test writer's files", { timeout: 120_000 }, () => {
   it("p1: a build that changes a file the test writer wrote waits for the owner, with the build's commit as the lane's head", async () => {
     for (const which of ["whole plan", "first task", "last task"] as const) {
-      const w = world();
+      const w = world(which === "whole plan" ? "build" : "build of the first task");
       await play(w, configOf(), (h) =>
         Effect.gen(function* () {
-          yield* h.keep(toBuild(w, which !== "whole plan"));
+          yield* h.keep(w.events);
           if (which === "last task") {
             land(w, { [HELPER]: "export const help = 2;\n" });
             yield* h.keep(list({ _tag: "TaskBuilt" }, checksPassed(w), { _tag: "ReviewPassed", sha: tip(w) }));
@@ -324,10 +349,10 @@ describe("a build or fix that changes the test writer's files", { timeout: 120_0
 
   it("p2: every kind of fix that changes a file from the tests written first waits for the owner, with the fix's commit as the lane's head", async () => {
     for (const kind of ["review", "checks", "ci", "main"] as const) {
-      const w = world();
+      const w = world(kind);
       await play(w, configOf(), (h) =>
         Effect.gen(function* () {
-          yield* h.keep(toFix(w, kind));
+          yield* h.keep(w.events);
           expect((yield* h.read()).lane._tag, kind).toBe("Fix");
           const work = round(w, { ...fixing, [A]: WEAK }, kind === "main");
           expect((yield* h.fixed(work.at))._tag, kind).toBe("AwaitTouchedOk");
@@ -341,15 +366,14 @@ describe("a build or fix that changes the test writer's files", { timeout: 120_0
 
   it("p3: a later round that changes a test written for an earlier review or for a mutant waits for the owner", async () => {
     for (const from of ["review", "mutant"] as const) {
-      const w = world();
+      const w = world(from === "review" ? "review" : "check");
       await play(w, configOf({ mutation: from === "mutant" }), (h) =>
         Effect.gen(function* () {
+          yield* h.keep(w.events);
           if (from === "review") {
-            yield* h.keep(toFix(w, "review"));
             land(w, fixing);
             yield* h.keep(list({ _tag: "Fixed" }, checksFailed(w)));
           } else {
-            yield* h.keep(toCheck(w));
             yield* h.keep(list(checksPassed(w), mutated(w, true)));
             yield* h.keep(list(killedBy(land(w, { [KILL]: "// the mutant's test\n" })), checksFailed(w)));
           }
@@ -364,10 +388,10 @@ describe("a build or fix that changes the test writer's files", { timeout: 120_0
   it("p4: naming the changed test in the deviations does not let a build or fix through", async () => {
     const report = { deviations: [`${A}: changed, because the test was wrong`] };
     for (const step of ["build", "checks", "review"] as const) {
-      const w = world();
+      const w = world(step);
       await play(w, configOf(), (h) =>
         Effect.gen(function* () {
-          yield* h.keep(step === "build" ? toBuild(w) : toFix(w, step));
+          yield* h.keep(w.events);
           const work = round(w, { ...fixing, [A]: WEAK });
           const lane = yield* step === "build" ? h.built(work.at, report) : h.fixed(work.at, report);
           expect(lane._tag, step).toBe("AwaitTouchedOk");
@@ -377,10 +401,10 @@ describe("a build or fix that changes the test writer's files", { timeout: 120_0
   });
 
   it("p5: the question and the issue comment name the one changed test, and none of the other files", async () => {
-    const w = world();
+    const w = world("checks");
     await play(w, configOf(), (h) =>
       Effect.gen(function* () {
-        yield* h.keep(toFix(w, "checks"));
+        yield* h.keep(w.events);
         // B read as a glob would also match I, which the writer did not write.
         const work = round(w, { ...fixing, [B]: WEAK, [I]: "// changed\n", [HELPER]: "export const help = 2;\n" });
         expect((yield* h.fixed(work.at))._tag).toBe("AwaitTouchedOk");
@@ -396,10 +420,10 @@ describe("a build or fix that changes the test writer's files", { timeout: 120_0
 
   it("p6: a build or fix that changes only a helper and a test the writer did not write goes on to the checks", async () => {
     for (const step of ["build", "checks", "review"] as const) {
-      const w = world();
+      const w = world(step);
       await play(w, configOf(), (h) =>
         Effect.gen(function* () {
-          yield* h.keep(step === "build" ? toBuild(w) : toFix(w, step));
+          yield* h.keep(w.events);
           const work = round(w, { ...fixing, [HELPER]: "export const help = 2;\n", [OLD]: "// changed\n" });
           const lane = yield* step === "build" ? h.built(work.at) : h.fixed(work.at);
           expect(lane._tag, step).toBe("Check");
@@ -410,10 +434,10 @@ describe("a build or fix that changes the test writer's files", { timeout: 120_0
   });
 
   it("p7: the owner's yes sends the kept work to the checks, and the test writer does not run", async () => {
-    const w = world();
+    const w = world("review");
     await play(w, configOf(), (h) =>
       Effect.gen(function* () {
-        yield* h.keep(toFix(w, "review"));
+        yield* h.keep(w.events);
         const work = round(w, { ...fixing, [A]: WEAK });
         expect((yield* h.fixed(work.at))._tag).toBe("AwaitTouchedOk");
         const before = (yield* h.read()).events.length;
@@ -430,10 +454,10 @@ describe("a build or fix that changes the test writer's files", { timeout: 120_0
   });
 
   it("p8: after the owner's yes, a next fix that leaves that test alone goes on to the checks", async () => {
-    const w = world();
+    const w = world("checks");
     await play(w, configOf(), (h) =>
       Effect.gen(function* () {
-        yield* h.keep(toFix(w, "checks"));
+        yield* h.keep(w.events);
         expect((yield* h.fixed(round(w, { ...fixing, [A]: WEAK }).at))._tag).toBe("AwaitTouchedOk");
         expect((yield* h.say("approve"))._tag).toBe("Check");
         yield* h.keep(list(checksFailed(w)));
@@ -446,10 +470,10 @@ describe("a build or fix that changes the test writer's files", { timeout: 120_0
 
   it("p9: a send-back puts each changed or deleted test back exactly, in one new commit on top of the kept work", async () => {
     for (const kind of ["checks", "ci"] as const) {
-      const w = world();
+      const w = world(kind);
       await play(w, configOf(), (h) =>
         Effect.gen(function* () {
-          yield* h.keep(toFix(w, kind));
+          yield* h.keep(w.events);
           const before = treeOf(w, tip(w));
           const work = round(w, { ...fixing, [A]: { text: WEAK, mode: 0o644 }, [B]: null, [I]: "// changed\n", [HELPER]: null, "src/new.ts": "export {};\n" });
           expect((yield* h.fixed(work.at))._tag, kind).toBe("AwaitTouchedOk");
@@ -467,10 +491,10 @@ describe("a build or fix that changes the test writer's files", { timeout: 120_0
   });
 
   it("p10: after a review's fix is sent back, the fixer's brief holds the note, the files put back and the open findings", async () => {
-    const w = world();
+    const w = world("review");
     await play(w, configOf(), (h) =>
       Effect.gen(function* () {
-        yield* h.keep(toFix(w, "review"));
+        yield* h.keep(w.events);
         expect((yield* h.fixed(round(w, { ...fixing, [A]: WEAK }).at))._tag).toBe("AwaitTouchedOk");
         yield* h.say({ changes: NOTE });
         const brief = briefIn(yield* h.next());
@@ -483,10 +507,10 @@ describe("a build or fix that changes the test writer's files", { timeout: 120_0
   });
 
   it("p11: a weakened test is sent back once, and the next fix, which changes only the code, goes on to the checks", async () => {
-    const w = world();
+    const w = world("checks");
     await play(w, configOf(), (h) =>
       Effect.gen(function* () {
-        yield* h.keep(toFix(w, "checks"));
+        yield* h.keep(w.events);
         const writers = treeOf(w, tip(w))[A];
         const first = round(w, { ...fixing, [A]: WEAK, [HELPER]: "export const help = 2;\n" });
         expect((yield* h.fixed(first.at, { deviations: [`${A}: changed so the checks pass`] }))._tag).toBe("AwaitTouchedOk");
@@ -508,10 +532,10 @@ describe("a build or fix that changes the test writer's files", { timeout: 120_0
 
   it("p12: a send-back starts its fix round even when the rounds are spent or the fixing has stalled", async () => {
     for (const why of ["spent", "stalled"] as const) {
-      const w = world();
+      const w = world("checks");
       await play(w, configOf({ rounds: why === "spent" ? 1 : 10 }), (h) =>
         Effect.gen(function* () {
-          yield* h.keep(toFix(w, "checks"));
+          yield* h.keep(w.events);
           if (why === "stalled") {
             // The third failed check in a row stalls the lane; the owner gives it one more round.
             const failed = checksFailed(w);
@@ -541,10 +565,10 @@ describe("a build or fix that changes the test writer's files", { timeout: 120_0
       return brief.slice(from, to);
     };
 
-    const b = world();
+    const b = world("build of the first task");
     await play(b, configOf(), (h) =>
       Effect.gen(function* () {
-        yield* h.keep(toBuild(b, true));
+        yield* h.keep(b.events);
         yield* h.keep(list({ _tag: "TaskBuilt" }, checksPassed(b), { _tag: "ReviewFailed", sha: tip(b), findings: FINDINGS }));
         yield* h.keep(list(written(land(b, { [FOUND]: "// the finding's test\n" }), FOUND)));
         yield* h.keep(list({ _tag: "Fixed" }, checksPassed(b), { _tag: "ReviewPassed", sha: tip(b) }));
@@ -555,10 +579,10 @@ describe("a build or fix that changes the test writer's files", { timeout: 120_0
       }),
     );
 
-    const f = world();
+    const f = world("check");
     await play(f, configOf({ mutation: true }), (h) =>
       Effect.gen(function* () {
-        yield* h.keep(toCheck(f));
+        yield* h.keep(f.events);
         yield* h.keep(list(checksPassed(f), mutated(f, false), { _tag: "ReviewFailed", sha: tip(f), findings: FINDINGS }));
         yield* h.keep(list(written(land(f, { [FOUND]: "// the finding's test\n" }), FOUND)));
         yield* h.keep(list({ _tag: "Fixed" }, checksPassed(f), mutated(f, true)));
@@ -573,10 +597,10 @@ describe("a build or fix that changes the test writer's files", { timeout: 120_0
 
   it("p14: a lane parked because the files could not be put back returns to that step, with or without a recheck", async () => {
     for (const words of ["resume", "recheck"] as const) {
-      const w = world();
+      const w = world("checks");
       await play(w, configOf(), (h) =>
         Effect.gen(function* () {
-          yield* h.keep(toFix(w, "checks"));
+          yield* h.keep(w.events);
           const writers = treeOf(w, tip(w))[A];
           const work = round(w, { ...fixing, [A]: WEAK });
           expect((yield* h.fixed(work.at))._tag, words).toBe("AwaitTouchedOk");
@@ -600,10 +624,10 @@ describe("a build or fix that changes the test writer's files", { timeout: 120_0
   });
 
   it("p15: the fix round after a send-back offers no follow-up into the builder's old chat", async () => {
-    const w = world();
+    const w = world("checks");
     await play(w, configOf(), (h) =>
       Effect.gen(function* () {
-        yield* h.keep(toFix(w, "checks"));
+        yield* h.keep(w.events);
         // An ordinary fix on the same model does offer it, so its absence below is the send-back's doing.
         const usual = yield* h.next();
         expect(usual?.mover === "agent" && usual.followUp?.chatOf).toBe("Build");

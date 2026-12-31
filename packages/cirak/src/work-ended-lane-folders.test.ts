@@ -1,20 +1,29 @@
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, join, relative } from "node:path";
 import * as MemoryLedger from "@kalfa/ledger/memory";
 import { Effect, Layer, Logger } from "effect";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Config, defaults, rulesOf } from "./config.ts";
 import { Forge, type Repo } from "./forge.ts";
+import { type Template, templateOf } from "./git-template.ts";
 import type { Event } from "./lane.ts";
 import { Lean } from "./lean.ts";
 import { saveLane, workspace } from "./local.ts";
 import { Store, testLayer } from "./store.ts";
+import { stopLeftIn } from "./strays.ts";
 import { claim, next, say, type Target } from "./work.ts";
 
 // A lane that ends leaves no step folder behind, whichever way it ends (issue #86). Real git projects, origins, folders
-// and store; GitHub and the model are stand-ins.
+// and store; GitHub and the model are stand-ins. The project with its step folders is built once and copied for each
+// test.
+
+// The real one, but where a test asks for `skipSearch`.
+vi.mock("./strays.ts", async (importOriginal) => {
+  const real = await importOriginal<typeof import("./strays.ts")>();
+  return { ...real, stopLeftIn: vi.fn(real.stopLeftIn) };
+});
 
 const repo: Repo = { owner: "o", name: "r" };
 const ISSUE = 8;
@@ -36,6 +45,8 @@ beforeEach(() => {
 afterEach(() => {
   if (saved === undefined) delete process.env.CIRAK_HOME;
   else process.env.CIRAK_HOME = saved;
+  // Back to the real one.
+  vi.mocked(stopLeftIn).mockReset();
   for (const dir of locked.splice(0)) if (existsSync(dir)) chmodSync(dir, 0o755);
   for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
@@ -77,17 +88,57 @@ type World = {
   readonly sha: string;
 };
 
-/** A project and a fresh çırak home, with five step folders for the issue and one commit saved on its lane. */
-const world = (): World => {
-  const dir = mkdtempSync(join(tmpdir(), "cirak-ended-"));
-  made.push(dir);
+/** The file in each template and copy that says what was made: the folders, as paths in it, and the lane's commit. */
+const MADE = "made.json";
+type Made = { readonly folders: ReadonlyArray<string>; readonly sha: string; readonly others: ReadonlyArray<string> };
+const madeIn = (dir: string) => JSON.parse(readFileSync(join(dir, MADE), "utf8")) as Made;
+const keepMade = (dir: string, all: Made): void => writeFileSync(join(dir, MADE), JSON.stringify(all));
+
+/** A project and a çırak home, with five step folders for the issue and one commit saved on its lane. */
+const readyLane = templateOf((dir) => {
   process.env.CIRAK_HOME = join(dir, "home");
   const root = project(dir, "r");
   const folders = STEPS.map((step) => workspace(root, repo, ISSUE, step, { _tag: "Default" }));
   const sha = commit(folders[2]!, "export const post = () => 1;\n");
   saveLane(root, { issue: ISSUE, branch: `cirak-${ISSUE}`, published: false }, sha);
-  return { dir, root, work: join(dir, "home", "work"), target: { repo, issue: ISSUE, root, config }, folders, sha };
+  keepMade(dir, { folders: folders.map((at) => relative(dir, at)), sha, others: [] });
+});
+
+/** The same, with step folders of another issue and of a project whose name continues this one's. */
+const laneAmongOthers = templateOf((dir) => {
+  readyLane.copyTo(dir);
+  process.env.CIRAK_HOME = join(dir, "home");
+  const root = join(dir, "r");
+  const longer = project(dir, "r-8");
+  const others = [
+    workspace(root, repo, 86, "Build", { _tag: "Default" }),
+    workspace(root, repo, 86, "Fix", { _tag: "Default" }),
+    workspace(longer, { owner: "o", name: "r-8" }, 5, "Build", { _tag: "Default" }),
+  ];
+  keepMade(dir, { ...madeIn(dir), others: others.map((at) => relative(dir, at)) });
+});
+afterAll(() => {
+  readyLane.drop();
+  laneAmongOthers.drop();
+});
+
+/** The test's own copy of the project, and the folders in it that are not the issue's. */
+const world = (from: Template = readyLane): World & { readonly others: ReadonlyArray<string> } => {
+  const dir = mkdtempSync(join(tmpdir(), "cirak-ended-"));
+  made.push(dir);
+  from.copyTo(dir);
+  process.env.CIRAK_HOME = join(dir, "home");
+  const root = join(dir, "r");
+  const { folders, sha, others } = madeIn(dir);
+  const paths = (all: ReadonlyArray<string>) => all.map((at) => join(dir, at));
+  return { dir, root, work: join(dir, "home", "work"), target: { repo, issue: ISSUE, root, config }, folders: paths(folders), sha, others: paths(others) };
 };
+
+/**
+ * For the rest of the test, looks for no process left in a folder: the search lists every process on the machine, and
+ * nothing runs in these folders. p1, p2 and p3 end a lane each way with the real search.
+ */
+const skipSearch = (): void => void vi.mocked(stopLeftIn).mockReturnValue(0);
 
 /** The issue's step folders on disk now. */
 const left = (w: World): ReadonlyArray<string> => readdirSync(w.work).filter((name) => /^o-r-8-[a-z]+-\d+$/.test(name));
@@ -205,6 +256,7 @@ const end = async (w: World, ending: Ending): Promise<void> => {
 describe("the step folders of a lane that ended", { timeout: 180_000 }, () => {
   it("p1: the owner's close removes all of the issue's step folders, with or without keeping the issue open", async () => {
     for (const keepIssue of [false, true]) {
+      if (keepIssue) skipSearch();
       const w = world();
       expect(left(w)).toHaveLength(5);
       const { lane } = await run(w, toBuild, say(w.target, { close: "split", keepIssue }));
@@ -231,6 +283,7 @@ describe("the step folders of a lane that ended", { timeout: 180_000 }, () => {
   });
 
   it("p4: the step folders are gone after a merge whose operator lost the lane before its next returned", async () => {
+    skipSearch();
     const w = world();
     const { answer, lane } = await run(w, opened(w), Effect.exit(next(w.target, "first-operator")), "second-operator");
     expect(lane).toBe("Done");
@@ -239,19 +292,15 @@ describe("the step folders of a lane that ended", { timeout: 180_000 }, () => {
   });
 
   it("p5: every ending leaves the folders of other issues and of a project whose name continues this one's", async () => {
+    skipSearch();
     for (const ending of ENDINGS) {
-      const w = world();
-      const longer = project(w.dir, "r-8");
-      const others = [
-        workspace(w.root, repo, 86, "Build", { _tag: "Default" }),
-        workspace(w.root, repo, 86, "Fix", { _tag: "Default" }),
-        workspace(longer, { owner: "o", name: "r-8" }, 5, "Build", { _tag: "Default" }),
-      ];
-      for (const at of others) writeFileSync(join(at, "draft.txt"), `not saved yet in ${basename(at)}`);
+      const w = world(laneAmongOthers);
+      expect(w.others).toHaveLength(3);
+      for (const at of w.others) writeFileSync(join(at, "draft.txt"), `not saved yet in ${basename(at)}`);
 
       await end(w, ending);
 
-      for (const at of others) {
+      for (const at of w.others) {
         const label = `${ending}: ${basename(at)}`;
         expect(existsSync(join(at, "draft.txt")), label).toBe(true);
         expect(readFileSync(join(at, "draft.txt"), "utf8"), label).toBe(`not saved yet in ${basename(at)}`);
@@ -263,6 +312,7 @@ describe("the step folders of a lane that ended", { timeout: 180_000 }, () => {
   });
 
   it("p6: every ending also removes a step folder that git no longer lists", async () => {
+    skipSearch();
     for (const ending of ENDINGS) {
       const w = world();
       const forgotten = w.folders[3]!;
@@ -278,6 +328,7 @@ describe("the step folders of a lane that ended", { timeout: 180_000 }, () => {
   });
 
   it("p7: a step folder that cannot be deleted does not fail the close or keep the other step folders", async () => {
+    skipSearch();
     const w = world();
     // The build folder: the first by name, so stopping at it would leave the rest.
     const stuck = w.folders[2]!;
@@ -297,6 +348,7 @@ describe("the step folders of a lane that ended", { timeout: 180_000 }, () => {
   });
 
   it("p8: a closed lane's saved commit stays at its ref, also after next runs on it", async () => {
+    skipSearch();
     const w = world();
     expect(refAt(w)).toBe(w.sha);
     const { answer, lane } = await run(

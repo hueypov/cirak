@@ -1,13 +1,14 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as MemoryLedger from "@kalfa/ledger/memory";
 import { Effect, Layer, Logger } from "effect";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { checkPr } from "./check.ts";
 import { type Config, defaults, rulesOf } from "./config.ts";
 import { Forge, type Repo } from "./forge.ts";
+import { templateOf } from "./git-template.ts";
 import { type Event, fold, start } from "./lane.ts";
 import { Lean, LeanError } from "./lean.ts";
 import { localAt, runLocal } from "./local-checks.ts";
@@ -16,7 +17,7 @@ import { Store, testLayer } from "./store.ts";
 import { commentOf, next, type Target } from "./work.ts";
 
 // A failed check runs once more before it costs a fix round (issue #128). Real git projects and real commands; GitHub
-// and the model are stand-ins, and the ledger is in memory.
+// and the model are stand-ins, and the ledger is in memory. The project is built once and copied for each test.
 
 // No test reads this machine's own Claude logs.
 vi.mock("./logs.ts", async (importOriginal) => ({
@@ -42,7 +43,7 @@ afterEach(() => {
 /**
  * A check whose ends are planned: `pass`, `fail` or `hang` for its first, second, ... run at a commit; the last one
  * repeats. It logs each run outside the copies: its name, the commit, whether a check ran in this copy before it, and
- * whether the install did.
+ * whether the install did. A run that hangs says so in a file beside the log, after its output.
  */
 const SCRIPT = `log=$1; name=$2; head=$3; at_head=$4; at_main=$5
 commit=$(git rev-parse HEAD)
@@ -60,7 +61,7 @@ done
 echo "$name run $n at $where"
 case $end in
   pass) exit 0 ;;
-  hang) exec sleep 60 ;;
+  hang) touch "$log.hanging"; exec sleep 60 ;;
   *) echo "Test timed out in 5000ms"; exit 1 ;;
 esac
 `;
@@ -85,19 +86,19 @@ type World = {
   readonly main: string;
   readonly target: Target;
   readonly runs: (name: string, commit: string) => ReadonlyArray<Ran>;
+  /** Whether a run printed its output and hangs now. */
+  readonly hanging: () => boolean;
 };
 
-/** A project with a bare origin, one commit on the issue's lane, which is also PR 7's head, and the planned checks. */
-const world = (checks: ReadonlyArray<Ends>, within = 60): World => {
-  const dir = mkdtempSync(join(tmpdir(), "cirak-second-run-"));
-  made.push(dir);
+/** The file in each copy of the project that holds its two commits. */
+const COMMITS = "commits.json";
+type Commits = Pick<World, "sha" | "main">;
+
+/** A project with a bare origin, and one commit on the issue's lane, which is also PR 7's head. */
+const project = templateOf((dir) => {
   process.env.CIRAK_HOME = join(dir, "home");
   const origin = join(dir, "r.git");
   const root = join(dir, "r");
-  const log = join(dir, "log");
-  const script = join(dir, "check.sh");
-  writeFileSync(log, "");
-  writeFileSync(script, SCRIPT);
   execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
   execFileSync("git", ["init", "-q", "-b", "main", root]);
   sh(root, "config", "user.email", "t@t");
@@ -109,6 +110,22 @@ const world = (checks: ReadonlyArray<Ends>, within = 60): World => {
   const sha = commit(workspace(root, repo, ISSUE, "Build", { _tag: "Default" }), "export const post = () => 1;\n");
   saveLane(root, { issue: ISSUE, branch: `cirak-${ISSUE}`, published: false }, sha);
   sh(root, "push", "-q", "origin", `${sha}:refs/pull/${PR}/head`, `${sha}:refs/heads/cirak-${ISSUE}`);
+  writeFileSync(join(dir, COMMITS), JSON.stringify({ sha, main } satisfies Commits));
+});
+afterAll(() => project.drop());
+
+/** The test's own copy of the project, with the planned checks. */
+const world = (checks: ReadonlyArray<Ends>, within = 60): World => {
+  const dir = mkdtempSync(join(tmpdir(), "cirak-second-run-"));
+  made.push(dir);
+  project.copyTo(dir);
+  process.env.CIRAK_HOME = join(dir, "home");
+  const root = join(dir, "r");
+  const { sha, main } = JSON.parse(readFileSync(join(dir, COMMITS), "utf8")) as Commits;
+  const log = join(dir, "log");
+  const script = join(dir, "check.sh");
+  writeFileSync(log, "");
+  writeFileSync(script, SCRIPT);
   const config: Config = {
     ...defaults,
     github: "none",
@@ -126,7 +143,24 @@ const world = (checks: ReadonlyArray<Ends>, within = 60): World => {
         return { name: ran!, commit: on!, copy: copy!, install: install! };
       })
       .filter((r) => r.name === name && r.commit === at);
-  return { root, sha, main, target: { repo, issue: ISSUE, root, config }, runs };
+  return { root, sha, main, target: { repo, issue: ISSUE, root, config }, runs, hanging: () => existsSync(`${log}.hanging`) };
+};
+
+/** Runs `work`, and lets its commands' time limit pass as soon as one hangs. Only the timeouts are fake. */
+const limitOnceHanging = async <A>(w: World, work: () => Promise<A>): Promise<A> => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const poll = setInterval(() => {
+    if (!w.hanging()) return;
+    clearInterval(poll);
+    // Not at once: the process first reads what the command printed.
+    setImmediate(() => vi.advanceTimersByTime(w.target.config.within * 1000));
+  }, 10);
+  try {
+    return await work();
+  } finally {
+    clearInterval(poll);
+    vi.useRealTimers();
+  }
 };
 
 const toBuild: ReadonlyArray<Event> = [
@@ -232,7 +266,7 @@ describe("a failed check runs once more", { timeout: 60_000 }, () => {
 
   it("p3: when the second run is stopped at the time limit, the fix round gets the first run's output", async () => {
     const w = world([{ name: "test", head: "fail hang", main: "pass" }], 5);
-    const { lane } = await runNext(w, toCheck);
+    const { lane } = await limitOnceHanging(w, () => runNext(w, toCheck));
     expect(w.runs("test", w.sha)).toHaveLength(2);
     expect(fixOutput(lane)).toContain("test run 1 at head");
     expect(fixOutput(lane)).not.toContain("test run 2 at head");

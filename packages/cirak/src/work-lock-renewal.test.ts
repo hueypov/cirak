@@ -1,13 +1,14 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as MemoryLedger from "@kalfa/ledger/memory";
 import { Cause, Effect, Exit, Fiber, Layer, Logger } from "effect";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Config, defaults, rulesOf } from "./config.ts";
 import { Forge, type Repo } from "./forge.ts";
+import { templateOf } from "./git-template.ts";
 import type { Event } from "./lane.ts";
 import { Lean, LeanError } from "./lean.ts";
 import { saveLane, workspace } from "./local.ts";
@@ -16,9 +17,11 @@ import { claim, next, type Target } from "./work.ts";
 
 // An operator keeps its lane's lock for as long as `next` works, and writes nothing once another took the lane
 // (issue #126). Real git projects and real commands; GitHub and the model are stand-ins, and the ledger is in memory.
+// The project is built once and copied for each test.
 //
 // A long command here is a real process that waits on a socket until the test lets it end, so no test guesses how long
-// to wait. If nobody lets it end, it ends by itself after CAP.
+// to wait. If nobody lets it end, it ends by itself after CAP. Where a test needs lock lives to pass, it moves a fake
+// clock while the command waits.
 
 // No test reads this machine's own Claude logs.
 vi.mock("./logs.ts", async (importOriginal) => ({
@@ -143,10 +146,11 @@ const commit = (at: string, text: string): string => {
 
 type World = { readonly root: string; readonly target: Target; readonly sha: string; readonly gate: Gate };
 
-/** A project with an origin, one commit saved on the issue's lane, and one long command: its check, or its test run. */
-const world = async (long: "check" | "tests"): Promise<World> => {
-  const dir = mkdtempSync(join(tmpdir(), "cirak-lock-"));
-  made.push(dir);
+/** The file in each copy of the project that holds the lane's commit. */
+const LANE_COMMIT = "lane-commit";
+
+/** A project with an origin, and one commit saved on the issue's lane. */
+const project = templateOf((dir) => {
   process.env.CIRAK_HOME = join(dir, "home");
   const origin = join(dir, "r.git");
   const root = join(dir, "r");
@@ -160,6 +164,18 @@ const world = async (long: "check" | "tests"): Promise<World> => {
   sh(root, "push", "-q", "origin", "main");
   const sha = commit(workspace(root, repo, ISSUE, "Build", { _tag: "Default" }), "export const post = () => 1;\n");
   saveLane(root, { issue: ISSUE, branch: `cirak-${ISSUE}`, published: false }, sha);
+  writeFileSync(join(dir, LANE_COMMIT), sha);
+});
+afterAll(() => project.drop());
+
+/** The test's own copy of the project, and one long command: its check, or its test run. */
+const world = async (long: "check" | "tests"): Promise<World> => {
+  const dir = mkdtempSync(join(tmpdir(), "cirak-lock-"));
+  made.push(dir);
+  project.copyTo(dir);
+  process.env.CIRAK_HOME = join(dir, "home");
+  const root = join(dir, "r");
+  const sha = readFileSync(join(dir, LANE_COMMIT), "utf8");
   const gate = await gateIn(dir);
   const config: Config =
     long === "check"
@@ -236,8 +252,6 @@ type Ctx = {
 type Hooks = {
   /** Runs before the ledger takes the `n`th lock write tried while the long command runs; failing it fails the write. */
   readonly onTry?: (n: number) => Effect.Effect<void, StoreError>;
-  /** Runs after a renewal was kept while the long command runs. */
-  readonly onRenewed?: (seen: Seen) => void;
   readonly onComment?: (ctx: Ctx) => Effect.Effect<void>;
   /** The model's form. */
   readonly model?: (ctx: Ctx) => Effect.Effect<unknown, LeanError>;
@@ -267,7 +281,6 @@ const run = <A>(w: World, events: ReadonlyArray<Event>, hooks: Hooks, use: (ctx:
           yield* raw.hold(r, issue, lease, rev);
           if (!during) return;
           seen.renewals.push({ at, alive: before !== null && before.holder === FIRST && before.until > at });
-          hooks.onRenewed?.(seen);
         }),
       append: (r, issue, kept, event, given) =>
         Effect.gen(function* () {
@@ -342,14 +355,6 @@ const run = <A>(w: World, events: ReadonlyArray<Event>, hooks: Hooks, use: (ctx:
 /** The first operator's `next`, with a short lock, and how it ended. */
 const firstNext = (w: World) => Effect.exit(next(w.target, FIRST, TTL));
 
-/** Lets the long command end once this many renewals were kept while it ran: well over two lock lives. */
-const ENOUGH = 8;
-const endWhenRenewed = (w: World): Hooks => ({
-  onRenewed: (seen) => {
-    if (seen.renewals.length >= ENOUGH) w.gate.release();
-  },
-});
-
 /** The lock was renewed again and again over several lock lives, and had never run out. */
 const expectHeld = (seen: Seen) => {
   expect(seen.renewals.length).toBeGreaterThanOrEqual(6);
@@ -365,10 +370,21 @@ const pass = (ms: number) =>
 
 const fakeClock = () => vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: Date.UTC(2026, 0, 5, 9) });
 
+/** The first operator's `next`, whose long command runs for three lock lives of a fake clock, and how it ended. */
+const longNext = (w: World) =>
+  Effect.gen(function* () {
+    fakeClock();
+    const running = yield* Effect.forkChild(firstNext(w));
+    yield* Effect.promise(() => w.gate.started);
+    yield* pass(3 * TTL);
+    w.gate.release();
+    return yield* Fiber.join(running);
+  });
+
 describe("the lane's lock while next works", { timeout: 60_000 }, () => {
   it("p1: the lock is renewed all through a check that runs for several lock lives", async () => {
     const w = await world("check");
-    const { answer, seen } = await run(w, toCheck, endWhenRenewed(w), () => firstNext(w));
+    const { answer, seen } = await run(w, toCheck, {}, () => longNext(w));
     expectHeld(seen);
     expect(seen.kept[0]).toEqual({ tag: "ChecksPassed", held: true });
     expect(answer._tag).toBe("Success");
@@ -376,7 +392,7 @@ describe("the lane's lock while next works", { timeout: 60_000 }, () => {
 
   it("p2: the lock is renewed all through a run of the tests written first that takes several lock lives", async () => {
     const w = await world("tests");
-    const { answer, seen } = await run(w, toTests, { ...endWhenRenewed(w), model: () => Effect.succeed(WRITTEN) }, () => firstNext(w));
+    const { answer, seen } = await run(w, toTests, { model: () => Effect.succeed(WRITTEN) }, () => longNext(w));
     expectHeld(seen);
     expect(seen.kept[0]).toEqual({ tag: "TestsWritten", held: true });
     expect(answer._tag).toBe("Success");
@@ -385,7 +401,7 @@ describe("the lane's lock while next works", { timeout: 60_000 }, () => {
   it("p3: the lock is renewed all through the local checks before a merge, and the PR is merged", async () => {
     const w = await world("check");
     sh(w.root, "push", "-q", "origin", `${w.sha}:refs/pull/${PR}/head`, `${w.sha}:refs/heads/cirak-${ISSUE}`);
-    const { answer, seen, lane } = await run(w, toShip(w.sha), endWhenRenewed(w), () => firstNext(w));
+    const { answer, seen, lane } = await run(w, toShip(w.sha), {}, () => longNext(w));
     expectHeld(seen);
     expect(seen.merged).toBe(1);
     expect(lane).toBe("Done");
@@ -409,13 +425,10 @@ describe("the lane's lock while next works", { timeout: 60_000 }, () => {
                   seenNow.failedAfter = seenNow.renewals.length;
                 }).pipe(Effect.andThen(fault))
               : Effect.void,
-          onRenewed: (now) => {
-            if (now.failedAfter !== null && now.renewals.length >= now.failedAfter + 2) w.gate.release();
-          },
         },
         (ctx) => {
           seenNow = ctx.seen;
-          return firstNext(w);
+          return longNext(w);
         },
       );
       expect(seen.failedAfter, name).toBe(1);
@@ -434,9 +447,8 @@ describe("the lane's lock while next works", { timeout: 60_000 }, () => {
       toCheck,
       {
         onTry: (n) => (n === 1 ? Effect.fail(new StoreError({ why: reason })) : Effect.void),
-        onRenewed: () => w.gate.release(),
       },
-      () => firstNext(w),
+      () => longNext(w),
     );
     expect(seen.warnings.filter((line) => line.includes(reason))).not.toEqual([]);
   });

@@ -5,7 +5,7 @@ import { dirname, join, relative } from "node:path";
 import { NodeServices } from "@effect/platform-node";
 import { Effect } from "effect";
 import { Command } from "effect/cli";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 type OpenedPr = {
   readonly repo: { readonly owner: string; readonly name: string };
@@ -51,6 +51,7 @@ vi.mock("./forge.ts", async (importOriginal) => {
 
 import { command } from "./command.ts";
 import { load, loadCommitted } from "./config.ts";
+import { type Template, templateOf } from "./git-template.ts";
 import { workspace } from "./local.ts";
 
 const ENV = ["CIRAK_HOME", "XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"] as const;
@@ -132,19 +133,15 @@ const commitAll = (at: string, message: string) => {
   sh(at, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", message);
 };
 
+const placesIn = (dir: string) => ({ dir, origin: join(dir, "github.com", "acme", "web.git"), clone: join(dir, "project") });
+
 /**
- * A bare origin whose path reads as github.com/acme/web, its default branch `trunk` one commit ahead of the owner's
- * clone. The clone is on a side branch with one staged edit, one unstaged edit to .cirak.toml and one untracked file.
- * `late`: more files in the commit the clone does not have.
+ * In `dir`: a bare origin whose path reads as github.com/acme/web, its default branch `trunk` one commit ahead of the
+ * owner's clone. The clone is on a side branch with one staged edit, one unstaged edit to .cirak.toml and one untracked
+ * file. `late`: more files in the commit the clone does not have.
  */
-const world = (start: Start, late: Readonly<Record<string, string>> = {}) => {
-  const dir = mkdtempSync(join(tmpdir(), "cirak-ci-pr-test-"));
-  made.push(dir);
-  process.env.CIRAK_HOME = join(dir, "cirak-home");
-  process.env.XDG_CONFIG_HOME = join(dir, "xdg");
-  process.env.GIT_CONFIG_GLOBAL = "/dev/null";
-  process.env.GIT_CONFIG_NOSYSTEM = "1";
-  const origin = join(dir, "github.com", "acme", "web.git");
+const build = (dir: string, start: Start, late: Readonly<Record<string, string>> = {}): void => {
+  const { origin, clone } = placesIn(dir);
   mkdirSync(dirname(origin), { recursive: true });
   execFileSync("git", ["init", "-q", "--bare", "-b", "trunk", origin]);
   const seed = join(dir, "seed");
@@ -153,7 +150,6 @@ const world = (start: Start, late: Readonly<Record<string, string>> = {}) => {
   commitAll(seed, "start");
   sh(seed, "push", "-q", origin, "trunk");
 
-  const clone = join(dir, "project");
   execFileSync("git", ["clone", "-q", origin, clone]);
   sh(clone, "config", "user.email", "owner@example.com");
   sh(clone, "config", "user.name", "owner");
@@ -166,7 +162,25 @@ const world = (start: Start, late: Readonly<Record<string, string>> = {}) => {
   put(seed, { ...treeOf(start, LATEST), "later.txt": "landed after the clone\n", ...late });
   commitAll(seed, "landed after the clone");
   sh(seed, "push", "-q", origin, "trunk");
-  return { dir, origin, clone };
+};
+
+const templates: Readonly<Record<Start, Template>> = {
+  hosted: templateOf((dir) => build(dir, "hosted")),
+  parked: templateOf((dir) => build(dir, "parked")),
+};
+afterAll(() => Object.values(templates).forEach((template) => template.drop()));
+
+/** The test's own copy of what `build` makes, with its own çırak home and settings. With `late` it is built here. */
+const world = (start: Start, late?: Readonly<Record<string, string>>) => {
+  const dir = mkdtempSync(join(tmpdir(), "cirak-ci-pr-test-"));
+  made.push(dir);
+  process.env.CIRAK_HOME = join(dir, "cirak-home");
+  process.env.XDG_CONFIG_HOME = join(dir, "xdg");
+  process.env.GIT_CONFIG_GLOBAL = "/dev/null";
+  process.env.GIT_CONFIG_NOSYSTEM = "1";
+  if (late === undefined) templates[start].copyTo(dir);
+  else build(dir, start, late);
+  return placesIn(dir);
 };
 
 /** Every file under root but .git, by path, with its bytes. */

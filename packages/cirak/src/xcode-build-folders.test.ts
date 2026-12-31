@@ -4,19 +4,28 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import * as MemoryLedger from "@kalfa/ledger/memory";
 import { Effect, Layer, Logger } from "effect";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { checkPr, type CheckResult } from "./check.ts";
 import { type Config, defaults, rulesOf } from "./config.ts";
 import { Forge, type Repo } from "./forge.ts";
+import { type Template, templateOf } from "./git-template.ts";
 import type { Event } from "./lane.ts";
 import { Lean } from "./lean.ts";
 import { saveLane, workspace } from "./local.ts";
 import { Store, testLayer } from "./store.ts";
+import { stopLeftIn } from "./strays.ts";
 import { next, say, type Target } from "./work.ts";
 
 // Xcode's build folders go away with the copy or step folder they were built from (issue #120). Real git projects,
 // copies, step folders and processes. GitHub and the model are stand-ins, and a small script writes build folders as
-// Xcode would. A wrong match deletes real build folders, so every test has its own HOME.
+// Xcode would. A wrong match deletes real build folders, so every test has its own HOME. The project, and the project
+// with step folders, are built once and copied for each test.
+
+// The real one, but for the lane endings that ask for a stand-in (`end`): it lists every process on the machine.
+vi.mock("./strays.ts", async (importOriginal) => {
+  const real = await importOriginal<typeof import("./strays.ts")>();
+  return { ...real, stopLeftIn: vi.fn(real.stopLeftIn) };
+});
 
 const repo: Repo = { owner: "o", name: "r" };
 const ISSUE = 8;
@@ -39,11 +48,16 @@ const unlock = (dir: string): void => {
 
 const derivedIn = (home: string) => join(home, "Library", "Developer", "Xcode", "DerivedData");
 
-afterEach(() => {
+/** The environment this file started with. */
+const resetEnv = (): void => {
   for (const [key, value] of Object.entries(saved)) {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
   }
+};
+
+afterEach(() => {
+  resetEnv();
   for (const dir of made.splice(0)) {
     for (const pid of lines(join(dir, "writers"))) {
       try {
@@ -70,18 +84,21 @@ type Machine = {
   readonly derived: string;
 };
 
-/** A fresh home, temp folder and çırak home, and the environment set to them. `linked`: the last two are links. */
-const machine = (over: { readonly linked?: boolean; readonly tmpName?: string } = {}): Machine => {
-  const dir = mkdtempSync(join(BASE, "cirak-xcode-"));
-  made.push(dir);
+type Shape = { readonly linked?: boolean; readonly tmpName?: string };
+
+/**
+ * A home, temp folder and çırak home in `dir`, and the environment set to them. `linked`: the last two are links. A
+ * folder that a template brought is kept.
+ */
+const machineIn = (dir: string, over: Shape = {}): Machine => {
   const home = join(dir, "home");
-  mkdirSync(home);
+  mkdirSync(home, { recursive: true });
   const place = (name: string): string => {
     const at = join(dir, name);
     if (over.linked) {
       mkdirSync(join(dir, `${name}-real`));
       symlinkSync(join(dir, `${name}-real`), at);
-    } else mkdirSync(at);
+    } else mkdirSync(at, { recursive: true });
     return at;
   };
   const tmp = place(over.tmpName ?? "tmp");
@@ -93,6 +110,16 @@ const machine = (over: { readonly linked?: boolean; readonly tmpName?: string } 
   expect(homedir()).toBe(home);
   expect(tmpdir()).toBe(tmp);
   return { dir, home, tmp, cirak, derived: derivedIn(home) };
+};
+
+/** A machine in a fresh folder, which starts as a copy of `template` when there is one. */
+const machine = (over: Shape = {}, template?: Template): Machine => {
+  const dir = mkdtempSync(join(BASE, "cirak-xcode-"));
+  made.push(dir);
+  // The first copy builds the template: in the shared temp folder, not in the one of the test's last machine.
+  resetEnv();
+  template?.copyTo(dir);
+  return machineIn(dir, over);
 };
 
 /** The texts of a folder's files, by path in it. */
@@ -269,19 +296,50 @@ if (process.argv[2] === "keep-writing") {
   if (job.locked) for (const [, name] of names) chmodSync(join(derived, name, "Build"), 0o555);
   if (job.sealed) chmodSync(derived, 0);
   if (job.writer) spawn(process.execPath, [process.argv[1], "keep-writing"], { cwd: real, detached: true, stdio: "ignore" }).unref();
-  if (job.hang) setInterval(() => {}, 1000);
-  else process.exitCode = job.exit;
+  if (job.hang) {
+    setInterval(() => {}, 1000);
+    writeFileSync(join(beside, "hanging"), "");
+  } else process.exitCode = job.exit;
 }
 `;
 
 /** An Xcode build of the copy the check runs in. */
 const OWN_BUILD: Readonly<Record<string, Files>> = { "App-{hash}": buildOf("{copy}/App.xcodeproj") };
 
-/** A project with PR #1, and a way to run its one check, which does `job`. */
-const checks = (m: Machine) => {
-  const root = project(m);
-  const head = commit(root, "export const post = () => 1;\n");
+/** A project whose HEAD is PR #1's head. */
+const prTemplate = templateOf((dir) => {
+  const root = project(machineIn(dir));
+  commit(root, "export const post = () => 1;\n");
   sh(root, "push", "-q", "origin", "HEAD:refs/pull/1/head");
+  // Each machine makes its own, which may be a link.
+  for (const name of ["tmp", "cirak"]) rmSync(join(dir, name), { recursive: true });
+});
+afterAll(() => prTemplate.drop());
+
+/**
+ * Runs `work`, whose command has a time limit of `seconds`, and lets the limit pass as soon as `ready` says so. Only
+ * the timeouts are fake: `stopLeftIn` reads the real `Date` while it waits for a process to end.
+ */
+const stoppedOnce = async <A>(ready: () => boolean, seconds: number, work: () => Promise<A>): Promise<A> => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const poll = setInterval(() => {
+    if (!ready()) return;
+    clearInterval(poll);
+    vi.advanceTimersByTime(seconds * 1000);
+  }, 10);
+  try {
+    return await work();
+  } finally {
+    clearInterval(poll);
+    vi.useRealTimers();
+  }
+};
+
+/** A machine with a project that has PR #1, and ways to run its one check, which does `job`. */
+const checks = (over: Shape = {}) => {
+  const m = machine(over, prTemplate);
+  const root = join(m.dir, "project");
+  const head = sh(root, "rev-parse", "HEAD");
   const script = join(m.dir, "fake-xcodebuild.mjs");
   writeFileSync(script, SCRIPT);
   const check = (over: Partial<Job>, within = 60): Promise<CheckResult> => {
@@ -301,7 +359,20 @@ const checks = (m: Machine) => {
     const config: Config = { ...defaults, install: [], within, checks: [{ name: "app", run: [process.execPath, script] }] };
     return checkPr(root, 1, head, config);
   };
-  return { root, check };
+  /** A check that never ends, stopped at its limit once its script, and the writer it leaves, have done their work. */
+  const stopped = (over: Partial<Job>, within: number): Promise<CheckResult> => {
+    const hanging = join(m.dir, "hanging");
+    rmSync(hanging, { force: true });
+    const ready = () => existsSync(hanging) && (!over.writer || madeBy(m).some((name) => wroteParts(m, name)));
+    return stoppedOnce(ready, within, () => check({ ...over, hang: true }, within));
+  };
+  return { m, root, check, stopped };
+};
+
+/** Whether the process a check left behind has written in this build folder. */
+const wroteParts = (m: Machine, name: string): boolean => {
+  const at = join(m.derived, name, "Build");
+  return existsSync(at) && readdirSync(at).some((file) => file.startsWith("part-"));
 };
 
 /** The build folders the check's script made so far. */
@@ -322,7 +393,27 @@ const laneOn = (m: Machine): LaneWorld => {
   const folders = STEPS.map((step) => workspace(root, repo, ISSUE, step, { _tag: "Default" }));
   const sha = commit(folders[2]!, "export const post = () => 1;\n");
   saveLane(root, { issue: ISSUE, branch: `cirak-${ISSUE}`, published: false }, sha);
+  return worldOf(m, folders, sha);
+};
+
+const worldOf = (m: Machine, folders: ReadonlyArray<string>, sha: string): LaneWorld => {
+  const root = join(m.dir, "project");
   return { m, root, target: { repo, issue: ISSUE, root, config: laneConfig }, folders, sha };
+};
+
+/** What `laneOn` answered for the template, in a file each copy has: the step folders' paths in it, and the commit. */
+const LANE = "lane.json";
+const laneTemplate = templateOf((dir) => {
+  const { folders, sha } = laneOn(machineIn(dir));
+  writeFileSync(join(dir, LANE), JSON.stringify({ folders: folders.map((at) => relative(dir, at)), sha }));
+});
+afterAll(() => laneTemplate.drop());
+
+/** A fresh machine with what `laneOn` makes. */
+const readyLane = (): LaneWorld => {
+  const m = machine({}, laneTemplate);
+  const lane = JSON.parse(readFileSync(join(m.dir, LANE), "utf8")) as { readonly folders: ReadonlyArray<string>; readonly sha: string };
+  return worldOf(m, lane.folders.map((at) => join(m.dir, at)), lane.sha);
 };
 
 /** The issue's step folders on disk now. */
@@ -372,8 +463,21 @@ const run = (w: LaneWorld, events: ReadonlyArray<Event>, use: Effect.Effect<unkn
   );
 };
 
-/** Ends the lane one way, and checks that it ended. */
+/**
+ * Ends the lane one way, and checks that it ended. No process runs in these lanes' folders, so none is looked for,
+ * which is slow. p4 ends one lane each way with the real search.
+ */
 const end = async (w: LaneWorld, ending: Ending): Promise<void> => {
+  const real = vi.mocked(stopLeftIn).getMockImplementation()!;
+  vi.mocked(stopLeftIn).mockImplementation(() => 0);
+  try {
+    await endForReal(w, ending);
+  } finally {
+    vi.mocked(stopLeftIn).mockImplementation(real);
+  }
+};
+
+const endForReal = async (w: LaneWorld, ending: Ending): Promise<void> => {
   if (ending === "close") expect(await run(w, toBuild, say(w.target, { close: "split", keepIssue: false })), ending).toBe("Closed");
   else if (ending === "triage") expect(await run(w, [], next(w.target)), ending).toBe("Closed");
   else {
@@ -398,29 +502,30 @@ const buildEach = (w: LaneWorld): ReadonlyArray<string> =>
 
 describe("Xcode's build folders", { timeout: 180_000 }, () => {
   it("p1: a check that passes, or fails on the PR and the default branch, leaves none of its build folders", async () => {
-    const passing = machine();
-    expect(await checks(passing).check({})).toEqual({ _tag: "Green", ran: ["app"] });
+    const { m: passing, check: pass } = checks();
+    expect(await pass({})).toEqual({ _tag: "Green", ran: ["app"] });
     expect(madeBy(passing)).toHaveLength(1);
     expect(builds(passing)).toEqual([]);
 
-    const failing = machine();
-    expect(await checks(failing).check({ exit: 1 })).toMatchObject({ _tag: "MainRed", name: "app" });
+    const { m: failing, check: fail } = checks();
+    expect(await fail({ exit: 1 })).toMatchObject({ _tag: "MainRed", name: "app" });
     // Two for the PR's copies, two for the default branch's: a check that fails runs once more in a fresh copy.
     expect(new Set(madeBy(failing)).size).toBe(4);
     expect(builds(failing)).toEqual([]);
   });
 
   it("p2: a check stopped at its time limit leaves no build folder and still says it was stopped", async () => {
-    const m = machine();
-    const answer = await checks(m).check({ hang: true }, 3);
+    // The one real wait for a limit here: p3 and p9 let theirs pass early.
+    const { m, check } = checks();
+    const answer = await check({ hang: true }, 3);
     expect(madeBy(m)).toHaveLength(1);
     expect(answer).toMatchObject({ _tag: "Broken", why: expect.stringMatching(/stopped after 3\s?s/) });
     expect(builds(m)).toEqual([]);
   });
 
   it("p3: a process that a stopped check left writing does not bring the build folder back", async () => {
-    const m = machine();
-    const answer = await checks(m).check({ hang: true, writer: true }, 5);
+    const { m, stopped } = checks();
+    const answer = await stopped({ writer: true }, 5);
     expect(answer._tag).toBe("Broken");
     expect(madeBy(m)).toHaveLength(1);
     // The fixture holds: the second process ran.
@@ -435,14 +540,14 @@ describe("Xcode's build folders", { timeout: 180_000 }, () => {
 
   it("p4: every ending of a lane removes the build folders of all its step folders", async () => {
     for (const ending of ENDINGS) {
-      const w = laneOn(machine());
+      const w = readyLane();
       expect(buildEach(w)).toHaveLength(5);
       // This one's project, and the folder that held it, are gone from the step folder.
       put(w.m, "Gone-5", buildOf(join(w.folders[1]!, "ios", "App.xcodeproj")));
       expect(existsSync(join(w.folders[1]!, "ios"))).toBe(false);
       expect(builds(w.m)).toHaveLength(6);
 
-      await end(w, ending);
+      await endForReal(w, ending);
 
       expect(builds(w.m), ending).toEqual([]);
     }
@@ -450,8 +555,8 @@ describe("Xcode's build folders", { timeout: 180_000 }, () => {
 
   it("p5: a build folder goes whether its path is spelled through a link or resolved", async () => {
     for (const linked of [true, false]) {
-      const m = machine({ linked: true });
-      expect((await checks(m).check({ linked }))._tag).toBe("Green");
+      const { m, check } = checks({ linked: true });
+      expect((await check({ linked }))._tag).toBe("Green");
       expect(madeBy(m)).toHaveLength(1);
       expect(builds(m), `check, linked: ${linked}`).toEqual([]);
     }
@@ -471,7 +576,7 @@ describe("Xcode's build folders", { timeout: 180_000 }, () => {
   });
 
   it("p6: build folders of the owner, other lanes, look-alike names and paths that lead out are kept", async () => {
-    const m = machine();
+    const { m, check } = checks();
     // Beside the check copies, so that `..` leads to it from a copy.
     const own = join(m.tmp, "own");
     mkdirSync(join(own, "App.xcodeproj"), { recursive: true });
@@ -484,12 +589,12 @@ describe("Xcode's build folders", { timeout: 180_000 }, () => {
       "Link-6": buildOf("{copy}/elsewhere/App.xcodeproj"),
     };
     // The copy's own build folder is there too, so the clean-up has something to do.
-    expect((await checks(m).check({ builds: { ...OWN_BUILD, ...kept }, links: [["elsewhere", own]] }))._tag).toBe("Green");
+    expect((await check({ builds: { ...OWN_BUILD, ...kept }, links: [["elsewhere", own]] }))._tag).toBe("Green");
     expect(madeBy(m)).toHaveLength(7);
     expectKept(m, kept, "check");
 
     for (const ending of ENDINGS) {
-      const w = laneOn(machine());
+      const w = readyLane();
       buildEach(w);
       const mine = join(w.m.dir, "own");
       const other = workspace(w.root, repo, 86, "Build", { _tag: "Default" });
@@ -514,14 +619,14 @@ describe("Xcode's build folders", { timeout: 180_000 }, () => {
   });
 
   it("p7: the shared module cache and folders with no usable WorkspacePath are kept", async () => {
-    const m = machine();
+    const { m, check } = checks();
     const kept = unreadable("{copy}", "{relative}");
-    expect((await checks(m).check({ builds: { ...OWN_BUILD, ...kept } }))._tag).toBe("Green");
+    expect((await check({ builds: { ...OWN_BUILD, ...kept } }))._tag).toBe("Green");
     expect(madeBy(m)).toHaveLength(1 + Object.keys(kept).length);
     expectKept(m, kept, "check");
 
     for (const ending of ENDINGS) {
-      const w = laneOn(machine());
+      const w = readyLane();
       buildEach(w);
       const at = w.folders[2]!;
       const others = unreadable(at, relative(realpathSync(process.cwd()), realpathSync(at)));
@@ -536,11 +641,11 @@ describe("Xcode's build folders", { timeout: 180_000 }, () => {
   it("p8: a project with & in its name, in a folder with a non-ASCII name, leaves no build folder", async () => {
     // The second time the copies' own folder has the & too, so the path is right only once it is decoded.
     for (const tmpName of ["tmp", "R&D"]) {
-      const m = machine({ tmpName });
+      const { m, check } = checks({ tmpName });
       const project = "Überblick-ışık/Salt & Pepper.xcodeproj";
       const build = buildOf(`{copy}/${project}`);
       expect(build["info.plist"]).toContain("Salt &amp; Pepper");
-      expect((await checks(m).check({ dirs: [project], builds: { "Salt_&_Pepper-{hash}": build } }))._tag).toBe("Green");
+      expect((await check({ dirs: [project], builds: { "Salt_&_Pepper-{hash}": build } }))._tag).toBe("Green");
       expect(madeBy(m)).toHaveLength(1);
       expect(builds(m), tmpName).toEqual([]);
     }
@@ -548,22 +653,22 @@ describe("Xcode's build folders", { timeout: 180_000 }, () => {
 
   it("p9: a build folder that cannot be deleted, or an unreadable DerivedData, changes no check's answer", async () => {
     const outcomes = [
-      { tag: "Green", job: { exit: 0 }, within: 60 },
-      { tag: "MainRed", job: { exit: 1 }, within: 60 },
-      { tag: "Broken", job: { hang: true }, within: 3 },
+      { tag: "Green", exit: 0 },
+      { tag: "MainRed", exit: 1 },
+      { tag: "Broken", exit: null },
     ] as const;
-    for (const { tag, job, within } of outcomes) {
-      const m = machine();
+    for (const { tag, exit } of outcomes) {
+      const { m, root, check, stopped } = checks();
       expectLocksHold(m);
-      const { root, check } = checks(m);
-      const plain = await check({ ...job, builds: {} }, within);
+      const answerOf = (job: Partial<Job>) => (exit === null ? stopped(job, 3) : check({ ...job, exit }));
+      const plain = await answerOf({ builds: {} });
       expect(plain._tag).toBe(tag);
       expect(madeBy(m)).toEqual([]);
 
       for (const fault of [{ locked: true }, { sealed: true }]) {
         const label = `${tag}, ${JSON.stringify(fault)}`;
         const before = madeBy(m).length;
-        const answer = await check({ ...job, ...fault }, within);
+        const answer = await answerOf(fault);
         expect(madeBy(m).length, label).toBeGreaterThan(before);
         expect(answer, label).toEqual(plain);
         expect(copies(m), label).toEqual([]);
@@ -575,7 +680,7 @@ describe("Xcode's build folders", { timeout: 180_000 }, () => {
   it("p10: a build folder that cannot be deleted, or an unreadable DerivedData, does not stop a lane's end", async () => {
     for (const ending of ENDINGS)
       for (const fault of ["locked", "sealed"] as const) {
-        const w = laneOn(machine());
+        const w = readyLane();
         expectLocksHold(w.m);
         const names = buildEach(w);
         if (fault === "locked") chmodSync(join(w.m.derived, names[0]!, "Build"), 0o555);
@@ -591,7 +696,7 @@ describe("Xcode's build folders", { timeout: 180_000 }, () => {
   it("p11: a build folder that cannot be deleted does not keep the lane's other build folders", async () => {
     // Nobody promised an order, so each folder is the stuck one once: one of them is the first.
     for (const stuck of STEPS.keys()) {
-      const w = laneOn(machine());
+      const w = readyLane();
       expectLocksHold(w.m);
       const names = buildEach(w);
       chmodSync(join(w.m.derived, names[stuck]!, "Build"), 0o555);
@@ -619,16 +724,15 @@ describe("Xcode's build folders", { timeout: 180_000 }, () => {
         expect(existsSync(m.derived), label).toBe(has === "only other projects");
       };
 
-      const m = machine();
+      const { m, check } = checks();
       const before = fill(m);
-      const { check } = checks(m);
       expect(await check({ builds: {} }), has).toEqual({ _tag: "Green", ran: ["app"] });
       expect(await check({ builds: {}, exit: 1 }), has).toMatchObject({ _tag: "MainRed", name: "app" });
       expect(copies(m), has).toEqual([]);
       same(m, before, `check, ${has}`);
 
       for (const ending of ENDINGS) {
-        const w = laneOn(machine());
+        const w = readyLane();
         const then = fill(w.m);
         await end(w, ending);
         expect(left(w), `${ending}, ${has}`).toEqual([]);
