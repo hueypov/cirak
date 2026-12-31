@@ -48,9 +48,13 @@ Stop at about eight. Cover, in this order, skipping what is already clear:
 3. Merge: "Merge on its own once checks and review pass, or ask you first?" Default: on its own.
 4. Each settled choice you found: "Is <choice> settled on purpose?" A yes goes in the setup decisions file (step 4) if it
    passes the three tests in the `adr` skill.
-5. Each unclear or doubled domain word: "Is **Member** the same as **User** here?"
+5. "Do several people run çırak in this repo?" Always ask: the code can't say. For your best guess, run
+   `git shortlog -sn HEAD`: more than one person, not counting bots, suggests yes. Authors are only a hint, since a
+   person can write code here without running çırak, so the owner's answer decides. It settles `[cirak] minimum` (step 4).
+6. Each unclear or doubled domain word: "Is **Member** the same as **User** here?"
 
-For an empty repo, ask instead: what it is, the stack, the test command, and where it deploys.
+For an empty repo, ask instead: what it is, the stack, the test command, where it deploys, and whether several people will
+run çırak in it (there is no log to guess from).
 
 ## 4. Write the files
 
@@ -85,7 +89,7 @@ With none, use tea's layout (`.kalfa/…`). Create a folder only when a file goe
   [fix]
   rounds = 1          # fix rounds before the lane stops and the owner chooses; 1 is the default
 
-  [cirak]              # only when several people run çırak in this repo; leave out otherwise
+  [cirak]              # only on a yes to "Do several people run çırak in this repo?" (step 3); on a no, leave the table out
   minimum = 1          # the oldest çırak version that may work here; an older one is refused and told to update
   ```
 

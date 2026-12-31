@@ -2,7 +2,7 @@
  * çırak's settings, decided key by key. For the models (`[agents.*]`) the user file (`~/.config/cirak/config.toml`)
  * wins, then the repo's `.cirak.toml`, then the code's defaults. For everything else the repo's file wins, then the user
  * file, then the defaults. `[accounts.*]` is read from the user file alone. An unknown key or a value that does not fit
- * is refused in one line with its file and key, so a typo is never quietly ignored.
+ * is refused in one line with its file and key, so a typo is never quietly ignored. A file that cannot be read is refused too.
  */
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -313,8 +313,17 @@ const decodeText = (text: string, label: string, whose: Whose): File => {
   }
 };
 
+/** The text of a file that is there. One that cannot be read (no permission, a folder at its path) is a settings error. */
+const readText = (path: string): string => {
+  try {
+    return readFileSync(path, "utf8");
+  } catch (error) {
+    throw new ConfigError(`${path}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+};
+
 const readFile = (path: string, whose: Whose): File | null =>
-  existsSync(path) ? decodeText(readFileSync(path, "utf8"), path, whose) : null;
+  existsSync(path) ? decodeText(readText(path), path, whose) : null;
 
 const accountsOf = (file: File | null): Accounts =>
   Object.fromEntries(
