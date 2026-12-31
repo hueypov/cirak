@@ -446,7 +446,7 @@ describe("a build or fix that changes the test writer's files", { timeout: 120_0
         // The checks run for real here; the review after them has no model, so the lane ends parked.
         yield* h.next();
         const after = (yield* h.read()).events.slice(before);
-        expect(after).toContainEqual({ _tag: "ChecksPassed", clean: true, sha: work.sha });
+        expect(after).toContainEqual(expect.objectContaining({ _tag: "ChecksPassed", clean: true, sha: work.sha }));
         expect(after.map((e) => e._tag)).not.toContain("TestsWritten");
         expect(h.asks.filter((ask) => ask.form === writerForm)).toEqual([]);
       }),

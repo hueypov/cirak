@@ -67,7 +67,7 @@ import { foundOf, type Found, mergedOf, modeOf, noiseOf, NONE, type RatingWord, 
 import { KINDS, rubricFor } from "./rubric.ts";
 import { accountOf, type AgentStep, type Config, rulesOf, type Target as T3Target, targetOf } from "./config.ts";
 import { Forge, ForgeError, type OpenIssue, type OpenPr, type Repo } from "./forge.ts";
-import { agentEvents, buildsOf, cutProblem, type Event, examCutProblem, judgedIds, type Lane, type Left, moverOf, personEvents, smallProblems, type Step, unbuiltOf } from "./lane.ts";
+import { agentEvents, buildsOf, type Covered, cutProblem, type Event, examCutProblem, judgedIds, type Lane, type Left, moverOf, personEvents, smallProblems, type Step, unbuiltOf } from "./lane.ts";
 import { type Kept, Store, StoreError } from "./store.ts";
 
 export type Target = {
@@ -751,21 +751,42 @@ const redLogs = (t: Target, sha: string, names: ReadonlyArray<string>) =>
     return ci._tag === "Red" ? redText(t.root, t.repo, ci.failed) : "";
   });
 
-/** Whether the checks passed before review at exactly `sha`, in the clean environment. An older pass lacks the mark. */
-const passedClean = (events: ReadonlyArray<Event>, sha: string): boolean =>
-  events.some((e) => (e._tag === "ChecksPassed" || e._tag === "ExamReviewed") && e.sha === sha && e.clean === true);
+/** What a pass with these settings ran, for the event that records it. */
+const coveredBy = ({ install, checks }: Config): Covered => ({ install, checks: checks.map(({ name, run }) => ({ name, run })) });
+
+const sameCommand = (a: ReadonlyArray<string>, b: ReadonlyArray<string>) => a.length === b.length && a.every((word, i) => word === b[i]);
+
+/** Whether a pass that ran `covered` ran every check set in `config`, after the same install. Order and extra checks do not matter. */
+const covers = (covered: Covered, config: Config): boolean =>
+  sameCommand(covered.install, config.install) &&
+  config.checks.every((check) => covered.checks.some((ran) => ran.name === check.name && sameCommand(ran.run, check.run)));
+
+/**
+ * Whether one pass before review, at exactly `sha` and in the clean environment, covers every check set in `config`.
+ * An older pass does not say what it ran, so it does not count.
+ */
+const passedClean = (events: ReadonlyArray<Event>, sha: string, config: Config): boolean =>
+  events.some(
+    (e) =>
+      (e._tag === "ChecksPassed" || e._tag === "ExamReviewed") &&
+      e.sha === sha &&
+      e.clean === true &&
+      e.covered !== undefined &&
+      covers(e.covered, config),
+  );
 
 /**
  * Watches the local checks joined with the GitHub checks that count. With no `[checks] github`, a repo with workflows
  * counts the required ones, and a repo with none has only its local checks. The caller has just fetched the default
- * branch, and it has not moved since `sha` was checked. A clean pass the lane holds for `sha` is the local verdict;
- * without one the checks run here, once per watch: only GitHub can make progress while we wait.
+ * branch, and it has not moved since `sha` was checked. A clean pass the lane holds for `sha` is the local verdict
+ * when it covers the checks and install set now; without one the checks run here, once per watch: only GitHub can make
+ * progress while we wait.
  */
 const watchCi = (t: Target, pr: number, sha: string, events: ReadonlyArray<Event>) =>
   Effect.gen(function* () {
     const forge = yield* Forge;
     const mode = t.config.github ?? (onBase(t.root, ".github/workflows") ? "required" : "none");
-    const run = passedClean(events, sha) ? yield* reportRun(t.repo, sha, passedAt(sha, t.config)) : yield* checkHead(t.root, t.repo, pr, sha, t.config);
+    const run = passedClean(events, sha, t.config) ? yield* reportRun(t.repo, sha, passedAt(sha, t.config)) : yield* checkHead(t.root, t.repo, pr, sha, t.config);
     if (run.statusWarning) yield* Effect.logWarning(run.statusWarning);
     if (run.why) yield* Effect.logWarning(run.why);
     yield* warnRetried(run);
@@ -886,7 +907,7 @@ const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, S
       const result = yield* waitFor((stop) => checkAt(t.root, head, t.config, stop));
       switch (result._tag) {
         case "Green":
-          return yield* move(t, kept, { _tag: "ChecksPassed", sha: head, clean: true, ...retriedOf(result.retried) });
+          return yield* move(t, kept, { _tag: "ChecksPassed", sha: head, clean: true, covered: coveredBy(t.config), ...retriedOf(result.retried) });
         case "Red":
           return yield* move(t, kept, { _tag: "ChecksFailed", sha: head, output: result.output, ...retriedOf(result.retried) });
         case "MainRed":
@@ -1154,6 +1175,7 @@ const reviewExam = (t: Target, lane: Extract<Lane, { _tag: "ExamReview" }>, issu
           _tag: "ExamReviewed",
           sha: lane.sha,
           clean: true,
+          covered: coveredBy(t.config),
           ...(verdict.advice?.length ? { advice: verdict.advice } : {}),
         } satisfies Event;
       case "ReviewFailed":
