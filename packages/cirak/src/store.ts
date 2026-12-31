@@ -1,6 +1,7 @@
 /**
  * Where lanes are kept: one ledger stream per issue, `lane/<owner>/<repo>/<n>`, holding its events oldest first, in a
- * SQLite file on this machine (`~/.cirak/ledger.db`, or `CIRAK_HOME`).
+ * SQLite file on this machine (`~/.cirak/ledger.db`, or `CIRAK_HOME`). An issue may have had several lanes, one after
+ * the other: each `Restarted` ends the events of a closed one. The current lane is what comes after the last of them.
  *
  * An append names the revision it read, so two writers that read the same lane cannot both move it: the second is
  * refused and must read again.
@@ -33,7 +34,23 @@ export const Spend = Schema.Struct({
 export type Spend = typeof Spend.Type;
 
 const legacy = Symbol("rules for the unsaved prefix");
-export type Kept = { readonly [legacy]?: Rules; readonly lane: Lane; readonly events: ReadonlyArray<Event>; readonly revision: number };
+/**
+ * The issue's current lane. `events`: its own only. `before`: how many events the issue's history holds before them, from
+ * closed lanes and their `Restarted`; missing: none.
+ */
+export type Kept = {
+  readonly [legacy]?: Rules;
+  readonly lane: Lane;
+  readonly events: ReadonlyArray<Event>;
+  readonly before?: number;
+  readonly revision: number;
+};
+
+/** The current lane's part of these events, and how many come before it. Pure. */
+const currentOf = (all: ReadonlyArray<Event>, before = 0): Pick<Kept, "events" | "before"> => {
+  const from = all.findLastIndex((e) => e._tag === "Restarted") + 1;
+  return { events: all.slice(from), before: before + from };
+};
 
 export class StoreError extends Schema.TaggedError<StoreError>()("StoreError", { why: Schema.String }) {
   override get message() {
@@ -44,6 +61,7 @@ export class StoreError extends Schema.TaggedError<StoreError>()("StoreError", {
 export class Store extends Context.Service<
   Store,
   {
+    /** The issue's current lane, without the events of the closed lanes before it. */
     readonly read: (repo: Repo, issue: number, rules: Rules) => Effect.Effect<Kept, StoreError>;
     /** Applies `event` to the lane as it was read, and keeps it. Refused if the lane moved since. */
     readonly append: (repo: Repo, issue: number, kept: Kept, event: Event, rules: Rules) => Effect.Effect<Kept, StoreError>;
@@ -57,11 +75,11 @@ export class Store extends Context.Service<
     readonly ratings: (repo: Repo) => Effect.Effect<ReadonlyArray<Rating>, StoreError>;
     /** Every lane on the ledger, by repo ("owner/name") and issue. */
     readonly lanes: () => Effect.Effect<ReadonlyArray<{ readonly repo: string; readonly issue: number }>, StoreError>;
-    /** A lane's events, oldest first, not folded: what `cirak report` reads across repos with other settings. */
+    /** Every event of the issue, closed lanes too, oldest first, not folded: what `cirak report` reads across repos with other settings. */
     readonly history: (repo: Repo, issue: number) => Effect.Effect<ReadonlyArray<Event>, StoreError>;
     /** The lane after each of its events, in the order of `history`, replayed as `read` does. Fails when the lane does not fold. */
     readonly trail: (repo: Repo, issue: number, rules: Rules) => Effect.Effect<ReadonlyArray<Lane>, StoreError>;
-    /** When each of the lane's events was kept, in milliseconds, in the order of `history`. */
+    /** When each of the issue's events was kept, in milliseconds, in the order of `history`. */
     readonly times: (repo: Repo, issue: number) => Effect.Effect<ReadonlyArray<number>, StoreError>;
     /** The lease on the issue's lane (lock.ts), and the revision it was read at. */
     readonly lease: (repo: Repo, issue: number) => Effect.Effect<{ readonly lease: Lease | null; readonly rev: number }, StoreError>;
@@ -160,7 +178,7 @@ const recover = (events: ReadonlyArray<Event>, current: Rules) => {
 const make = Effect.gen(function* () {
   const ledger = yield* Ledger;
 
-  /** A lane's events and the lane after each, under the rules saved beside them. `legacyRules`: the rules found for a lane that saved none. */
+  /** All of an issue's events and the lane after each, under the rules saved beside them. `legacyRules`: the rules found for a lane that saved none. */
   const replayed = (repo: Repo, issue: number, rules: Rules) =>
     ledger.read(streamOf(repo, issue), Revision.make(0)).pipe(
       Stream.runCollect,
@@ -194,7 +212,7 @@ const make = Effect.gen(function* () {
     replayed(repo, issue, rules).pipe(
       Effect.map(({ trail, events, revision, legacyRules }) => ({
         lane: trail.at(-1) ?? start,
-        events,
+        ...currentOf(events),
         revision,
         ...(legacyRules && { [legacy]: legacyRules }),
       })),
@@ -211,12 +229,14 @@ const make = Effect.gen(function* () {
       const { _tag, ...fields } = encodeEvent(saved) as { _tag: string };
       const prefixRules = kept[legacy];
       const body = { ...fields, rules, ...(prefixRules && { prefixRules }) };
+      // Counted over the whole stream: a new lane's first event must not reuse the id of a closed lane's.
+      const n = (kept.before ?? 0) + kept.events.length + 1;
       const placed = yield* ledger
-        .append(streamOf(repo, issue), EntryId.make(`${kept.events.length + 1}-${_tag}`), { type: _tag, body }, {
+        .append(streamOf(repo, issue), EntryId.make(`${n}-${_tag}`), { type: _tag, body }, {
           expectedRevision: Revision.make(kept.revision),
         })
         .pipe(Effect.mapError((e) => new StoreError({ why: `the lane moved or could not be kept: ${e._tag}` })));
-      return { lane, events: [...kept.events, saved], revision: placed.revision };
+      return { lane, ...currentOf([...kept.events, saved], kept.before), revision: placed.revision };
     });
 
   const spent: Store["Service"]["spent"] = (repo, issue) =>

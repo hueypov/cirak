@@ -137,7 +137,13 @@ Its answer is one line of JSON from `cirak next` (or `cirak failed: …`). Act o
   posts the reason on the issue, closes the issue as not planned, and leaves the branch and any PR as they are.
   Closing removes the step folders; commits already saved on the lane stay at `refs/cirak/lane/<N>`. If the owner wants
   a fresh lane on the same issue later, add `--keep-issue`: the issue stays open, and the owner's own assignment is
-  removed, so someone else can start on it.
+  removed, so someone else can start on it. Without it, the lane stays closed for good on this machine.
+- **Starting again after `--keep-issue`** — run `cirak operator --issue <N>` as in "Start the operator", and start a new
+  operator child: the closed lane's operator is not used again. The new lane begins at triage and takes nothing from the
+  closed one, whose saved commits move to `refs/cirak/closed/<N>/<k>` (1 for the first closed lane). `cirak next` run by
+  hand does not restart a lane. If the closed lane had already opened its PR, first tell the owner to delete that PR's
+  branch on GitHub, which also closes the PR. Otherwise the new lane builds and reviews, then stops when it opens its
+  own PR, because the push to the old branch is refused.
 - **nobody** — report the result in one line (merged, or closed and why) with the issue link.
 - **cirak failed** — show the error line and stop.
 

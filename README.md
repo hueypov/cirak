@@ -29,7 +29,8 @@ refused before any paid run, and the message names them. To take the issue over 
 prints, such as `cirak operator --issue N --take-issue bora` (or `bora,cem`): it replaces the people named and leaves a
 comment that says who took it from whom. If the others assigned are no longer exactly those, it changes nothing and says
 who is assigned now. `--take-over` is something else: it replaces a dead operator on your own machine.
-`cirak close --keep-issue` removes your own assignment, so someone else can start.
+`cirak close --keep-issue` removes your own assignment, so someone else can start. You can start again too:
+`cirak operator --issue N` then begins a new lane at triage, and keeps the closed lane's history and saved commits.
 
 A refused start leaves the issue as it was, or its message says who may still be assigned.
 
