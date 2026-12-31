@@ -126,8 +126,8 @@ export type Accounts = Readonly<Record<string, Account>>;
 /** The part of a model id before the `:`. */
 const providerOf = (id: string): string => id.slice(0, id.indexOf(":"));
 
-/** Own keys only: `constructor:x` names no account. */
-const accountOf = (id: string, accounts: Accounts): Account | null =>
+/** The named account of a model id; null for `claude:` and `codex:`. Own keys only: `constructor:x` names no account. */
+export const accountOf = (id: string, accounts: Accounts = {}): Account | null =>
   Object.hasOwn(accounts, providerOf(id)) ? accounts[providerOf(id)]! : null;
 
 /** What T3's `delegate_task` takes as `target`. */
