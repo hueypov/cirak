@@ -78,7 +78,9 @@ Its answer is one line of JSON from `cirak next` (or `cirak failed: …`). Act o
   operator. The plan opens with its size and why: say that first. Small means no test writer and no mutation step: the
   builder writes the tests, then checks, one review, merge. If the owner wants the other size, their yes is
   `cirak approve --issue <N> --size full` (or `--size small`, refused for a plan with more than one task, a rule change
-  or more than 5 properties).
+  or more than 5 properties). When `ask` has a warning above the plan that other open lanes plan to change the same
+  files, or says that this could not be checked, always pass it on with the plan: each issue, who is assigned, the
+  shared files, or what could not be read and why. It is no reason to hold the lane.
 - **person, step AwaitExamOk** — the plan's rule changes are open as their own PR, and its checks and review passed. Give the owner its link and the
   changes (`ask`), and ask: "Merge these first?" On yes, `cirak approve --issue <N>`; on changes,
   `cirak changes --issue <N> --note "<the decision, restated>"`. When the owner rules a listed change out, drop it:
