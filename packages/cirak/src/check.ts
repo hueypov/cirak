@@ -8,11 +8,15 @@
  * A check that fails at a PR's head is then run on the default branch's tip, under the same rule. If it fails there too,
  * the PR did not break it: the answer is `MainRed`, and the lane stops for a person instead of spending a fix round on it.
  *
+ * The lane's runs are clean (`checkAt`): the install and every check get an empty home and only a few variables, and a
+ * command that moves its copy to another commit gives no result. The merge trusts such a pass at the same commit, and
+ * runs the checks itself (local-checks.ts) only when the lane holds none. `checkPr` keeps çırak's own environment.
+ *
  * Long commands never block the process: `next` renews the lane's lock beside them (lock.ts). Each function here takes
  * a `stop` signal and hands it to its commands; `waitFor` ties that signal to an Effect's interruption.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Config } from "./config.ts";
@@ -147,8 +151,20 @@ export const waitFor = <A>(work: (stop: AbortSignal) => Promise<A>): Effect.Effe
     });
   });
 
-export const run = async (cwd: string, command: ReadonlyArray<string>, seconds: number, stop?: AbortSignal) => {
-  const done = await execute(cwd, command, { env: { ...process.env, CI: "1" }, seconds, most: 64 * 1024 * 1024 }, stop);
+/** Çırak's own environment, for the runs that are not clean. */
+const ownEnv = (): NodeJS.ProcessEnv => ({ ...process.env, CI: "1" });
+
+/** What a clean run gives its commands: `home`, and nothing else of the owner's. */
+const cleanEnv = (home: string): NodeJS.ProcessEnv => ({
+  PATH: process.env.PATH,
+  TMPDIR: process.env.TMPDIR,
+  HOME: home,
+  CI: "1",
+  GIT_TERMINAL_PROMPT: "0",
+});
+
+export const run = async (cwd: string, command: ReadonlyArray<string>, seconds: number, stop?: AbortSignal, env = ownEnv()) => {
+  const done = await execute(cwd, command, { env, seconds, most: 64 * 1024 * 1024 }, stop);
   const output = tail(`${done.stdout}\n${done.stderr}`) || "(no output)";
   if (done.ended._tag === "TimedOut") return { ok: false, timedOut: true, output: `stopped after ${seconds}s\n${output}` };
   return { ok: done.ended._tag === "Exited" && done.ended.code === 0, timedOut: false, output };
@@ -160,39 +176,68 @@ export type Run = (
   | { readonly _tag: "Broken"; readonly why: string }
 ) & Retried;
 
+/** A throwaway worktree, and the environment its commands run in. */
+type Copy = { readonly at: string; readonly env: NodeJS.ProcessEnv };
+type Broken = { readonly _tag: "Broken"; readonly why: string };
+
+/** Whether a copy's commands run in the clean environment or in çırak's own. */
+type Room = "clean" | "own";
+
+/** Why the result of `name`, which just ran in a clean copy, does not count: it moved the copy off `commit`. Else null. */
+const movedBy = (name: string, copy: Copy, commit: string): Broken | null => {
+  const now = git(copy.at, "rev-parse", "HEAD").stdout?.trim();
+  return now === commit ? null : { _tag: "Broken", why: `${name} moved its copy to another commit (${now || "unreadable"}, not ${commit}), so its result does not count` };
+};
+
 /**
  * Runs `use` in a throwaway worktree at `commit`, after the repo's install; removes the worktree after, and the build
  * folders Xcode made for it. Stopped by `stop`, it first ends what the stopped command left running in the worktree.
  */
-export const withCopy = async <A>(
+const inCopy = async <A>(
   root: string,
   commit: string,
   config: Config,
-  use: (copy: string) => Promise<A>,
+  room: Room,
+  use: (copy: Copy) => Promise<A>,
   stop?: AbortSignal,
-): Promise<A | { readonly _tag: "Broken"; readonly why: string }> => {
-  const at = mkdtempSync(join(tmpdir(), "cirak-check-"));
-  const copy = join(at, "copy");
+): Promise<A | Broken> => {
+  const dir = mkdtempSync(join(tmpdir(), "cirak-check-"));
+  const at = join(dir, "copy");
+  const home = join(dir, "home");
   try {
-    const added = git(root, "worktree", "add", "--detach", "--quiet", copy, commit);
+    const added = git(root, "worktree", "add", "--detach", "--quiet", at, commit);
     if (added.status !== 0) return { _tag: "Broken", why: `could not make a worktree: ${tail(added.stderr)}` };
+    if (room === "clean") mkdirSync(home);
+    const copy: Copy = { at, env: room === "clean" ? cleanEnv(home) : ownEnv() };
     if (config.install.length > 0) {
-      const installed = await run(copy, config.install, config.within, stop);
+      const installed = await run(at, config.install, config.within, stop, copy.env);
       if (!installed.ok) return { _tag: "Broken", why: `install failed (${config.install.join(" ")}):\n${installed.output}` };
+      const moved = room === "clean" ? movedBy("install", copy, commit) : null;
+      if (moved) return moved;
     }
     return await use(copy);
   } finally {
-    if (stop?.aborted) stopLeftIn([copy]);
-    dropXcodeBuilds([copy]);
-    git(root, "worktree", "remove", "--force", copy);
-    rmSync(at, { recursive: true, force: true });
+    if (stop?.aborted) stopLeftIn([at]);
+    dropXcodeBuilds([at]);
+    git(root, "worktree", "remove", "--force", at);
+    rmSync(dir, { recursive: true, force: true });
   }
 };
 
+/** Runs `use` in a throwaway copy at `commit`, after the install, in çırak's own environment. */
+export const withCopy = <A>(root: string, commit: string, config: Config, use: (copy: string) => Promise<A>, stop?: AbortSignal): Promise<A | Broken> =>
+  inCopy(root, commit, config, "own", (copy) => use(copy.at), stop);
+
+/** The same with the clean environment, which `use` gets for its own commands. */
+export const withCleanCopy = <A>(root: string, commit: string, config: Config, use: (copy: Copy) => Promise<A>, stop?: AbortSignal): Promise<A | Broken> =>
+  inCopy(root, commit, config, "clean", use, stop);
+
 /** Runs one check in `copy`, once. */
-const runIn = async (copy: string, check: Check, config: Config, stop?: AbortSignal): Promise<Run> => {
-  const result = await run(copy, check.run, config.within, stop);
+const runIn = async (copy: Copy, commit: string, check: Check, config: Config, room: Room, stop?: AbortSignal): Promise<Run> => {
+  const result = await run(copy.at, check.run, config.within, stop, copy.env);
   if (result.timedOut) return { _tag: "Broken", why: `${check.name} ${result.output}` };
+  const moved = room === "clean" ? movedBy(check.name, copy, commit) : null;
+  if (moved) return moved;
   if (!result.ok) return { _tag: "Failed", check, output: `${check.name} failed (${check.run.join(" ")}):\n${result.output}` };
   return { _tag: "Passed" };
 };
@@ -201,15 +246,15 @@ const runIn = async (copy: string, check: Check, config: Config, stop?: AbortSig
  * Installs and runs `checks` at `commit` in a throwaway worktree, stopping at the first that fails twice. The second
  * run has a worktree of its own; when it could not finish, the first failure stands.
  */
-const runAt = (root: string, commit: string, checks: ReadonlyArray<Check>, config: Config, stop?: AbortSignal): Promise<Run> =>
-  withCopy(root, commit, config, async (copy): Promise<Run> => {
+const runAt = (root: string, commit: string, checks: ReadonlyArray<Check>, config: Config, room: Room, stop?: AbortSignal): Promise<Run> =>
+  inCopy(root, commit, config, room, async (copy): Promise<Run> => {
     const retried: Array<string> = [];
     for (const check of checks) {
-      let result = await runIn(copy, check, config, stop);
+      let result = await runIn(copy, commit, check, config, room, stop);
       if (result._tag === "Failed") {
-        const second = await withCopy(root, commit, config, (fresh) => {
+        const second = await inCopy(root, commit, config, room, (fresh) => {
           retried.push(check.name);
-          return runIn(fresh, check, config, stop);
+          return runIn(fresh, commit, check, config, room, stop);
         }, stop);
         if (second._tag !== "Broken") result = second;
       }
@@ -219,9 +264,9 @@ const runAt = (root: string, commit: string, checks: ReadonlyArray<Check>, confi
   }, stop);
 
 /** Runs one check at `sha`, a commit in the project's git, with the repo's install first. */
-export const runCheck = (root: string, sha: string, check: Check, config: Config, stop?: AbortSignal): Promise<Run> => runAt(root, sha, [check], config, stop);
+export const runCheck = (root: string, sha: string, check: Check, config: Config, stop?: AbortSignal): Promise<Run> => runAt(root, sha, [check], config, "own", stop);
 
-/** Fetches PR `pr`'s head from `origin` and runs the checks there. `sha` is the head the caller expects. */
+/** For `cirak check` with no `[checks] github`: fetches PR `pr`'s head from `origin` and runs the checks there, in çırak's own environment. `sha` is the head the caller expects. */
 export const checkPr = async (root: string, pr: number, sha: string, config: Config, stop?: AbortSignal): Promise<CheckResult> => {
   let head: string;
   try {
@@ -230,14 +275,17 @@ export const checkPr = async (root: string, pr: number, sha: string, config: Con
     return { _tag: "Broken", why: `could not fetch PR #${pr}: ${e instanceof Error ? e.message : String(e)}` };
   }
   if (head !== sha) return { _tag: "Broken", why: `PR #${pr} is at ${head}, not ${sha}` };
-  return checkAt(root, sha, config, stop);
+  return checksAt(root, sha, config, "own", stop);
 };
 
-/** Runs the checks at `sha`, a commit in the project's git; one that fails twice is run on the default branch's tip. */
-export const checkAt = async (root: string, sha: string, config: Config, stop?: AbortSignal): Promise<CheckResult> => {
+/** The lane's checks before review, at `sha`, a commit in the project's git. Always in the clean environment. */
+export const checkAt = (root: string, sha: string, config: Config, stop?: AbortSignal): Promise<CheckResult> => checksAt(root, sha, config, "clean", stop);
+
+/** Runs the checks at `sha`; one that fails twice is run on the default branch's tip, in the same `room`. */
+const checksAt = async (root: string, sha: string, config: Config, room: Room, stop?: AbortSignal): Promise<CheckResult> => {
   if (config.checks.length === 0) return { _tag: "Broken", why: "no checks are set in .cirak.toml ([[checks.run]])" };
 
-  const atHead = await runAt(root, sha, config.checks, config, stop);
+  const atHead = await runAt(root, sha, config.checks, config, room, stop);
   switch (atHead._tag) {
     case "Passed":
       return { _tag: "Green", ran: config.checks.map((c) => c.name), ...retriedOf(atHead.retried) };
@@ -250,7 +298,7 @@ export const checkAt = async (root: string, sha: string, config: Config, stop?: 
       } catch (e) {
         return { _tag: "Broken", why: `could not fetch the default branch: ${e instanceof Error ? e.message : String(e)}`, ...retriedOf(atHead.retried) };
       }
-      const onMain = await runAt(root, main, [atHead.check], config, stop);
+      const onMain = await runAt(root, main, [atHead.check], config, room, stop);
       const retried = retriedOf([...(atHead.retried ?? []), ...(onMain.retried ?? [])]);
       return onMain._tag === "Failed"
         ? { _tag: "MainRed", name: atHead.check.name, output: onMain.output, ...retried }

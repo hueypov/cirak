@@ -13,7 +13,7 @@ import { mutantText, placeIn } from "./mutant.ts";
 import { diagnosticOf, fileProblems, findingProperties, includedBy, loadBroke, readRun, readWritten, resultsOf, saidOf, SURPRISE_WORDS, writerForm, writerPrompt } from "./testwriter.ts";
 import { overviewOf } from "./overview.ts";
 import { addedLines } from "./exam.ts";
-import { checkHead, localAt } from "./local-checks.ts";
+import { checkHead, localAt, passedAt, reportRun } from "./local-checks.ts";
 import { ciOf, githubVerdict, joinedVerdict, noneRequired, redNames, redText } from "./ci.ts";
 import { approvalOf, CODEOWNERS_FILES, ownerRulesOf } from "./codeowners.ts";
 import { examCriteria, examForm, examPrompt, type ExamChange, examReasons, isRuleOf, readExam } from "./exam.ts";
@@ -746,16 +746,21 @@ const redLogs = (t: Target, sha: string, names: ReadonlyArray<string>) =>
     return ci._tag === "Red" ? redText(t.root, t.repo, ci.failed) : "";
   });
 
+/** Whether the checks passed before review at exactly `sha`, in the clean environment. An older pass lacks the mark. */
+const passedClean = (events: ReadonlyArray<Event>, sha: string): boolean =>
+  events.some((e) => (e._tag === "ChecksPassed" || e._tag === "ExamReviewed") && e.sha === sha && e.clean === true);
+
 /**
  * Watches the local checks joined with the GitHub checks that count. With no `[checks] github`, a repo with workflows
  * counts the required ones, and a repo with none has only its local checks. The caller has just fetched the default
- * branch. One local run per watch: only GitHub can make progress while we wait.
+ * branch, and it has not moved since `sha` was checked. A clean pass the lane holds for `sha` is the local verdict;
+ * without one the checks run here, once per watch: only GitHub can make progress while we wait.
  */
-const watchCi = (t: Target, pr: number, sha: string) =>
+const watchCi = (t: Target, pr: number, sha: string, events: ReadonlyArray<Event>) =>
   Effect.gen(function* () {
     const forge = yield* Forge;
     const mode = t.config.github ?? (onBase(t.root, ".github/workflows") ? "required" : "none");
-    const run = yield* checkHead(t.root, t.repo, pr, sha, t.config);
+    const run = passedClean(events, sha) ? yield* reportRun(t.repo, sha, passedAt(sha, t.config)) : yield* checkHead(t.root, t.repo, pr, sha, t.config);
     if (run.statusWarning) yield* Effect.logWarning(run.statusWarning);
     if (run.why) yield* Effect.logWarning(run.why);
     yield* warnRetried(run);
@@ -876,7 +881,7 @@ const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, S
       const result = yield* waitFor((stop) => checkAt(t.root, head, t.config, stop));
       switch (result._tag) {
         case "Green":
-          return yield* move(t, kept, { _tag: "ChecksPassed", sha: head, ...retriedOf(result.retried) });
+          return yield* move(t, kept, { _tag: "ChecksPassed", sha: head, clean: true, ...retriedOf(result.retried) });
         case "Red":
           return yield* move(t, kept, { _tag: "ChecksFailed", sha: head, output: result.output, ...retriedOf(result.retried) });
         case "MainRed":
@@ -922,7 +927,7 @@ const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, S
     }
     if (lane._tag === "ExamReview") return yield* move(t, kept, yield* reviewExam(t, lane, yield* forge.issue(t.repo, t.issue), kept.events));
     if (lane._tag === "ExamMerge") {
-      const done = yield* mergeExam(t, lane, guard);
+      const done = yield* mergeExam(t, lane, kept.events, guard);
       return done === null ? { waiting: `CI is pending on the rule changes' PR #${lane.pr}` } : yield* move(t, kept, done);
     }
     if (lane._tag === "Tests") {
@@ -948,7 +953,7 @@ const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, S
         return { tip: baseTip(t.root), tested: testedOn(t.root, lane.sha) };
       });
       if (main.tested !== main.tip) return yield* move(t, kept, { _tag: "MainMoved" });
-      const ci = yield* watchCi(t, lane.pr, lane.sha);
+      const ci = yield* watchCi(t, lane.pr, lane.sha, kept.events);
       if (ci._tag === "Stuck") return yield* move(t, kept, ci);
       if (ci._tag === "Red") return yield* move(t, kept, { _tag: "CiFailed", sha: lane.sha, output: ci.output });
       if (ci._tag === "Pending")
@@ -1090,7 +1095,7 @@ const writeExam = (t: Target, lane: Extract<Lane, { _tag: "Exam" }>, issue: Tick
 /**
  * The rule changes' merge, after the owner's yes (tea: `exam_merge`). Main is taken in first: a main that changed one
  * of the rule files sends them back to their writer; else a merge commit keeps the files the owner said yes to. Then
- * the checks and GitHub's CI, and the merge, sent once. Null: GitHub's CI still runs.
+ * the checks, unless they passed at this commit before its review, GitHub's CI, and the merge, sent once. Null: GitHub's CI still runs.
  */
 /**
  * The rule changes' PR, checked and reviewed by code before the owner reads it (tea: stages/pipeline/exam-pull.ts,
@@ -1143,6 +1148,7 @@ const reviewExam = (t: Target, lane: Extract<Lane, { _tag: "ExamReview" }>, issu
         return {
           _tag: "ExamReviewed",
           sha: lane.sha,
+          clean: true,
           ...(verdict.advice?.length ? { advice: verdict.advice } : {}),
         } satisfies Event;
       case "ReviewFailed":
@@ -1157,7 +1163,7 @@ const reviewExam = (t: Target, lane: Extract<Lane, { _tag: "ExamReview" }>, issu
     }
   }).pipe(Effect.catch((why: string) => Effect.succeed({ _tag: "Stuck", reason: `could not review the rule changes: ${why}` } satisfies Event)));
 
-const mergeExam = (t: Target, lane: Extract<Lane, { _tag: "ExamMerge" }>, guard: Effect.Effect<void, StoreError, Store>) =>
+const mergeExam = (t: Target, lane: Extract<Lane, { _tag: "ExamMerge" }>, events: ReadonlyArray<Event>, guard: Effect.Effect<void, StoreError, Store>) =>
   Effect.gen(function* () {
     const forge = yield* Forge;
     const pr = yield* forge.pr(t.repo, lane.pr).pipe(Effect.mapError((e) => e.why));
@@ -1178,7 +1184,7 @@ const mergeExam = (t: Target, lane: Extract<Lane, { _tag: "ExamMerge" }>, guard:
       yield* untilHeadIs(t, lane.pr, merged);
       return { _tag: "ExamCaughtUp", sha: merged } satisfies Event;
     }
-    const ci = yield* watchCi(t, lane.pr, lane.sha);
+    const ci = yield* watchCi(t, lane.pr, lane.sha, events);
     if (ci._tag === "Stuck") return ci;
     if (ci._tag === "Red") return { _tag: "ExamRedo", note: `CI failed on the rule changes:\n${ci.output}` } satisfies Event;
     if (ci._tag === "Pending") return null;

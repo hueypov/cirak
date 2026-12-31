@@ -135,6 +135,8 @@ export const Event = Schema.Union([
     sha: Sha,
     /** Points the reviewer marked `blocking: false`: shown, never failing the exam review. */
     advice: Schema.optionalKey(Schema.Array(Text)),
+    /** The checks ran in the clean environment, so the merge does not run them again at `sha`. Missing on older lanes. */
+    clean: Schema.optionalKey(Schema.Literal(true)),
   }),
   /** The owner says yes to the rule changes. */
   Schema.TaggedStruct("ExamApproved", {}),
@@ -231,7 +233,12 @@ export const Event = Schema.Union([
   /** GitHub would not merge, and the default branch is not in the PR: catch up and check again. */
   Schema.TaggedStruct("MainMoved", {}),
   /** `retried`, here and below: the checks that needed a second run. Left out when none did, and on older lanes. */
-  Schema.TaggedStruct("ChecksPassed", { sha: Sha, retried: Schema.optionalKey(Schema.NonEmptyArray(Text)) }),
+  Schema.TaggedStruct("ChecksPassed", {
+    sha: Sha,
+    retried: Schema.optionalKey(Schema.NonEmptyArray(Text)),
+    /** The checks ran in the clean environment, so the merge does not run them again at `sha`. Missing on older lanes. */
+    clean: Schema.optionalKey(Schema.Literal(true)),
+  }),
   Schema.TaggedStruct("ChecksFailed", { sha: Sha, output: Text, retried: Schema.optionalKey(Schema.NonEmptyArray(Text)) }),
   /** GitHub's CI failed on the PR at `sha`; `output` is the failed jobs' log ends. */
   Schema.TaggedStruct("CiFailed", { sha: Sha, output: Text }),
