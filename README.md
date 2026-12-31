@@ -30,10 +30,30 @@ refused before any paid run, and the message names them. To take the issue over 
 whom. `--take-over` is something else: it replaces a dead operator on your own machine. `cirak close --keep-issue`
 removes your own assignment, so someone else can start.
 
+This works only when everyone's çırak has it, so the repo's `.cirak.toml` can state the oldest version it accepts:
+
+```toml
+[cirak]
+minimum = 1
+```
+
+An older çırak then refuses every command that reads the repo's settings, before it claims the issue or runs a model.
+Its message names the version needed, the version running and how to update: run `git pull` and `pnpm install` in your
+çırak folder. A çırak from before version 1 stops too, but its message only says `Expected no excess property at
+["cirak"]`. That means the same: update it, and leave the file as it is.
+
+A lane that is already running stops at its next `cirak` command. Nothing is lost: update, then run the same command
+again.
+
+Raise `minimum` once a newer version has a rule everyone in the repo must follow, and everyone can update. What each
+version brought:
+
+- **1**: checks `minimum`, and claims the issue on GitHub at a start.
+
 Limits:
 
 - Two machines signed in as the same GitHub user are not told apart.
-- Everyone needs a çırak version that has this. An older one starts without looking at the assignee.
+- With no `minimum` set, a çırak from before version 1 can start without looking at the assignee.
 - The assignee is checked only at a start. Changing it by hand while a lane runs does not stop that lane.
 
 ## Settings
