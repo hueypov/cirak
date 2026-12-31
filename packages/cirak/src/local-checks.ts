@@ -1,5 +1,5 @@
 import { Effect } from "effect";
-import { execute, type Retried, retriedOf, waitFor, withCleanCopy } from "./check.ts";
+import { execute, firstRedOnMain, type OnMain, type Retried, retriedOf, waitFor, withCleanCopy } from "./check.ts";
 import type { Config } from "./config.ts";
 import { Forge, type Repo } from "./forge.ts";
 import { fetchPr, headOf } from "./local.ts";
@@ -89,6 +89,18 @@ export const runLocal = async (root: string, pr: number, head: string, config: C
   } catch (error) {
     return noVerdict(`Could not check PR #${pr}: ${error instanceof Error ? error.message : String(error)}`);
   }
+};
+
+/**
+ * Tries what is red in `run`, a run of `runLocal` with `config`, on the default branch. A red install is the first
+ * result and the only red one; there it runs as a check of its own, since a copy's install step only says it could not run.
+ */
+export const redOnMain = (root: string, { results }: LocalRun, config: Config, stop?: AbortSignal): Promise<OnMain> => {
+  const [first] = results;
+  if (config.install.length && first?.name === "install" && first.state === "red")
+    return firstRedOnMain(root, [{ name: "install", run: config.install }], { ...config, install: [] }, stop);
+  const red = new Set(results.filter((result) => result.state === "red").map((result) => result.name));
+  return firstRedOnMain(root, config.checks.filter((check) => red.has(check.name)), config, stop);
 };
 
 /** The run a clean pass before review stands for: every check in `config` green at `head`. Only for a pass known to cover them (`passedClean`). */
