@@ -9,6 +9,9 @@ describe("closing a lane, on the issue", () => {
     expect(text).toContain("Closed by the owner: split into #47");
     expect(text).toContain("closed as not planned");
     expect(text).not.toContain("Needs you");
+    // Reopening does not start a new lane on that machine.
+    expect(text).toContain("stays closed for good on the machine it ran on");
+    expect(text).not.toContain("start again");
   });
 
   it("says the issue stays open when the owner keeps it", () => {
