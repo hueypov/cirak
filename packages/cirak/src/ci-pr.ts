@@ -12,7 +12,7 @@ import { githubPath, readFacts } from "./facts.ts";
 import * as ForgeLive from "./forge.ts";
 import { Forge, type Repo, repoText } from "./forge.ts";
 import { workRoot } from "./home.ts";
-import { fetchBase, git, textAt } from "./local.ts";
+import { fetchBase, git, push, textAt } from "./local.ts";
 
 /** Why no PR was opened, as one plain reason. */
 class SwitchError extends Schema.TaggedError<SwitchError>()("SwitchError", { why: Schema.String }) {
@@ -27,12 +27,13 @@ const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const step = <A>(what: string, run: () => A) =>
   Effect.try({ try: run, catch: (e) => new SwitchError({ why: `could not ${what}: ${said(e)}` }) });
 
-/** What git printed. A failure keeps all of git's words, since the remote's reason is rarely on the last line. */
-const must = (cwd: string, ...args: ReadonlyArray<string>): string => {
-  const done = git(cwd, ...args);
-  if (done.status !== 0) throw new Error(done.stderr?.trim() || done.error?.message || `git ${args[0]} stopped`);
+/** What `git <what>` printed. A failure keeps all of git's words, since the remote's reason is rarely on the last line. */
+const printed = (what: string | undefined, done: ReturnType<typeof git>): string => {
+  if (done.status !== 0) throw new Error(done.stderr?.trim() || done.error?.message || `git ${what} stopped`);
   return done.stdout;
 };
+
+const must = (cwd: string, ...args: ReadonlyArray<string>): string => printed(args[0], git(cwd, ...args));
 
 const useHere = (missing: string) =>
   new SwitchError({ why: `${missing}, so no PR can be opened: add --here to change the files in this folder instead` });
@@ -117,7 +118,7 @@ const openSwitch = (root: string, origin: Repo, github: GithubChecks | null) =>
         });
         const commit = yield* step("commit the switch", () => commitSwitch(at, base, title));
         if (commit === null) return yield* Console.log(`Nothing to change: ${into} on GitHub already has this setting.`);
-        yield* step(`push ${branch}`, () => must(root, "push", "--quiet", "origin", `${commit}:refs/heads/${branch}`));
+        yield* step(`push ${branch}`, () => printed("push", push(root, branch, commit)));
         const pr = yield* forge.openPr(repo, { title, head: branch, base: into, body: bodyOf(github) }).pipe(
           Effect.mapError(
             (e) => new SwitchError({ why: `pushed ${branch}, but could not open its PR: ${e.message}. Open the PR by hand, or delete the branch` }),

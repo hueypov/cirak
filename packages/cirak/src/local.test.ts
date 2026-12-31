@@ -153,6 +153,61 @@ describe("saving a step's work", () => {
     expect(sh(project, "ls-remote", "origin", "refs/heads/lane-5").split("\t")[0]).toBe(headOf(at));
   });
 
+  /** An agent's copy of published lane 1, with one new commit. */
+  const fixedCopy = (project: string) => {
+    const at = workspace(project, repo, 1, "Fix", onLane(1));
+    writeFileSync(join(at, "who"), "the fix");
+    sh(at, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qam", "fix");
+    return at;
+  };
+
+  it("#137 p2: a published lane saved from an agent's copy goes to the project's own push address", () => {
+    const { project } = world();
+    const fetched = sh(project, "remote", "get-url", "origin");
+    const pushed = join(project, "..", "pushed.git");
+    execFileSync("git", ["clone", "-q", "--bare", fetched, pushed]);
+    sh(project, "remote", "set-url", "--push", "origin", pushed);
+    const at = fixedCopy(project);
+    const before = sh(fetched, "rev-parse", "refs/heads/lane-1");
+    saveLane(at, published(1), headOf(at));
+    expect(sh(pushed, "rev-parse", "refs/heads/lane-1")).toBe(headOf(at));
+    expect(sh(fetched, "rev-parse", "refs/heads/lane-1")).toBe(before);
+    expect(sh(project, "rev-parse", "refs/cirak/lane/1")).toBe(headOf(at));
+  });
+
+  it("#137 p3: an agent's own push in its copy is refused, before and after code saves from there", () => {
+    const { project } = world();
+    const refs = () => sh(project, "ls-remote", "origin");
+    const at = fixedCopy(project);
+    const refused = () => {
+      const before = refs();
+      expect(() => sh(at, "push", "origin", "HEAD:refs/heads/lane-1")).toThrow();
+      expect(() => sh(at, "push", "origin", "HEAD:refs/heads/sneaky")).toThrow();
+      expect(refs()).toBe(before);
+    };
+    refused();
+    saveLane(at, published(1), headOf(at));
+    refused();
+  });
+
+  it("#137 p4: a failed save names the refused address and git's reason, and leaves the lane where it was", () => {
+    const { project } = world();
+    const gone = join(project, "..", "gone.git");
+    sh(project, "remote", "set-url", "--push", "origin", gone);
+    const at = fixedCopy(project);
+    const before = sh(project, "rev-parse", "refs/cirak/lane/1");
+    let message = "";
+    try {
+      saveLane(at, published(1), headOf(at));
+    } catch (e) {
+      message = (e as Error).message;
+    }
+    expect(message).toMatch(/^git push failed: /);
+    expect(message).toContain(gone);
+    expect(message).toContain("does not appear to be a git repository");
+    expect(sh(project, "rev-parse", "refs/cirak/lane/1")).toBe(before);
+  });
+
   it("knows whether a copy has a lane's head", () => {
     const { project } = world();
     const one = workspace(project, repo, 1, "Fix", onLane(1));
