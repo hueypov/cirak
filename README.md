@@ -35,8 +35,10 @@ who is assigned now. `--take-over` is something else: it replaces a dead operato
 A refused start leaves the issue as it was, or its message says who may still be assigned.
 
 A lane stops once someone else has taken its issue, with çırak or by assigning themselves on GitHub and removing you.
-çırak reads the assignee before each step, each answer such as `cirak resume`, and each push and merge. The command then
-fails with one line: who has the issue, whether it is still open, closed or merged, and what you can do. For example:
+çırak reads the assignee before each step, each answer such as `cirak resume`, and each push and merge. It reads it again
+once the checks have run at a merge, before it posts their status, and before the paid review of the rule changes' PR.
+The command then fails with one line: who has the issue, whether it is still open, closed or merged, and what you can do.
+An issue that was merged once and is open again counts as open. For example:
 
 > did not go on with issue #180: it now belongs to @bora on GitHub, and is still open. Your saved work stays on this
 > machine. Pick another open issue. Only if you want to take it back: cirak operator --issue 180 --take-issue bora --take-over
@@ -44,6 +46,8 @@ fails with one line: who has the issue, whether it is still open, closed or merg
 - The lane goes on while you are assigned, alone or beside someone else, or while nobody is. So adding oneself beside
   the first person does not stop their lane: take the issue over with `--take-issue`, or remove them on GitHub too.
 - Comments never count, only the assignee.
+- A build or fix agent is told to stop and never gets the command to take the issue back. Its guard also refuses
+  `cirak operator`: only you take an issue back.
 - A stopped lane writes nothing to GitHub. A step that was already running keeps its result on your machine. A fix for an
   open PR is not pushed, and stays in the fixer's copy.
 - The lane stays at its step until you close it. `cirak close` then ends it on your machine only and leaves the issue
