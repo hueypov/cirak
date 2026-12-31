@@ -46,7 +46,8 @@
  * and no review), cuts the scope for one more fix round (ScopeCut), or closes it. A plain resume is refused where the
  * owner's words are read (work.ts, `say`), not here: older lanes on the ledger were resumed from such a stop.
  *
- * Any step can end Parked (a person must look) or Closed (triage found nothing to do, or the owner closed it).
+ * Any step can end Parked (a person must look) or Closed (triage found nothing to do, or the owner closed it). A lane
+ * the owner closed with the issue kept open can start over from Triage (Restarted); every other Closed is final.
  */
 import { Schema } from "effect";
 import { type Criteria, Criterion, CriterionId, criteriaOf, type Judged, nextOf, withFound } from "./criteria.ts";
@@ -341,6 +342,8 @@ export const Event = Schema.Union([
   Schema.TaggedStruct("ScopeCut", { note: Text, drop: Schema.optionalKey(Schema.Array(CriterionId)) }),
   /** The owner ends the lane at any step before it is done, and says why. `keepIssue`: the issue stays open for a new lane. */
   Schema.TaggedStruct("ClosedByOwner", { why: Text, keepIssue: Schema.optionalKey(Schema.Boolean) }),
+  /** The owner started a new lane on an issue whose last lane was closed with `keepIssue`. Only `start` (work.ts) keeps it. */
+  Schema.TaggedStruct("Restarted", {}),
 ]);
 export type Event = typeof Event.Type;
 export type EventTag = Event["_tag"];
@@ -541,7 +544,8 @@ export type Lane =
   /** The owner sent it back: code puts `files` back as they were at `from`, then the fix round starts. */
   | ({ readonly _tag: "PutBack"; readonly note: string } & Touching)
   | { readonly _tag: "Done"; readonly pr: number; readonly sha: string }
-  | { readonly _tag: "Closed"; readonly reason: string }
+  /** `keepIssue`: the owner kept the issue open, so a new lane can start on it. Missing: this end is final. */
+  | { readonly _tag: "Closed"; readonly reason: string; readonly keepIssue?: true }
   /**
    * `goOn`: parked because the builder changed nothing; the owner may go on with the work as it is (WentOn). `stop`: set
    * only when the fix rounds are spent or fixing has stalled on failing work.
@@ -836,7 +840,9 @@ const transition = (lane: Lane, event: Event, rules: Rules, legacyFoundIds: bool
     return isResumable(lane) ? { _tag: "Parked", reason: event.reason, from: lane } : refuse();
   }
   if (event._tag === "ClosedByOwner") {
-    return lane._tag === "Done" || lane._tag === "Closed" ? refuse() : { _tag: "Closed", reason: `closed by the owner: ${event.why}` };
+    return lane._tag === "Done" || lane._tag === "Closed"
+      ? refuse()
+      : { _tag: "Closed", reason: `closed by the owner: ${event.why}`, ...(event.keepIssue && { keepIssue: true }) };
   }
 
   switch (lane._tag) {
@@ -1091,8 +1097,9 @@ const transition = (lane: Lane, event: Event, rules: Rules, legacyFoundIds: bool
       if (from._tag === "TestFindings") return checkAgain(from.fixing);
       return "round" in from ? stillTaken({ pr: null, task: null, ...from }) : refuse();
     }
-    case "Done":
     case "Closed":
+      return event._tag === "Restarted" && lane.keepIssue ? start : refuse();
+    case "Done":
       return refuse();
   }
 };
@@ -1162,7 +1169,7 @@ export const personEvents = {
   Parked: ["Resumed", "MutantsLive", "WentOn", "TakenAsIs", "ScopeCut"],
 } as const satisfies Partial<Record<Step, ReadonlyArray<EventTag>>>;
 
-const OWNERS: ReadonlySet<EventTag> = new Set<EventTag>([...Object.values(personEvents).flat(), "ClosedByOwner"]);
+const OWNERS: ReadonlySet<EventTag> = new Set<EventTag>([...Object.values(personEvents).flat(), "ClosedByOwner", "Restarted"]);
 
 /** Whether the owner gave this event, so the time before it was spent waiting on them. A review's own ExamRedo is not theirs. Pure. */
 export const isOwners = (event: Event): boolean => (event._tag === "ExamRedo" ? event.owner === true : OWNERS.has(event._tag));

@@ -60,11 +60,34 @@ export const fetchRules = (root: string, issue: number, branch: string): string 
 /**
  * Where a lane's commits live. Until its PR is opened they are only on this machine, at `refs/cirak/lane/<issue>`:
  * checks and review run there, and nothing reaches GitHub. Once `published`, the branch on origin leads, since a person
- * may push to a PR; the ref follows it.
+ * may push to a PR; the ref follows it. The ref is the current lane's only: a closed lane's commits move to `closedRef`
+ * when a new lane starts on its issue.
  */
 export type LaneHome = { readonly issue: number; readonly branch: string; readonly published: boolean };
 
 export const laneRef = (issue: number) => `refs/cirak/lane/${issue}`;
+
+/** Where the commits of an issue's `k`-th closed lane stay, from 1. Not under `laneRef`: git allows no ref below another. */
+const closedRef = (issue: number, k: number) => `refs/cirak/closed/${issue}/${k}`;
+
+/**
+ * Copies a closed lane's saved commits to their own ref, as the issue's `k`-th, and answers it with the commit; null
+ * when none were saved. Copying again changes nothing. A ref already at another commit is refused, never overwritten.
+ */
+export const keepClosed = (root: string, issue: number, k: number): { readonly ref: string; readonly sha: string } | null => {
+  const at = (ref: string) => git(root, "rev-parse", "--verify", "--quiet", ref).stdout.trim();
+  const sha = at(laneRef(issue));
+  if (sha === "") return null;
+  const ref = closedRef(issue, k);
+  // The empty old value: only when the ref does not exist yet.
+  if (at(ref) !== sha) must(root, "update-ref", ref, sha, "");
+  return { ref, sha };
+};
+
+/** Removes the lane's ref if it is still at `sha`, the commit `keepClosed` copied. */
+export const dropLane = (root: string, issue: number, sha: string): void => {
+  must(root, "update-ref", "-d", laneRef(issue), sha);
+};
 
 /** The lane's head now: fetched from origin once published, else the local ref. */
 export const tipOf = (root: string, home: LaneHome): string =>
@@ -471,7 +494,8 @@ export const stepFolders = (repo: Repo, issue: number): ReadonlyArray<string> =>
 
 /**
  * Removes every step folder of one issue, the build folders Xcode made for them, and the refs kept for it. Run when its
- * lane has ended. `saved: "keep"` leaves the lane's own ref, which may be the only copy of work that was never pushed. As tea does (`leaveTree`): git's remove,
+ * lane has ended. `saved: "keep"` leaves the lane's own ref, which may be the only copy of work that was never pushed.
+ * The refs of closed lanes before it (`closedRef`) always stay. As tea does (`leaveTree`): git's remove,
  * then the folder itself, since git refuses one it no longer lists. A folder that cannot go does not stop the others;
  * `stepFolders` still names it. Answers how many went.
  */

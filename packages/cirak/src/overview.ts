@@ -9,6 +9,7 @@ import type { Spend } from "./store.ts";
 export type LaneFacts = {
   readonly repo: string;
   readonly issue: number;
+  /** The issue's whole history: closed lanes before the newest one too. */
   readonly events: ReadonlyArray<Event>;
   readonly spends: ReadonlyArray<Spend>;
   /** When each event was kept, in milliseconds, in the order of `events`. */
@@ -29,7 +30,13 @@ type Ending = { readonly outcome: Outcome; readonly parks: ReadonlyArray<string>
 const endingFromEvents = (events: ReadonlyArray<Event>): Ending => {
   const parks = events.flatMap((e) => (e._tag === "Stuck" ? [e.reason] : []));
   const last = events.findLast(
-    (e) => e._tag === "Merged" || e._tag === "NotActionable" || e._tag === "ClosedByOwner" || e._tag === "Stuck" || e._tag === "Resumed",
+    (e) =>
+      e._tag === "Merged" ||
+      e._tag === "NotActionable" ||
+      e._tag === "ClosedByOwner" ||
+      e._tag === "Restarted" ||
+      e._tag === "Stuck" ||
+      e._tag === "Resumed",
   );
   const outcome = (): Outcome => {
     if (last?._tag === "Merged") return "merged";
@@ -58,8 +65,8 @@ const endingFromTrail = (events: ReadonlyArray<Event>, trail: ReadonlyArray<Lane
 const MINUTE = 60_000;
 
 /**
- * The lane's minutes from its first event to its last. Time that ends in the owner's answer is waiting; the rest is
- * work. Both null when there are no times.
+ * The issue's minutes from its first event to its last. Time that ends in the owner's answer, or in their restart of a
+ * closed lane, is waiting; the rest is work. Both null when there are no times.
  */
 const minutesOf = ({ events, at }: LaneFacts): { readonly workedMinutes: number | null; readonly waitedMinutes: number | null } => {
   if (!at?.length) return { workedMinutes: null, waitedMinutes: null };
