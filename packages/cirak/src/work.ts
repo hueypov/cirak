@@ -1724,6 +1724,80 @@ export const claim = (t: Target, id: string, takeOver: boolean, ttl = CODE_TTL) 
     return got.lease.fence;
   });
 
+/** GitHub logins are the same in any case. */
+const sameLogin = (a: string) => (b: string) => a.toLowerCase() === b.toLowerCase();
+
+const namesOf = (logins: ReadonlyArray<string>) => logins.map((login) => `@${login}`).join(" and ");
+
+/**
+ * Claims the issue on GitHub for the signed-in user, by its assignee, so two people never run one issue. Succeeds only
+ * once a read shows that user as the only assignee; every other end is a refusal in one line. `takeIssue`: the owner
+ * takes it from whoever is assigned. They are removed only after the comment that says so is posted.
+ */
+const claimIssue = (t: Target, takeIssue: boolean) =>
+  Effect.gen(function* () {
+    const forge = yield* Forge;
+    const { assignees, assign, unassign } = forge;
+    // GitHub's reason may hold line breaks; a refusal is one line.
+    const stop = (why: string) => refuse(`did not start a lane on issue #${t.issue}: ${why}`.replace(/\s+/g, " "));
+    if (!assignees || !assign || !unassign) return yield* stop("this GitHub service cannot read or change assignees");
+    const orStop = <A>(doing: string, call: Effect.Effect<A, ForgeError>) =>
+      call.pipe(Effect.catch((e) => stop(`could not ${doing}: ${e.why}`)));
+
+    const me = yield* orStop("read who is signed in to GitHub", forge.login());
+    const isMe = sameLogin(me);
+    const before = yield* orStop("read the issue's assignees", assignees(t.repo, t.issue));
+    const mine = before.some(isMe);
+    const others = before.filter((login) => !isMe(login));
+    if (others.length > 0 && !takeIssue)
+      return yield* stop(
+        `it is assigned to ${namesOf(others)} on GitHub. Only if the owner wants to take it from them: cirak operator --issue ${t.issue} --take-issue`,
+      );
+    if (mine && others.length === 0) return;
+
+    /** Refuses, after it removes the assignment this start added; one that was there before stays. */
+    const undo = (why: string) =>
+      Effect.gen(function* () {
+        if (mine) return yield* stop(why);
+        const removed = yield* unassign(t.repo, t.issue, [me]).pipe(Effect.result);
+        return yield* stop(removed._tag === "Success" ? why : `${why}. Could not remove your own assignment either: ${removed.failure.why}`);
+      });
+    if (!mine) yield* orStop("assign it to you", assign(t.repo, t.issue, me));
+    const after = yield* assignees(t.repo, t.issue).pipe(Effect.catch((e) => undo(`could not read the assignees back: ${e.why}`)));
+    const late = after.filter((login) => !isMe(login) && !others.some(sameLogin(login)));
+    if (late.length > 0) return yield* undo(`${namesOf(late)} was assigned at the same time. Look at who has it, then start again`);
+    if (!after.some(isMe))
+      return yield* undo(`GitHub did not accept the assignment to @${me}, most likely because that account has no write access to the repo`);
+    if (others.length === 0) return;
+
+    yield* forge
+      .comment(t.repo, t.issue, `${OWN_COMMENT}@${me} took this issue over from ${namesOf(others)}.`)
+      .pipe(Effect.catch((e) => undo(`could not post the comment that says who took it over: ${e.why}`)));
+    // The take-over is on record from here on, so the user stays assigned whatever comes next.
+    yield* orStop(`remove ${namesOf(others)} from it`, unassign(t.repo, t.issue, others));
+    const last = yield* orStop("read the assignees back after the take-over", assignees(t.repo, t.issue));
+    if (last.length !== 1 || !last.every(isMe))
+      return yield* stop(`after the take-over it is assigned to ${last.length === 0 ? "nobody" : namesOf(last)}, not to @${me} alone`);
+  });
+
+/**
+ * Starts a lane: claims the issue on GitHub, then gives the local lane to the operator `id`, so a refused claim leaves
+ * the lock as it was. `id` null: started by hand. Then only the issue is claimed, and only when the lane has no steps
+ * yet. A lane that has ended claims no issue: its assignee is history. `take.operator` is `--take-over`; `take.issue`
+ * is `--take-issue`. A refusal's `why` is the one line shown.
+ */
+export const start = (
+  t: Target,
+  id: string | null,
+  take: { readonly operator: boolean; readonly issue: boolean },
+): Effect.Effect<void, StoreError | ForgeError, Store | Forge> =>
+  Effect.gen(function* () {
+    const { lane, events } = yield* (yield* Store).read(t.repo, t.issue, rulesOf(t.config));
+    const ended = lane._tag === "Done" || lane._tag === "Closed";
+    if (!ended && (id !== null || events.length === 0)) yield* claimIssue(t, take.issue);
+    if (id !== null) yield* claim(t, id, take.operator);
+  });
+
 /** Lets the lane go, if `id` holds it. */
 const release = (t: Target, id: string) =>
   Effect.gen(function* () {
@@ -2057,6 +2131,14 @@ const closeRulesPr = (t: Target, pr: number) =>
       yield* forge.closePr(t.repo, pr).pipe(Effect.catch((e) => Effect.logWarning(`kept the owner's answer, but could not close PR #${pr}: ${e.why}`)));
   });
 
+/** Takes the user's own assignment off an issue that stays open, so someone else can start on it. A refusal never undoes the close. */
+const letIssueGo = (t: Target) =>
+  Effect.gen(function* () {
+    const forge = yield* Forge;
+    if (!forge.unassign) return;
+    yield* forge.unassign(t.repo, t.issue, [yield* forge.login()]);
+  }).pipe(Effect.catch((e) => Effect.logWarning(`closed the lane, but could not remove your assignment from the issue: ${e.why}`)));
+
 /** What a person says. `approve` and `changes` answer whatever the lane waits on. */
 export const say = (
   t: Target,
@@ -2080,7 +2162,8 @@ export const say = (
     if (typeof words === "object" && "close" in words) {
       if (kept.lane._tag === "Done" || kept.lane._tag === "Closed") return yield* refuse(`the lane has already ended (${kept.lane._tag})`);
       const closed = (yield* move(t, kept, { _tag: "ClosedByOwner", why: words.close, keepIssue: words.keepIssue })).lane;
-      if (!words.keepIssue) {
+      if (words.keepIssue) yield* letIssueGo(t);
+      else {
         const forge = yield* Forge;
         yield* forge
           .closeIssue(t.repo, t.issue, "not_planned")

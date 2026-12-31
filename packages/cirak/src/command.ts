@@ -17,7 +17,8 @@
  *                                            One session keeps its copy: asking again prints the same path
  *   cirak built --issue N --report-file F    the builder is done: save its commits on the lane, keep Built
  *   cirak fixed --issue N --report-file F    the fixer is done: save it on the lane (push, once the PR is open), keep Fixed
- *   cirak operator --issue N                 the operator's T3 target and its fixed prompt (JSON)
+ *   cirak operator --issue N                 claim the issue on GitHub, then the operator's T3 target and its fixed prompt (JSON)
+ *   cirak operator --issue N --take-issue    the same, taking the issue over from whoever else is assigned to it
  *   cirak rate --issue N --finding K --as W  the owner's word on a finding of the last review: fix or noise
  *   cirak rules                              the rubric's rules, the owner's ratings, and which only advise
  *   cirak report                             every lane on this machine, summed up (JSON)
@@ -122,6 +123,8 @@ const operatorFlag = Flag.String("operator").pipe(
 
 const next = Command.make("next", { repo: repoFlag, issue: issueFlag, operator: operatorFlag }, ({ repo, issue, operator }) =>
   target(repo, issue).pipe(
+    // Run by hand, this may be what starts the lane. With an id, `cirak operator` has claimed the issue already.
+    Effect.tap((t) => (Option.isNone(operator) ? Work.start(t, null, { operator: false, issue: false }) : Effect.void)),
     Effect.flatMap((t) => Work.next(t, Option.getOrNull(operator))),
     Effect.flatMap(json),
     Effect.provide(live),
@@ -388,12 +391,16 @@ const operator = Command.make(
       Flag.withDescription("the operator that holds this lane is gone: give the lane to a new one"),
       Flag.withDefault(false),
     ),
+    takeIssue: Flag.Boolean("take-issue").pipe(
+      Flag.withDescription("the issue is assigned to someone else on GitHub: take it over from them, and say so in a comment"),
+      Flag.withDefault(false),
+    ),
   },
-  ({ repo, issue, takeOver }) =>
+  ({ repo, issue, takeOver, takeIssue }) =>
     Effect.gen(function* () {
       const t = yield* target(repo, issue);
       const id = randomUUID();
-      yield* Work.claim(t, id, takeOver);
+      yield* Work.start(t, id, { operator: takeOver, issue: takeIssue });
       yield* json({ target: targetOf(t.config.agents.operator.model), task: operatorBrief(t.repo, t.issue, id) });
     }).pipe(Effect.provide(live)),
 );
@@ -411,7 +418,7 @@ const close = Command.make(
     issue: issueFlag,
     why: Flag.String("why").pipe(Flag.withDescription("why the lane ends: posted on the issue")),
     keepIssue: Flag.Boolean("keep-issue").pipe(
-      Flag.withDescription("leave the issue open, so a new lane can start on it (default: close it as not planned)"),
+      Flag.withDescription("leave the issue open and remove your own assignment, so a new lane can start on it (default: close it as not planned)"),
       Flag.withDefault(false),
     ),
   },
