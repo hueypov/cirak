@@ -202,6 +202,22 @@ For a hand-opened PR, run `cirak check --pr N`. The short `cirak/checks` status 
 GitHub. A posting error leaves the verified local result intact. In this repo keep hosted CI through
 installation, then use the newly installed `cirak ci local --github none` and merge the PR it opens.
 
+## Test the reviewer
+
+After you change the review brief (`packages/cirak/briefs/review.md`) or the reviewer's model, run this in the çırak
+folder:
+
+```sh
+pnpm --filter @hueypov/cirak review-set
+```
+
+It gives the reviewer's model about 20 findings from past reviews (`packages/cirak/review-set.json`), one run each, and
+prints which ones it sorts wrong: a real problem marked as advice, or advice marked as a real problem. It uses the
+settings of `[agents.review]`, without the backup, and spends money on that model. Nothing runs it automatically.
+
+To confirm a recorded answer, read the case in `review-set.json` and put the date in its `confirmed`, such as
+`"2027-01-31"`. The last line printed says how many answers are not confirmed yet.
+
 ## Only on repos you trust
 
 çırak's build and fix chats may load the repo's own Claude settings: `.claude/` (hooks, skills, commands) and
