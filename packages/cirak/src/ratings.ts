@@ -18,7 +18,10 @@ import { ruleOf } from "./rubric.ts";
 export const RatingWord = Schema.Literals(["fix", "noise"]);
 export type RatingWord = typeof RatingWord.Type;
 
-/** One rating, kept on `ratings/<owner>/<repo>`. `at`: the review's event number on its lane; `finding`: from 1. */
+/**
+ * One rating, kept on `ratings/<owner>/<repo>`. `at`: the review's event number in the issue's whole history, closed
+ * lanes too, so two lanes on one issue never share one; `finding`: from 1.
+ */
 export const Rating = Schema.Struct({
   issue: Schema.Int,
   at: Schema.Int,
@@ -60,7 +63,7 @@ export const talliesOf = (found: ReadonlyArray<Found>, ratings: ReadonlyArray<Ra
   return tallies;
 };
 
-/** A lane's review findings under a rubric check, each by its key. Pure. */
+/** The review findings under a rubric check in an issue's whole history, each by its key. Pure. */
 export const foundOf = (issue: number, events: ReadonlyArray<Event>): ReadonlyArray<Found> =>
   events.flatMap((e, i) => {
     // A carried review keeps the original event's rating identity: do not count its copy again.
@@ -80,9 +83,10 @@ export const modeOf = (t: Tally, enough = ENOUGH): Mode => (t.fix + t.noise >= e
 
 /**
  * The texts of this issue's review points (findings then advice, numbered as `rate` numbers them) whose last rating is
- * noise. Pure.
+ * noise. `events`: the current lane's; `before`: how many the issue's history holds before them (`Kept`, store.ts), so a
+ * closed lane's rating never lands here. Pure.
  */
-export const noiseOf = (issue: number, events: ReadonlyArray<Event>, ratings: ReadonlyArray<Rating>): ReadonlyArray<string> => {
+export const noiseOf = (issue: number, events: ReadonlyArray<Event>, ratings: ReadonlyArray<Rating>, before = 0): ReadonlyArray<string> => {
   const last = new Map<string, Rating>();
   for (const r of ratings) {
     if (r.issue !== issue) continue;
@@ -91,7 +95,7 @@ export const noiseOf = (issue: number, events: ReadonlyArray<Event>, ratings: Re
   const out: Array<string> = [];
   for (const r of last.values()) {
     if (r.as !== "noise") continue;
-    const e = events[r.at - 1];
+    const e = events[r.at - 1 - before];
     if (e === undefined) continue;
     const lines = e._tag === "ReviewFailed" ? [...e.findings, ...(e.advice ?? [])] : e._tag === "ReviewPassed" ? (e.advice ?? []) : [];
     const text = lines[r.finding - 1];

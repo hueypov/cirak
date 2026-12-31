@@ -28,7 +28,8 @@ Starting a lane assigns its issue on GitHub to the person who starts it. If some
 refused before any paid run, and the message names them. To take the issue over from them, run
 `cirak operator --issue N --take-issue`: it replaces the other assignees and leaves a comment that says who took it from
 whom. `--take-over` is something else: it replaces a dead operator on your own machine. `cirak close --keep-issue`
-removes your own assignment, so someone else can start.
+removes your own assignment, so someone else can start. You can start again too: `cirak operator --issue N` then begins
+a new lane at triage, and keeps the closed lane's history and saved commits.
 
 This works only when everyone's çırak has it, so the repo's `.cirak.toml` can state the oldest version it accepts:
 

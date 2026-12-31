@@ -32,12 +32,14 @@ import {
   commitFiles,
   committed,
   diffOf,
+  dropLane,
   filesAt,
   textAt,
   contains,
   hasFetchedMain,
   headOf,
   inProject,
+  keepClosed,
   type LaneHome,
   laneRef,
   fetchBase,
@@ -378,6 +380,8 @@ export const commentOf = (event: Event, lane: Lane): string => {
         return `${CLOSED_BY_OWNER} ${event.why}\n\nThis lane does no more work. Its branch and any PR it opened are left as they are.${
           event.keepIssue ? " The issue stays open, so a new lane can start on it." : " The issue is closed as not planned; reopen it to start again."
         }`;
+      case "Restarted":
+        return "The owner started a new lane on this issue. It begins at triage and takes nothing from the closed one.";
     }
   })();
   const parked = lane._tag === "Parked" ? parkedWords(lane, event._tag === "ReviewFailed") : "";
@@ -484,15 +488,16 @@ const labelNewest = (t: Target, event: Event) =>
  * to take those never undoes the event.
  * If the PR comment fails, the full review text falls back onto the issue. One move awaits its own PR then
  * issue posts in order; concurrent moves share no queue, so cross-move issue order is best-effort. The label is not
- * this move's own: it follows the newest lane on the ledger, also when GitHub took no comment.
+ * this move's own: it follows the newest lane on the ledger, also when GitHub took no comment. `note`: what the comment
+ * says after the event's own words.
  */
-export const move = (t: Target, kept: Kept, event: Event) =>
+export const move = (t: Target, kept: Kept, event: Event, note: string | null = null) =>
   Effect.gen(function* () {
     const store = yield* Store;
     const forge = yield* Forge;
     const next = yield* store.append(t.repo, t.issue, kept, event, rulesOf(t.config));
     yield* cleanUp(t, next.lane);
-    const full = commentOf(event, next.lane);
+    const full = `${commentOf(event, next.lane)}${note === null ? "" : `\n\n${note}`}`;
     // Route from the lane the review ran on, before the transition hides its PR under fixing / from / then.
     const pr = reviewPrOf(event, kept.lane);
     yield* Effect.gen(function* () {
@@ -614,10 +619,10 @@ const tryOr = <A>(f: () => A) =>
   Effect.yieldNow.pipe(Effect.andThen(Effect.try({ try: f, catch: (e) => (e instanceof Error ? e.message : String(e)) })));
 
 /** The review, run lean: pack, gate, one reviewer (tea runs one; a focus is only an option there), its form as the lane's event. */
-const review = (t: Target, lane: Extract<Lane, { _tag: "Review" }>, issue: Ticket, events: ReadonlyArray<Event>) =>
+const review = (t: Target, lane: Extract<Lane, { _tag: "Review" }>, issue: Ticket, { events, before }: Kept) =>
   Effect.gen(function* () {
     const store = yield* Store;
-    const noise = noiseOf(t.issue, events, yield* store.ratings(t.repo).pipe(Effect.mapError((e) => e.why)));
+    const noise = noiseOf(t.issue, events, yield* store.ratings(t.repo).pipe(Effect.mapError((e) => e.why)), before);
     // By id: a point raised again after its noise rating has another text when its lines moved.
     const noisy = idsRaisedAs(events, noise);
     const pack = yield* tryOr(() =>
@@ -931,7 +936,7 @@ const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, S
       const carried = yield* tryOr(() => carryOf(t, kept.events, lane)).pipe(Effect.orElseSucceed(() => null));
       if (carried !== null) return yield* move(t, kept, carried);
       const issue = yield* forge.issue(t.repo, t.issue);
-      const judged = yield* review(t, lane, issue, kept.events);
+      const judged = yield* review(t, lane, issue, kept);
       const base = yield* tryOr(() => testedOn(t.root, lane.sha)).pipe(Effect.orElseSucceed(() => null));
       return yield* move(t, kept, judged._tag === "ReviewPassed" && base !== null ? { ...judged, base } : judged);
     }
@@ -947,7 +952,7 @@ const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, S
           .pipe(Effect.catch((e) => Effect.logWarning(`kept the rule changes, but could not rewrite PR #${wrote.pr}'s text: ${e.why}`)));
       return next;
     }
-    if (lane._tag === "ExamReview") return yield* move(t, kept, yield* reviewExam(t, lane, yield* forge.issue(t.repo, t.issue), kept.events));
+    if (lane._tag === "ExamReview") return yield* move(t, kept, yield* reviewExam(t, lane, yield* forge.issue(t.repo, t.issue), kept));
     if (lane._tag === "ExamMerge") {
       const done = yield* mergeExam(t, lane, kept.events, guard);
       return done === null ? { waiting: `CI is pending on the rule changes' PR #${lane.pr}` } : yield* move(t, kept, done);
@@ -1124,7 +1129,7 @@ const writeExam = (t: Target, lane: Extract<Lane, { _tag: "Exam" }>, issue: Tick
  * `exam_review`): the checks at its head, red back to the writer; then one review against a line per change the plan
  * lists, judged by the rules on main. A finding sends them back to the writer with it.
  */
-const reviewExam = (t: Target, lane: Extract<Lane, { _tag: "ExamReview" }>, issue: Ticket, events: ReadonlyArray<Event>) =>
+const reviewExam = (t: Target, lane: Extract<Lane, { _tag: "ExamReview" }>, issue: Ticket, { events, before }: Kept) =>
   Effect.gen(function* () {
     const forge = yield* Forge;
     const pr = yield* forge.pr(t.repo, lane.pr).pipe(Effect.mapError((e) => e.why));
@@ -1137,7 +1142,7 @@ const reviewExam = (t: Target, lane: Extract<Lane, { _tag: "ExamReview" }>, issu
     if (checked._tag === "MainRed") return { _tag: "Stuck", reason: `main is already red: ${checked.name} fails on the default branch too.\n\n${checked.output}` } satisfies Event;
     if (checked._tag === "Broken") return { _tag: "Stuck", reason: checked.why } satisfies Event;
     const store = yield* Store;
-    const noise = noiseOf(t.issue, events, yield* store.ratings(t.repo).pipe(Effect.mapError((e) => e.why)));
+    const noise = noiseOf(t.issue, events, yield* store.ratings(t.repo).pipe(Effect.mapError((e) => e.why)), before);
     const pack = yield* tryOr(() =>
       packReview(t.root, {
         issue: { ...issue, number: t.issue },
@@ -1759,15 +1764,17 @@ const answer = (t: Target, kept: Kept) =>
     }
   });
 
-/** Once a lane is finished, reads what its T3 children (build, fix) spent from Claude Code's logs, and keeps it once. */
+/**
+ * Once a lane is finished, reads what the issue's T3 children (build, fix) spent from Claude Code's logs, and keeps each
+ * session once: an earlier lane on the issue may have kept some already.
+ */
 const keepChildSpends = (t: Target) =>
   Effect.gen(function* () {
     const store = yield* Store;
     const forge = yield* Forge;
-    const spent = yield* store.spent(t.repo, t.issue);
-    if (spent.some((s) => s.step === "Build" || s.step === "Fix")) return;
+    const had = new Set((yield* store.spent(t.repo, t.issue)).map((s) => s.session));
     const issue = yield* forge.issue(t.repo, t.issue);
-    for (const spend of childSpends(t.root, issue.url)) yield* store.spend(t.repo, t.issue, spend);
+    for (const spend of childSpends(t.root, issue.url)) if (!had.has(spend.session)) yield* store.spend(t.repo, t.issue, spend);
   }).pipe(Effect.catch((e) => Effect.logWarning(`could not read the children's spend: ${e.why}`)));
 
 /**
@@ -1845,9 +1852,31 @@ const claimIssue = (t: Target, takeIssue: boolean) =>
   });
 
 /**
+ * Starts a new lane, for the operator `id`, on an issue whose last lane was closed with `--keep-issue`. The closed
+ * lane's events stay in the issue's history, and its saved commits move to a ref of their own. Refused before
+ * `Restarted` is kept, the lane is still Closed. The lock comes last, and is taken also from the closed lane's operator,
+ * which may still hold it: of two starts at once, the ledger refuses one before it can take the other's lock.
+ */
+const restart = (t: Target, id: string, kept: Kept, takeIssue: boolean) =>
+  Effect.gen(function* () {
+    yield* claimIssue(t, takeIssue);
+    const k = (yield* (yield* Store).history(t.repo, t.issue)).filter((e) => e._tag === "Restarted").length + 1;
+    const saved = yield* gitOr(() => keepClosed(t.root, t.issue, k)).pipe(
+      Effect.catch((e) => refuse(`did not start a new lane on issue #${t.issue}: could not keep the closed lane's commits: ${e.why}`)),
+    );
+    yield* move(t, kept, { _tag: "Restarted" }, saved && `The closed lane's commits are kept at \`${saved.ref}\`, on the machine it ran on.`);
+    if (saved)
+      yield* gitOr(() => dropLane(t.root, t.issue, saved.sha)).pipe(
+        Effect.catch((e) => Effect.logWarning(`started a new lane, but could not remove the closed lane's ref ${laneRef(t.issue)}: ${e.why}`)),
+      );
+    yield* claim(t, id, true);
+  });
+
+/**
  * Starts a lane: claims the issue on GitHub, then gives the local lane to the operator `id`, so a refused claim leaves
  * the lock as it was. `id` null: started by hand. Then only the issue is claimed, and only when the lane has no steps
- * yet. A lane that has ended claims no issue: its assignee is history. `take.operator` is `--take-over`; `take.issue`
+ * yet. A lane closed with `--keep-issue` starts over, but only for an operator (`restart`). Any other lane that has
+ * ended stays so and claims no issue: its assignee is history. `take.operator` is `--take-over`; `take.issue`
  * is `--take-issue`. A refusal's `why` is the one line shown.
  */
 export const start = (
@@ -1856,7 +1885,9 @@ export const start = (
   take: { readonly operator: boolean; readonly issue: boolean },
 ): Effect.Effect<void, StoreError | ForgeError, Store | Forge> =>
   Effect.gen(function* () {
-    const { lane, events } = yield* (yield* Store).read(t.repo, t.issue, rulesOf(t.config));
+    const kept = yield* (yield* Store).read(t.repo, t.issue, rulesOf(t.config));
+    const { lane, events } = kept;
+    if (id !== null && lane._tag === "Closed" && lane.keepIssue) return yield* restart(t, id, kept, take.issue);
     const ended = lane._tag === "Done" || lane._tag === "Closed";
     if (!ended && (id !== null || events.length === 0)) yield* claimIssue(t, take.issue);
     if (id !== null) yield* claim(t, id, take.operator);
@@ -2167,7 +2198,7 @@ export const rate = (t: Target, finding: number, as: RatingWord) =>
     if (text === undefined) return yield* refuse(`the last review has ${findings.length} findings, not ${finding}`);
     const rule = ruleOf(text);
     if (rule === null) return yield* refuse(`finding ${finding} is not under a rubric check (a done-when line, a deviation, a repo rule or a decision): it is not rated`);
-    yield* store.rate(t.repo, { issue: t.issue, at: at + 1, finding, rule, as });
+    yield* store.rate(t.repo, { issue: t.issue, at: (kept.before ?? 0) + at + 1, finding, rule, as });
     const tally = (yield* talliesHere(t)).get(rule) ?? NONE;
     return { rule, ...tally, mode: modeOf(tally) };
   });

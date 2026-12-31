@@ -3,7 +3,8 @@
  * and a fence that goes up each time the lane changes hands.
  *
  *   claim    a lease no one holds, or one that ran out, or one already mine, is taken (or renewed). One another
- *            operator holds and that has not run out is refused, unless the owner takes it over.
+ *            operator holds and that has not run out is refused, unless the owner takes it over, or starts a new lane
+ *            on an issue whose last lane they closed: that lane's operator has nothing left to run.
  *   renew    while `next` runs code, its process renews the lease every third of its time, also beside a long command.
  *            A renewal that fails is tried again a third later. It only makes a lease longer that is still its own: it
  *            never takes a lane back. An agent's or a person's step leaves the lease held long enough for that step.
