@@ -1,0 +1,328 @@
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { Effect } from "effect";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { defaults, rulesOf } from "./config.ts";
+import { newerCopy } from "./guard.ts";
+import type { Event } from "./lane.ts";
+import { laneRef, stepFolders } from "./local.ts";
+import { layer as storeLayer, Store } from "./store.ts";
+
+// Each `cirak` call here is a real process: `workspace` never yields, so calls inside one process cannot race.
+
+const BIN = fileURLToPath(new URL("./bin.ts", import.meta.url));
+const REPO = { owner: "acme", name: "web" };
+const RULES = rulesOf(defaults);
+const LIMIT = 120_000;
+/** Fresh homes for the tests about calls at once: a race may not show every time. */
+const ROUNDS = 3;
+
+/** GitHub's API as a preload script: the repo, and a place for comments and labels. */
+const GITHUB = `
+const json = (value, status = 200) =>
+  new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
+globalThis.fetch = async (input, init) => {
+  const url = new URL(typeof input === "string" ? input : (input.url ?? String(input)));
+  const method = init?.method ?? input.method ?? "GET";
+  if (url.pathname === "/repos/acme/web") return json({ full_name: "acme/web", default_branch: "main" });
+  if (url.pathname.endsWith("/comments") && method === "POST")
+    return json({ id: 1, html_url: "https://github.com/acme/web/issues/58#issuecomment-1" }, 201);
+  if (url.pathname.endsWith("/labels")) return json(method === "POST" ? [{ name: "cirak" }] : []);
+  return json({ message: "Not Found" }, 404);
+};
+`;
+
+/** This process's environment without what an agent session, a git hook or a test runner may have put there. */
+const cleanEnv = (): NodeJS.ProcessEnv => {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(process.env))
+    if (!key.startsWith("GIT_") && !["CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "NODE_OPTIONS"].includes(key)) env[key] = value;
+  return {
+    ...env,
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_AUTHOR_NAME: "t",
+    GIT_AUTHOR_EMAIL: "t@t",
+    GIT_COMMITTER_NAME: "t",
+    GIT_COMMITTER_EMAIL: "t@t",
+  };
+};
+
+const git = (cwd: string, ...args: ReadonlyArray<string>) =>
+  execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", env: cleanEnv(), stdio: ["ignore", "pipe", "pipe"] }).trim();
+
+const commitAll = (at: string, message: string) => {
+  git(at, "add", "-A");
+  git(at, "commit", "-q", "-m", message);
+  return git(at, "rev-parse", "HEAD");
+};
+
+const made: Array<string> = [];
+afterEach(() => {
+  vi.unstubAllEnvs();
+  for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+});
+
+type World = { readonly dir: string; readonly home: string; readonly clone: string; readonly main: string; readonly report: string };
+
+/** Moves a lane by `events` on the real ledger of the world made last. Answers the lane. */
+const advance = (issue: number, ...events: ReadonlyArray<Event>) =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const store = yield* Store;
+      let kept = yield* store.read(REPO, issue, RULES);
+      for (const event of events) kept = yield* store.append(REPO, issue, kept, event, RULES);
+      return kept.lane;
+    }).pipe(Effect.provide(storeLayer)),
+  );
+
+const laneOf = (issue: number) => advance(issue);
+
+const ONE_TASK: Event = { _tag: "Planned", plan: "Add the page." };
+const TWO_TASKS: Event = {
+  _tag: "Planned",
+  plan: "Add the page, then link it.",
+  tasks: [
+    { title: "Add the page", criteria: ["c1"], files: ["page.txt"] },
+    { title: "Link the page", criteria: ["c2"], files: ["link.txt"] },
+  ],
+};
+
+/** A local origin for acme/web, one project clone, and one çırak home with issues 58 and 59 at Build. */
+const world = async (plan: Event = ONE_TASK): Promise<World> => {
+  // The real path: macOS names its temp folder through a link, and a child's working folder comes back without it.
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "cirak-one-copy-")));
+  made.push(dir);
+  const home = join(dir, "cirak-home");
+  for (const folder of [home, join(dir, "xdg"), join(dir, "user"), join(dir, "github.com", "acme")]) mkdirSync(folder, { recursive: true });
+  const origin = join(dir, "github.com", "acme", "web.git");
+  const seed = join(dir, "seed");
+  const clone = join(dir, "project");
+  git(dir, "init", "-q", "--bare", "-b", "main", origin);
+  git(dir, "init", "-q", "-b", "main", seed);
+  writeFileSync(join(seed, "README.md"), "web\n");
+  writeFileSync(join(seed, "tracked.txt"), "main\n");
+  const main = commitAll(seed, "main");
+  git(seed, "push", "-q", origin, "main");
+  git(dir, "clone", "-q", origin, clone);
+  // By the time a lane is at Build, çırak has fetched the default branch many times.
+  git(clone, "fetch", "-q", "--no-tags", "origin", "+HEAD:refs/cirak/base");
+  writeFileSync(join(dir, "github.mjs"), GITHUB);
+  const report = join(dir, "report.json");
+  writeFileSync(report, JSON.stringify({ summary: "Added the page.", deviations: [] }));
+  vi.stubEnv("CIRAK_HOME", home);
+  for (const issue of [58, 59]) {
+    const lane = await advance(issue, { _tag: "Triaged", doneWhen: ["the page is there", "the page is linked"] }, plan, { _tag: "PlanApproved" });
+    expect(lane._tag).toBe("Build");
+  }
+  return { dir, home, clone, main, report };
+};
+
+type Who = { readonly claude?: string; readonly codex?: string };
+type Ran = { readonly code: number | null; readonly out: string; readonly err: string };
+
+/** Runs `cirak` as a process of its own, called by `who`. */
+const cirak = (w: World, who: Who, cwd: string, ...args: ReadonlyArray<string>) =>
+  new Promise<Ran>((resolve, reject) => {
+    const env: NodeJS.ProcessEnv = {
+      ...cleanEnv(),
+      HOME: join(w.dir, "user"),
+      CIRAK_HOME: w.home,
+      XDG_CONFIG_HOME: join(w.dir, "xdg"),
+      GITHUB_TOKEN: "not-a-real-token",
+      NODE_OPTIONS: `--import=${pathToFileURL(join(w.dir, "github.mjs")).href}`,
+      ...(who.claude !== undefined && { CLAUDE_CODE_SESSION_ID: who.claude }),
+      ...(who.codex !== undefined && { CODEX_THREAD_ID: who.codex }),
+    };
+    const child = spawn(process.execPath, [BIN, ...args], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+    let out = "";
+    let err = "";
+    child.stdout.setEncoding("utf8").on("data", (text: string) => (out += text));
+    child.stderr.setEncoding("utf8").on("data", (text: string) => (err += text));
+    child.on("error", reject);
+    child.on("close", (code) => resolve({ code, out, err }));
+  });
+
+const ask = (w: World, who: Who, issue = 58, step = "Build") =>
+  cirak(w, who, w.clone, "workspace", "--repo", "acme/web", "--issue", String(issue), "--step", step);
+
+/** The folder a call printed, as `tail -1` reads it. The call must have succeeded. */
+const printed = (ran: Ran): string => {
+  expect(ran.code, ran.err).toBe(0);
+  const folder = ran.out.trim().split("\n").at(-1) ?? "";
+  expect(existsSync(folder), `printed "${folder}"`).toBe(true);
+  return folder;
+};
+
+const folderFor = async (w: World, who: Who, issue = 58, step = "Build") => printed(await ask(w, who, issue, step));
+
+const built = (w: World, who: Who, at: string, issue = 58) =>
+  cirak(w, who, at, "built", "--repo", "acme/web", "--issue", String(issue), "--report-file", w.report);
+
+/** Five calls started together. Answers them in the order they ended. */
+const fiveAtOnce = async (w: World, who: Who): Promise<ReadonlyArray<Ran>> => {
+  const ended: Array<Ran> = [];
+  await Promise.all(Array.from({ length: 5 }, () => ask(w, who).then((ran) => ended.push(ran))));
+  return ended;
+};
+
+/** Every copy of the project on disk, as git lists them, without the project's own folder. */
+const copies = (w: World) =>
+  git(w.clone, "worktree", "list", "--porcelain")
+    .split("\n")
+    .flatMap((line) => (line.startsWith("worktree ") ? [line.slice("worktree ".length)] : []))
+    .filter((path) => path !== w.clone && existsSync(path));
+
+/** Puts one more commit on the lane, as code does when it takes main in: the lane is now ahead of the builder's copy. */
+const laneMovesOn = (w: World, issue: number): string => {
+  const tip = git(w.clone, "rev-parse", laneRef(issue));
+  const next = git(w.clone, "commit-tree", `${tip}^{tree}`, "-p", tip, "-m", "Merge the default branch");
+  git(w.clone, "update-ref", laneRef(issue), next);
+  return next;
+};
+
+const FIRST: Who = { claude: "session-first" };
+const SECOND: Who = { claude: "session-second" };
+
+describe("one session asks for its copy several times at once", () => {
+  it("p1: five calls at once all succeed and print the same folder", async () => {
+    for (let round = 0; round < ROUNDS; round++) {
+      const w = await world();
+      const folders = (await fiveAtOnce(w, FIRST)).map(printed);
+      expect(folders).toHaveLength(5);
+      expect(new Set(folders).size).toBe(1);
+    }
+  }, LIMIT);
+
+  it("p2: five calls at once leave exactly one copy on disk", async () => {
+    for (let round = 0; round < ROUNDS; round++) {
+      const w = await world();
+      const ran = await fiveAtOnce(w, FIRST);
+      for (const call of ran) expect(call.code, call.err).toBe(0);
+      expect(copies(w)).toHaveLength(1);
+    }
+  }, LIMIT);
+
+  it("p3: work committed in the first folder printed is accepted by cirak built, and the lane leaves Build", async () => {
+    for (let round = 0; round < ROUNDS; round++) {
+      const w = await world();
+      const folders = (await fiveAtOnce(w, FIRST)).map(printed);
+      const at = folders[0]!;
+      writeFileSync(join(at, "page.txt"), "page\n");
+      const work = commitAll(at, "Add the page");
+      const done = await built(w, FIRST, at);
+      expect(done.code, done.err).toBe(0);
+      expect((await laneOf(58))._tag).not.toBe("Build");
+      expect(git(w.clone, "rev-parse", laneRef(58))).toBe(work);
+      // All five shell commands of the builder landed where the work was done.
+      expect(new Set(folders)).toEqual(new Set([at]));
+    }
+  }, LIMIT);
+});
+
+describe("another child asks for the same step", () => {
+  it("p4: a second session gets a different, new folder", async () => {
+    const w = await world();
+    const first = await folderFor(w, FIRST);
+    writeFileSync(join(first, "half-done.txt"), "half\n");
+    writeFileSync(join(first, "tracked.txt"), "half\n");
+    const second = await folderFor(w, SECOND);
+    expect(second).not.toBe(first);
+    expect(existsSync(join(second, "half-done.txt"))).toBe(false);
+    expect(git(second, "status", "--porcelain")).toBe("");
+    expect(git(second, "rev-parse", "HEAD")).toBe(w.main);
+  }, LIMIT);
+
+  it("p5: the first session's report is refused as handed to a newer child, and the lane stays at Build", async () => {
+    const w = await world();
+    const first = await folderFor(w, FIRST);
+    await folderFor(w, SECOND);
+    writeFileSync(join(first, "page.txt"), "page\n");
+    commitAll(first, "Add the page");
+    const done = await built(w, FIRST, first);
+    expect(done.code).not.toBe(0);
+    expect(`${done.out}${done.err}`).toMatch(/newer child/);
+    expect((await laneOf(58))._tag).toBe("Build");
+  }, LIMIT);
+
+  it("p8: the first session asking again gets its own old folder, and the second session's copy stays the newest", async () => {
+    const w = await world();
+    const first = await folderFor(w, FIRST);
+    const second = await folderFor(w, SECOND);
+    expect(await folderFor(w, FIRST)).toBe(first);
+    expect(newerCopy(second)).toBeNull();
+    expect(newerCopy(first)).toBe(second);
+  }, LIMIT);
+
+  it("p10: a caller with neither session id gets a different folder each time", async () => {
+    const w = await world();
+    const one = await folderFor(w, {});
+    const two = await folderFor(w, {});
+    expect(two).not.toBe(one);
+  }, LIMIT);
+
+  it("p11: the same Claude session id with different Codex thread ids gets a folder for each", async () => {
+    const w = await world();
+    const one = await folderFor(w, { claude: "session-parent", codex: "thread-one" });
+    const two = await folderFor(w, { claude: "session-parent", codex: "thread-two" });
+    expect(two).not.toBe(one);
+  }, LIMIT);
+});
+
+describe("the same session asks for other work", () => {
+  it("p6: at Fix, a session with a Build copy gets a new folder at the lane's head", async () => {
+    const w = await world();
+    const build = await folderFor(w, FIRST);
+    writeFileSync(join(build, "page.txt"), "page\n");
+    commitAll(build, "Add the page");
+    const done = await built(w, FIRST, build);
+    expect(done.code, done.err).toBe(0);
+    const head = laneMovesOn(w, 58);
+    const lane = await advance(58, { _tag: "CaughtUp", sha: head }, { _tag: "ChecksFailed", sha: head, output: "the page is empty" });
+    expect(lane._tag).toBe("Fix");
+    const fix = await folderFor(w, FIRST, 58, "Fix");
+    expect(fix).not.toBe(build);
+    expect(git(fix, "rev-parse", "HEAD")).toBe(head);
+  }, LIMIT);
+
+  it("p7: the same step of another issue gets a new folder for that issue", async () => {
+    const w = await world();
+    const first = await folderFor(w, FIRST, 58);
+    const other = await folderFor(w, FIRST, 59);
+    expect(other).not.toBe(first);
+    expect(stepFolders(REPO, 58)).toEqual([first]);
+    expect(stepFolders(REPO, 59)).toEqual([other]);
+  }, LIMIT);
+
+  it("p9: at task 2 of a split plan, the session that built task 1 gets a new folder with task 1's saved commits", async () => {
+    const w = await world(TWO_TASKS);
+    const one = await folderFor(w, FIRST);
+    writeFileSync(join(one, "page.txt"), "page\n");
+    const work = commitAll(one, "Add the page");
+    const done = await built(w, FIRST, one);
+    expect(done.code, done.err).toBe(0);
+    const head = laneMovesOn(w, 58);
+    const lane = await advance(58, { _tag: "CaughtUp", sha: head }, { _tag: "ChecksPassed", sha: head }, { _tag: "ReviewPassed", sha: head });
+    expect(lane).toMatchObject({ _tag: "Build", task: 1 });
+    const two = await folderFor(w, FIRST);
+    expect(two).not.toBe(one);
+    expect(git(two, "rev-parse", "HEAD")).toBe(head);
+    expect(git(two, "rev-list", "HEAD").split("\n")).toContain(work);
+    expect(readFileSync(join(two, "page.txt"), "utf8")).toBe("page\n");
+  }, LIMIT);
+});
+
+describe("a session asks again in the middle of its work", () => {
+  it("p12: the same folder is printed and its uncommitted changes are still there", async () => {
+    const w = await world();
+    const at = await folderFor(w, FIRST);
+    writeFileSync(join(at, "tracked.txt"), "changed\n");
+    writeFileSync(join(at, "new.txt"), "new\n");
+    expect(await folderFor(w, FIRST)).toBe(at);
+    expect(readFileSync(join(at, "tracked.txt"), "utf8")).toBe("changed\n");
+    expect(readFileSync(join(at, "new.txt"), "utf8")).toBe("new\n");
+  }, LIMIT);
+});
