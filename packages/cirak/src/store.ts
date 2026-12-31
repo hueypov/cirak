@@ -26,12 +26,40 @@ export const Spend = Schema.Struct({
   /** The session the run used, so it can be found in the logs. */
   session: Schema.NullOr(Schema.String),
   usd: Schema.NullOr(Schema.Number),
+  /** Set on a resumed run whose `usd` is only what it added. Resumed rows from before this mark hold the session's total. */
+  own: Schema.optionalKey(Schema.Literal(true)),
   input: Schema.Number,
   cacheWrite: Schema.Number,
   cacheRead: Schema.Number,
   output: Schema.Number,
 });
 export type Spend = typeof Spend.Type;
+
+/** The highest total a session has reported so far. null: it has reported none. Pure. */
+export const highestOf = (before: number | null, total: number | null): number | null =>
+  before === null || total === null ? (before ?? total) : Math.max(before, total);
+
+/**
+ * What a resumed run added: the session's new total minus the highest before it, to a billionth of a dollar. A lower
+ * total stays as reported, so a price is never negative. Pure.
+ */
+export const addedTo = (before: number, total: number): number =>
+  total < before ? total : Math.round((total - before) * 1e9) / 1e9;
+
+/**
+ * The rows with each run's own price. A resumed row without the `own` mark holds its session's total, so what the
+ * earlier rows of the same session, step and model had reached is taken off. Where a price is unknown, it stays. Pure.
+ */
+const ownPrices = (rows: ReadonlyArray<Spend>): ReadonlyArray<Spend> => {
+  const highest = new Map<string, number>();
+  return rows.map((row) => {
+    if (row.own || row.session === null || row.usd === null) return row;
+    const key = JSON.stringify([row.session, row.step, row.model]);
+    const before = highest.get(key);
+    highest.set(key, Math.max(before ?? 0, row.usd));
+    return before === undefined ? row : { ...row, usd: addedTo(before, row.usd) };
+  });
+};
 
 const legacy = Symbol("rules for the unsaved prefix");
 /**
@@ -67,7 +95,7 @@ export class Store extends Context.Service<
     readonly append: (repo: Repo, issue: number, kept: Kept, event: Event, rules: Rules) => Effect.Effect<Kept, StoreError>;
     /** Keeps what one run spent. */
     readonly spend: (repo: Repo, issue: number, spend: Spend) => Effect.Effect<void, StoreError>;
-    /** Every run's spend on this issue, oldest first. */
+    /** Every run's spend on this issue, oldest first, each with its own price: old resumed rows are corrected here, not on the ledger. */
     readonly spent: (repo: Repo, issue: number) => Effect.Effect<ReadonlyArray<Spend>, StoreError>;
     /** Keeps the owner's rating of one finding. */
     readonly rate: (repo: Repo, rating: Rating) => Effect.Effect<void, StoreError>;
@@ -247,7 +275,7 @@ const make = Effect.gen(function* () {
     ).pipe(
       Effect.flatMap((entries) =>
         Effect.try({
-          try: () => entries.map((entry) => decodeSpend(entry.body)),
+          try: () => ownPrices(entries.map((entry) => decodeSpend(entry.body))),
           catch: (e) => new StoreError({ why: `the spend on the ledger does not read: ${e instanceof Error ? e.message : e}` }),
         }),
       ),
