@@ -11,7 +11,7 @@ import { writtenFiles } from "./tests.ts";
 import { mutantsForm, mutantsPrompt, mutateIn, readAnswered, spansOf } from "./mutation.ts";
 import { mutantText, placeIn } from "./mutant.ts";
 import { diagnosticOf, fileProblems, findingProperties, includedBy, loadBroke, readRun, readWritten, resultsOf, saidOf, SURPRISE_WORDS, writerForm, writerPrompt } from "./testwriter.ts";
-import { CLOSED_BY_OWNER, comparable, fileListOf, type OtherLane, OVERLAP_LIMIT, overlapText, PLAN_READY, plannedFilesIn, uncheckedText } from "./overlap.ts";
+import { CLOSED_BY_OWNER, comparable, dropListOf, fileListOf, type OtherLane, OVERLAP_LIMIT, overlapText, PLAN_READY, plannedFilesIn, RULES_DROPPED, uncheckedText } from "./overlap.ts";
 import { overviewOf } from "./overview.ts";
 import { addedLines } from "./exam.ts";
 import { checkHead, localAt, passedAt, reportRun } from "./local-checks.ts";
@@ -272,9 +272,9 @@ export const commentOf = (event: Event, lane: Lane): string => {
       case "ExamRedo":
         return `Rule changes sent back to their writer: ${event.note}${event.advice?.length ? `\n\nAdvice, not blocking:\n${numbered(event.advice, event.findings?.length ?? 0)}` : ""}`;
       case "ExamCut":
-        return `The owner dropped these rule changes: ${event.note}\n${event.drop.map((path) => `- ${path}`).join("\n")}\n\n${
+        return `${RULES_DROPPED} ${event.note}\n${event.drop.map((path) => `- ${path}`).join("\n")}\n\n${
           lane._tag === "Exam" ? "The writer writes the others again." : `No rule change is left. ${lane._tag === "Tests" ? "Writing a test for each property first." : "Building."}`
-        }`;
+        }\n\n${dropListOf(event.drop)}`;
       case "ExamCaughtUp":
         return `Took main into the rule changes at ${short(event.sha)}; the files you said yes to are unchanged.`;
       case "ExamMerged":
@@ -1618,7 +1618,7 @@ const overlapOf = (t: Target, events: ReadonlyArray<Event>): Effect.Effect<strin
       ({ number, assignees }) =>
         inTime(forge.issue(t.repo, number)).pipe(
           Effect.match({
-            onSuccess: (info): OtherLane => ({ number, assignees, files: plannedFilesIn(info.comments ?? []) }),
+            onSuccess: (info): OtherLane => ({ number, assignees, ...plannedFilesIn(info.comments ?? []) }),
             onFailure: ({ why }): OtherLane => ({ number, assignees, unread: why }),
           }),
         ),

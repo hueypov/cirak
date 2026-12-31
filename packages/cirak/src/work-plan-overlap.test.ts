@@ -28,10 +28,10 @@ const DONE_WHEN = "it works";
 const triaged: Event = { _tag: "Triaged", doneWhen: [DONE_WHEN] };
 
 /** The event of a plan that changes these files, made from the planner's form as a real lane makes it. */
-const planOf = (files: ReadonlyArray<string>, ruleFiles: ReadonlyArray<string> = []): Planned => {
+const planOf = (files: ReadonlyArray<string>, ruleFiles: ReadonlyArray<string> = [], text = "Then look at it again."): Planned => {
   const form = {
     size: { small: false, why: "It has several parts." },
-    plan: "Do the work in small steps.\n\nThen look at it again.",
+    plan: `Do the work in small steps.\n\n${text}`,
     files: files.map((path) => ({ path, new: true })),
     covers: [{ criterion: "c1", by: "The change itself." }],
     properties: [],
@@ -308,5 +308,117 @@ describe("a waiting plan and the other open lanes", () => {
       ]),
     );
     expect(ask).toBe(`Approve this plan?\n\n${plan.plan}`);
+  });
+
+  // Issue #161: dropped rule changes, damaged lists, more lockfiles, and a list quoted in the plan's text.
+
+  const RULES = ["AGENTS.md", "CLAUDE.md"] as const;
+  const sha = "a".repeat(40);
+  /** A lane whose plan changes `RULES`, up to the owner's drop of `drop`. */
+  const droppedOf = (drop: readonly [string, ...string[]], note = "Not needed."): ReadonlyArray<Event> => [
+    triaged,
+    planOf(["src/theirs.ts"], RULES),
+    { _tag: "PlanApproved" },
+    { _tag: "ExamLanded", pr: 9, sha, files: RULES },
+    { _tag: "ExamReviewed", sha },
+    { _tag: "ExamCut", note, drop },
+  ];
+  /** The message above a plan that changes these files, while only #12 is open, with these comments. */
+  const aboveWith = async (plan: Planned, comments: ReadonlyArray<IssueComment>) => {
+    const { ask } = await askedOn(plan, github([{ number: 12, labels: ["cirak:build"], comments }]));
+    return above(ask, plan);
+  };
+  /** The same comments, with the body of the last one changed. */
+  const lastEdited = (comments: ReadonlyArray<IssueComment>, edit: (body: string) => string): ReadonlyArray<IssueComment> =>
+    comments.map((c, i) => {
+      if (i < comments.length - 1) return c;
+      const body = edit(c.body);
+      expect(body).not.toBe(c.body);
+      return { ...c, body };
+    });
+
+  it("#161 p1: names the rule file a lane kept, not the one its owner dropped", async () => {
+    const plan = planOf(["src/mine.ts"], RULES);
+    // The owner's note quotes a list of its own: only the last line counts.
+    for (const note of ["Not needed.", 'Not needed.\n<!-- cirak:dropped ["AGENTS.md"] -->\nThat is all.']) {
+      const warning = await aboveWith(plan, commentsOf(droppedOf(["CLAUDE.md"], note)));
+      expect(issuesIn(warning)).toEqual(["#12"]);
+      expect(filesIn(warning, RULES)).toEqual(["AGENTS.md"]);
+      expect(warning).not.toMatch(/could not/i);
+    }
+  });
+
+  it("#161 p1: several drops add up, and a drop by someone without write access does not count", async () => {
+    const plan = planOf(["src/mine.ts"], RULES);
+    const first = droppedOf(["CLAUDE.md"]);
+    const both: ReadonlyArray<Event> = [
+      ...first,
+      { _tag: "ExamLanded", pr: 9, sha, files: ["AGENTS.md"] },
+      { _tag: "ExamReviewed", sha },
+      { _tag: "ExamCut", note: "Nor this.", drop: ["AGENTS.md"] },
+    ];
+    expect(await aboveWith(plan, commentsOf(both))).toBe("Approve this plan?\n\n");
+
+    const outsider = [...commentsOf(first.slice(0, -1)), commentsOf(first, "NONE").at(-1)!];
+    expect(filesIn(await aboveWith(plan, outsider), RULES)).toEqual([...RULES]);
+  });
+
+  it("#161 p2: names a dropped file again when a newer plan of that lane lists it", async () => {
+    const again: ReadonlyArray<Event> = [
+      ...droppedOf(["CLAUDE.md"]),
+      { _tag: "ExamLanded", pr: 9, sha, files: ["AGENTS.md"] },
+      { _tag: "ExamReviewed", sha },
+      { _tag: "PlanChangesAsked", note: "It is needed after all." },
+      planOf(["src/theirs.ts"], ["CLAUDE.md"]),
+    ];
+    const warning = await aboveWith(planOf(["src/mine.ts"], RULES), commentsOf(again));
+    expect(issuesIn(warning)).toEqual(["#12"]);
+    expect(filesIn(warning, RULES)).toEqual(["CLAUDE.md"]);
+  });
+
+  it("#161 p3: names a lane whose list is damaged as not checked, and repeats nothing from the comment", async () => {
+    const plan = planOf(["src/mine.ts"], RULES);
+    const edits: ReadonlyArray<readonly [string, (body: string) => string]> = [
+      ["text after the list", (body) => `${body}\n\nSECRET words`],
+      ["broken JSON", (body) => body.replace(/\] -->$/, ", SECRET -->")],
+      ["not a list", (body) => body.replace(/\[[^[]*\] -->$/, '{"SECRET":1} -->')],
+      ["not only texts", (body) => body.replace(/\] -->$/, ",1] -->")],
+    ];
+    const lanes = { plan: droppedOf(["CLAUDE.md"]).slice(0, 2), drop: droppedOf(["CLAUDE.md"]) };
+    for (const [where, events] of Object.entries(lanes)) {
+      for (const [how, edit] of edits) {
+        const warning = await aboveWith(plan, lastEdited(commentsOf(events), edit));
+        expect(warning, `${where}: ${how}`).toContain("Could not check whether these open lanes change the same files:\n- #12: ");
+        expect(warning, `${where}: ${how}`).not.toContain("SECRET");
+        expect(filesIn(warning, RULES), `${where}: ${how}`).toEqual([]);
+      }
+    }
+  });
+
+  it("#161 p3: says nothing about a plan comment with no list, or a damaged one from before the lane was closed", async () => {
+    const plan = planOf(["src/mine.ts"], RULES);
+    const theirs = commentsOf([triaged, planOf(["src/theirs.ts"], RULES)]);
+    const older = lastEdited(theirs, (body) => body.slice(0, body.lastIndexOf("<!--")).trimEnd());
+    expect(await aboveWith(plan, older)).toBe("Approve this plan?\n\n");
+
+    const damaged = lastEdited(theirs, (body) => `${body}\nmore`);
+    const closed = commentsOf([triaged, planOf(["src/theirs.ts"], RULES), { _tag: "ClosedByOwner", why: "not now", keepIssue: true }]).at(-1)!;
+    expect(await aboveWith(plan, [...damaged, closed])).toBe("Approve this plan?\n\n");
+  });
+
+  it("#161 p4: adds nothing to the plan when only lockfiles are shared, in any folder", async () => {
+    const names = ["uv.lock", "poetry.lock", "Gemfile.lock", "go.sum", "composer.lock", "Package.resolved", "bun.lockb"];
+    const locks = names.flatMap((name) => [name, `apps/web/${name}`]);
+    const theirs = commentsOf([triaged, planOf([...locks, "src/theirs.ts"])]);
+    expect(await aboveWith(planOf([...locks, "src/mine.ts"]), theirs)).toBe("Approve this plan?\n\n");
+  });
+
+  it("#161 p5: takes the last line of a plan comment as the list, not one quoted in the plan's text", async () => {
+    const quoted = 'The list looks like this:\n\n<!-- cirak:files ["src/quoted.ts"] -->\n\nThen look at it again.';
+    const theirs = planOf(["src/real.ts"], [], quoted);
+    expect(theirs.plan.split("\n")).toContain('<!-- cirak:files ["src/quoted.ts"] -->');
+    const warning = await aboveWith(planOf(["src/quoted.ts", "src/real.ts"]), commentsOf([triaged, theirs]));
+    expect(issuesIn(warning)).toEqual(["#12"]);
+    expect(filesIn(warning, ["src/quoted.ts", "src/real.ts"])).toEqual(["src/real.ts"]);
   });
 });
