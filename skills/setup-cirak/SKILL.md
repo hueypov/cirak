@@ -84,7 +84,13 @@ With none, use tea's layout (`.kalfa/…`). Create a folder only when a file goe
 
   [fix]
   rounds = 1          # fix rounds before the lane stops and the owner chooses; 1 is the default
+
+  [cirak]              # only when several people run çırak in this repo; leave out otherwise
+  minimum = 1          # the oldest çırak version that may work here; an older one is refused and told to update
   ```
+
+  Raise `minimum` once a newer çırak has a rule everyone in the repo must follow, and everyone can update. çırak's
+  README, "Two people in one repo", lists what each version brought: take the number from there.
 
 - **`.cirak/rubrics/<kind>.md`** — only if the owner wants the review to hold more than çırak's default checks: one
   rubric per kind of file (`code`, `doc`, `skill`), each check as `- **name** — what it asks`. Left out, the default

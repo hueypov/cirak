@@ -7,9 +7,16 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { Schema } from "effect";
+import { Option, Schema } from "effect";
 import { parse } from "smol-toml";
 import type { Rules } from "./lane.ts";
+
+/**
+ * This çırak's version: a plain whole number, which a repo's `[cirak] minimum` is compared with. Raise it by one when you
+ * change behaviour that people in one repo rely on each other to have, and add a line to the README's list of versions
+ * ("Two people in one repo"). 1: has this check, and claims the issue at a start.
+ */
+export const CIRAK_VERSION: number = 1;
 
 /** The steps an agent runs, and the operator that relays them. */
 /** `tests`: the test writer, run lean (tea's test_writer): it writes tests for the plan's properties and answers mutants. */
@@ -35,8 +42,12 @@ const Agent = Schema.Struct({
 const GithubChecks = Schema.Literals(["every", "required", "none"]);
 export type GithubChecks = typeof GithubChecks.Type;
 
+/** `minimum`: the oldest çırak the repo accepts. `decodeText` checks it, so it is not part of `Config`. */
+const Cirak = Schema.Struct({ minimum: Schema.optionalKey(Schema.Int.pipe(Schema.check(Schema.isGreaterThan(0)))) });
+
 /** One file's shape: every key optional, none unknown. */
 const File = Schema.Struct({
+  cirak: Schema.optionalKey(Cirak),
   git: Schema.optionalKey(Schema.Struct({ prefix: Schema.optionalKey(Schema.String) })),
   agents: Schema.optionalKey(
     Schema.Struct(Object.fromEntries(AGENT_STEPS.map((step) => [step, Schema.optionalKey(Agent)])) as {
@@ -167,9 +178,23 @@ export const repoFile = (root: string) => join(root, ".cirak.toml");
 
 const decodeFile = Schema.decodeUnknownSync(File);
 
+/** Reads only `[cirak] minimum`, past any key this çırak does not know. None: not set, or not valid, which `decodeFile` refuses. */
+const decodeMinimum = Schema.decodeUnknownOption(Schema.Struct({ cirak: Cirak }));
+
+const refuseOlder = (parsed: unknown): void => {
+  const minimum = Option.getOrUndefined(decodeMinimum(parsed))?.cirak.minimum;
+  if (minimum !== undefined && minimum > CIRAK_VERSION)
+    throw new ConfigError(
+      `needs çırak version ${minimum} or newer, and this one is ${CIRAK_VERSION}. Update it: run \`git pull\` and \`pnpm install\` in your çırak folder, then try again.`,
+    );
+};
+
 const decodeText = (text: string, label: string): File => {
   try {
-    return decodeFile(parse(text), strict);
+    const parsed = parse(text);
+    // Before the strict decode: a repo that needs a newer çırak may also use keys only that one knows.
+    refuseOlder(parsed);
+    return decodeFile(parsed, strict);
   } catch (error) {
     throw new ConfigError(`${label}: ${error instanceof Error ? error.message : String(error)}`);
   }
