@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -7,6 +7,7 @@ import { Effect } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { defaults, rulesOf } from "./config.ts";
 import { newerCopy } from "./guard.ts";
+import type { Repo } from "./forge.ts";
 import type { Event } from "./lane.ts";
 import { laneRef, stepFolders } from "./local.ts";
 import { layer as storeLayer, Store } from "./store.ts";
@@ -17,17 +18,20 @@ const BIN = fileURLToPath(new URL("./bin.ts", import.meta.url));
 const REPO = { owner: "acme", name: "web" };
 const RULES = rulesOf(defaults);
 const LIMIT = 120_000;
+/** When a `cirak` call is stopped: well before the 120 seconds a call waits for the copies' lock. */
+const DEADLINE = 40_000;
 /** Fresh homes for the tests about calls at once: a race may not show every time. */
 const ROUNDS = 3;
 
-/** GitHub's API as a preload script: the repo, and a place for comments and labels. */
+/** GitHub's API as a preload script: acme's repos, and a place for comments and labels. */
 const GITHUB = `
 const json = (value, status = 200) =>
   new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
 globalThis.fetch = async (input, init) => {
   const url = new URL(typeof input === "string" ? input : (input.url ?? String(input)));
   const method = init?.method ?? input.method ?? "GET";
-  if (url.pathname === "/repos/acme/web") return json({ full_name: "acme/web", default_branch: "main" });
+  const repo = /^\\/repos\\/(acme\\/(?:web|api))$/.exec(url.pathname);
+  if (repo !== null) return json({ full_name: repo[1], default_branch: "main" });
   if (url.pathname.endsWith("/comments") && method === "POST")
     return json({ id: 1, html_url: "https://github.com/acme/web/issues/58#issuecomment-1" }, 201);
   if (url.pathname.endsWith("/labels")) return json(method === "POST" ? [{ name: "cirak" }] : []);
@@ -68,16 +72,18 @@ afterEach(() => {
 
 type World = { readonly dir: string; readonly home: string; readonly clone: string; readonly main: string; readonly report: string };
 
-/** Moves a lane by `events` on the real ledger of the world made last. Answers the lane. */
-const advance = (issue: number, ...events: ReadonlyArray<Event>) =>
+/** Moves a lane of `repo` by `events` on the real ledger of the world made last. Answers the lane. */
+const advanceIn = (repo: Repo, issue: number, ...events: ReadonlyArray<Event>) =>
   Effect.runPromise(
     Effect.gen(function* () {
       const store = yield* Store;
-      let kept = yield* store.read(REPO, issue, RULES);
-      for (const event of events) kept = yield* store.append(REPO, issue, kept, event, RULES);
+      let kept = yield* store.read(repo, issue, RULES);
+      for (const event of events) kept = yield* store.append(repo, issue, kept, event, RULES);
       return kept.lane;
     }).pipe(Effect.provide(storeLayer)),
   );
+
+const advance = (issue: number, ...events: ReadonlyArray<Event>) => advanceIn(REPO, issue, ...events);
 
 const laneOf = (issue: number) => advance(issue);
 
@@ -124,7 +130,7 @@ const world = async (plan: Event = ONE_TASK): Promise<World> => {
 type Who = { readonly claude?: string; readonly codex?: string };
 type Ran = { readonly code: number | null; readonly out: string; readonly err: string };
 
-/** Runs `cirak` as a process of its own, called by `who`. */
+/** Runs `cirak` as a process of its own, called by `who`. It is stopped at the deadline, and then has no exit code. */
 const cirak = (w: World, who: Who, cwd: string, ...args: ReadonlyArray<string>) =>
   new Promise<Ran>((resolve, reject) => {
     const env: NodeJS.ProcessEnv = {
@@ -137,7 +143,13 @@ const cirak = (w: World, who: Who, cwd: string, ...args: ReadonlyArray<string>) 
       ...(who.claude !== undefined && { CLAUDE_CODE_SESSION_ID: who.claude }),
       ...(who.codex !== undefined && { CODEX_THREAD_ID: who.codex }),
     };
-    const child = spawn(process.execPath, [BIN, ...args], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(process.execPath, [BIN, ...args], {
+      cwd,
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: DEADLINE,
+      killSignal: "SIGKILL",
+    });
     let out = "";
     let err = "";
     child.stdout.setEncoding("utf8").on("data", (text: string) => (out += text));
@@ -324,5 +336,121 @@ describe("a session asks again in the middle of its work", () => {
     expect(await folderFor(w, FIRST)).toBe(at);
     expect(readFileSync(join(at, "tracked.txt"), "utf8")).toBe("changed\n");
     expect(readFileSync(join(at, "new.txt"), "utf8")).toBe("new\n");
+  }, LIMIT);
+});
+
+const API: Repo = { owner: "acme", name: "api" };
+
+/** A second project, acme/api, in the same çırak home, with issue 58 at Build. Answers its clone. */
+const secondProject = async (w: World): Promise<string> => {
+  const origin = join(w.dir, "github.com", "acme", "api.git");
+  const clone = join(w.dir, "project-api");
+  git(w.dir, "clone", "-q", "--bare", join(w.dir, "github.com", "acme", "web.git"), origin);
+  git(w.dir, "clone", "-q", origin, clone);
+  await advanceIn(API, 58, { _tag: "Triaged", doneWhen: ["the page is there"] }, ONE_TASK, { _tag: "PlanApproved" });
+  return clone;
+};
+
+const script = (path: string, ...lines: ReadonlyArray<string>) => {
+  writeFileSync(path, ["#!/bin/sh", ...lines, ""].join("\n"));
+  chmodSync(path, 0o755);
+};
+
+/** Shell lines that say they are held, then wait for the release. They also end when the world's folder is gone. */
+const holdHere = (w: World) => [
+  `: > '${w.dir}/held'`,
+  `while [ -d '${w.dir}' ] && [ ! -e '${w.dir}/release' ]; do sleep 0.05; done`,
+];
+
+/** The fetch of a `cirak workspace` call that is for its copy. The first one reads the committed settings. */
+const FOR_THE_COPY = 2;
+
+/** Holds the second fetch from the project's origin, and lets every other one through. */
+const holdSecondFetch = (w: World) => {
+  const pack = join(w.dir, "upload-pack");
+  script(
+    pack,
+    `echo x >> '${w.dir}/fetches'`,
+    `if [ "$(grep -c x '${w.dir}/fetches')" -eq ${FOR_THE_COPY} ]; then`,
+    ...holdHere(w),
+    "fi",
+    'exec git-upload-pack "$@"',
+  );
+  git(w.clone, "config", "remote.origin.uploadpack", pack);
+};
+
+const fetches = (w: World) => readFileSync(join(w.dir, "fetches"), "utf8").trim().split("\n").length;
+
+/** Holds the next copy of the project halfway: its files are there, and it is not marked as anyone's yet. */
+const holdCopy = (w: World) => script(join(w.clone, ".git", "hooks", "post-checkout"), ...holdHere(w));
+
+/** Starts `call`, waits until it is held, and runs `meanwhile`, which must end first. Then releases the call and answers it. */
+const whileHeld = async (w: World, call: () => Promise<Ran>, meanwhile: () => Promise<void>): Promise<Ran> => {
+  let ended = false;
+  const held = call().finally(() => (ended = true));
+  try {
+    while (!ended && !existsSync(join(w.dir, "held"))) await new Promise((next) => setTimeout(next, 20));
+    expect(ended, "the call ended without being held").toBe(false);
+    await meanwhile();
+    expect(ended, "the held call ended too early").toBe(false);
+  } finally {
+    writeFileSync(join(w.dir, "release"), "");
+    await held;
+  }
+  return held;
+};
+
+describe("another lane's call hangs (#153)", () => {
+  it("p13: a fetch held in one project does not stop a copy in another project", async () => {
+    const w = await world();
+    const api = await secondProject(w);
+    holdSecondFetch(w);
+    const held = await whileHeld(w, () => ask(w, FIRST), async () => {
+      const at = printed(await cirak(w, SECOND, api, "workspace", "--repo", "acme/api", "--issue", "58", "--step", "Build"));
+      expect(stepFolders(API, 58)).toEqual([at]);
+      expect(stepFolders(REPO, 58)).toEqual([]);
+    });
+    expect(stepFolders(REPO, 58)).toEqual([printed(held)]);
+    // The fetch held was the call's last, the one for its copy.
+    expect(fetches(w)).toBe(FOR_THE_COPY);
+  }, LIMIT);
+
+  it("p14: a fetch held for one issue does not stop a copy for another issue of the same project", async () => {
+    const w = await world();
+    holdSecondFetch(w);
+    const held = await whileHeld(w, () => ask(w, FIRST, 58), async () => {
+      const at = await folderFor(w, SECOND, 59);
+      expect(stepFolders(REPO, 59)).toEqual([at]);
+      expect(stepFolders(REPO, 58)).toEqual([]);
+    });
+    expect(stepFolders(REPO, 58)).toEqual([printed(held)]);
+    expect(fetches(w)).toBe(2 * FOR_THE_COPY);
+  }, LIMIT);
+
+  it("p15: a session gets its own copy back while another lane's copy is held halfway", async () => {
+    const w = await world();
+    const own = await folderFor(w, FIRST, 58);
+    holdCopy(w);
+    const held = await whileHeld(w, () => ask(w, SECOND, 59), async () => {
+      expect(await folderFor(w, FIRST, 58)).toBe(own);
+    });
+    expect(stepFolders(REPO, 59)).toEqual([printed(held)]);
+  }, LIMIT);
+});
+
+describe("the default branch has just moved (#153)", () => {
+  it("p16: five calls at once all succeed and print the only copy on disk, at the new tip", async () => {
+    for (let round = 0; round < ROUNDS; round++) {
+      const w = await world();
+      const seed = join(w.dir, "seed");
+      writeFileSync(join(seed, "tracked.txt"), "moved\n");
+      const moved = commitAll(seed, "Move main");
+      git(seed, "push", "-q", join(w.dir, "github.com", "acme", "web.git"), "main");
+      const folders = (await fiveAtOnce(w, FIRST)).map(printed);
+      expect(folders).toHaveLength(5);
+      expect(copies(w)).toEqual([...new Set(folders)]);
+      expect(copies(w)).toHaveLength(1);
+      expect(git(folders[0]!, "rev-parse", "HEAD")).toBe(moved);
+    }
   }, LIMIT);
 });
