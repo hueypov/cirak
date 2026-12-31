@@ -13,7 +13,8 @@
  *   cirak status --issue N                   the lane and its history (JSON)
  *   cirak check --pr N                       run the repo's checks at a PR's head, no lane
  *   cirak config                             the settings in force here, and the files they came from
- *   cirak workspace --issue N --step S       a fresh worktree for one agent step; prints its path, and guards a Claude caller there
+ *   cirak workspace --issue N --step S       the worktree for one agent step; prints its path, and guards the calling agent there.
+ *                                            One session keeps its copy: asking again prints the same path
  *   cirak built --issue N --report-file F    the builder is done: save its commits on the lane, keep Built
  *   cirak fixed --issue N --report-file F    the fixer is done: save it on the lane (push, once the PR is open), keep Fixed
  *   cirak operator --issue N                 the operator's T3 target and its fixed prompt (JSON)
@@ -34,7 +35,7 @@ import { switchCiByPr } from "./ci-pr.ts";
 import { switchCi } from "./ci-settings.ts";
 import { checkHead, localAt } from "./local-checks.ts";
 import { checkPr, waitFor } from "./check.ts";
-import { guard, handedOn, newerCopy } from "./guard.ts";
+import { callerOf, guard, handedOn, newerCopy } from "./guard.ts";
 import { stopLeftIn } from "./strays.ts";
 import { committed, type Place, workspace } from "./local.ts";
 import { type GithubChecks, load, loadCommitted, targetOf } from "./config.ts";
@@ -365,8 +366,10 @@ const work = Command.make(
           : lane._tag === "Build" && (lane.task > 0 || lane.brief.tests !== null)
             ? { _tag: "Lane", home: { ...home, published: false } }
             : { _tag: "Default" };
+      const caller = callerOf(process.env);
+      const asker = caller === null ? undefined : { caller, turn: kept.events.length };
       const path = yield* Effect.try({
-        try: () => workspace(t.root, t.repo, issue, step, place),
+        try: () => workspace(t.root, t.repo, issue, step, place, asker),
         catch: (e) => new UsageError({ why: e instanceof Error ? e.message : String(e) }),
       });
       // The child is guarded in its copy from here on (./guard.ts), by its agent's session id.

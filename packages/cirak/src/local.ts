@@ -7,11 +7,12 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import type { Repo } from "./forge.ts";
+import { DatabaseSync } from "node:sqlite";
+import { type Repo, repoText } from "./forge.ts";
 import { unguardGone } from "./guard.ts";
 import { isDraft, numberedAs } from "./record.ts";
 import { stopLeftIn } from "./strays.ts";
-import { workRoot } from "./home.ts";
+import { home as cirakHome, workRoot } from "./home.ts";
 import { dropXcodeBuilds } from "./xcode.ts";
 
 export class GitError extends Error {
@@ -354,17 +355,66 @@ export type Place =
 
 const stemOf = (repo: Repo, issue: number) => `${repo.owner}-${repo.name}-${issue}-`;
 
-/** A fresh worktree for one agent step, detached at the default branch's tip, the lane's head, or one commit. Answers its path. */
-export const workspace = (root: string, repo: Repo, issue: number, step: string, place: Place): string => {
+/** Who asks for a copy: the agent session (`callerOf`, ./guard.ts), and how many events the lane had kept by then. */
+export type Asker = { readonly caller: string; readonly turn: number };
+
+/** The key, in the config git keeps for one copy, that holds who asked for it. It goes away with the copy. */
+const ASKED_BY = "cirak.askedBy";
+
+/** How long a call waits for the copies' lock, in milliseconds: longer than another call's slow fetch. */
+const LOCK_MS = 120_000;
+
+/** SQLite's code for a lock that another connection holds. */
+const SQLITE_BUSY = 5;
+
+/**
+ * Runs `use` while no other process makes a copy. The lock is a write transaction on a SQLite file that holds nothing,
+ * so the system frees it when its process dies, however it dies.
+ */
+const oneAtATime = <A>(use: () => A): A => {
+  const db = new DatabaseSync(join(cirakHome(), "workspace-lock.db"), { timeout: LOCK_MS });
+  try {
+    try {
+      db.exec("BEGIN IMMEDIATE");
+    } catch (e) {
+      if ((e as { readonly errcode?: number }).errcode !== SQLITE_BUSY) throw e;
+      throw new GitError(`other cirak calls have been making copies for ${LOCK_MS / 1000} seconds: run this again once they are done`);
+    }
+    return use();
+  } finally {
+    db.close();
+  }
+};
+
+/**
+ * The worktree for one agent step, detached at the default branch's tip, the lane's head, or one commit. Answers its
+ * path. One session keeps its copy: when `asker` already has one for this step, at the same turn of the lane, that one
+ * is answered and nothing in it changes, also when a newer child has a newer copy. Any other asker, and a call that
+ * names none, gets a fresh copy, which is then the step's newest.
+ */
+export const workspace = (root: string, repo: Repo, issue: number, step: string, place: Place, asker?: Asker): string => {
   mkdirSync(workRoot(), { recursive: true });
   const stem = `${stemOf(repo, issue)}${step.toLowerCase()}-`;
-  const n = readdirSync(workRoot()).filter((name) => name.startsWith(stem)).length + 1;
-  const at = join(workRoot(), `${stem}${n}`);
-  const commit = place._tag === "Lane" ? tipOf(root, place.home) : place._tag === "At" ? place.sha : fetchBase(root);
-  must(root, "worktree", "add", "--detach", "--quiet", at, commit);
-  guard(root, at);
-  // The step is this copy's now: what still runs in its older copies is a child that was handed on.
-  stopLeftIn(Array.from({ length: n - 1 }, (_, i) => join(workRoot(), `${stem}${i + 1}`)));
+  // One value, written at once. It names the repo too: `a-b/c` and `a/b-c` have the same folder names.
+  const askedBy = asker === undefined ? null : `${repoText(repo)} ${asker.caller} turn=${asker.turn}`;
+  const { at, older } = oneAtATime(() => {
+    const own =
+      askedBy === null
+        ? undefined
+        : stepFolders(repo, issue).find(
+            (copy) => basename(copy).startsWith(stem) && git(copy, "config", "--worktree", "--get", ASKED_BY).stdout.trim() === askedBy,
+          );
+    if (own !== undefined) return { at: own, older: [] };
+    const n = readdirSync(workRoot()).filter((name) => name.startsWith(stem)).length + 1;
+    const fresh = join(workRoot(), `${stem}${n}`);
+    const commit = place._tag === "Lane" ? tipOf(root, place.home) : place._tag === "At" ? place.sha : fetchBase(root);
+    must(root, "worktree", "add", "--detach", "--quiet", fresh, commit);
+    guard(root, fresh);
+    if (askedBy !== null) must(fresh, "config", "--worktree", ASKED_BY, askedBy);
+    return { at: fresh, older: Array.from({ length: n - 1 }, (_, i) => join(workRoot(), `${stem}${i + 1}`)) };
+  });
+  // The step is the fresh copy's now: what still runs in its older copies is a child that was handed on.
+  stopLeftIn(older);
   return at;
 };
 
