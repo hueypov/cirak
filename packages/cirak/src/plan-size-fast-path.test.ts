@@ -71,7 +71,7 @@ const triaged: Event = { _tag: "Triaged", doneWhen };
 it("p7: a small plan with a rule change, two tasks or six properties is refused, and the message says which limit", () => {
   const over = {
     rule: { exam: [{ path: "AGENTS.md", change: "say how codes are read", why: "the reader needs it" }] },
-    tasks: { tasks: [{ title: "Codes", criteria: ["c1"], files: ["src/models.ts"] }, { title: "Words", criteria: ["c2"], files: ["src/words.ts"] }] },
+    tasks: { properties: properties(2).map((p, i) => ({ ...p, task: i + 1 })), tasks: [{ title: "Codes", criteria: ["c1"], files: ["src/models.ts"] }, { title: "Words", criteria: ["c2"], files: ["src/words.ts"] }] },
     properties: { properties: properties(6) },
   };
   const refusals = Object.values(over).map((o) => {

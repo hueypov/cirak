@@ -184,6 +184,7 @@ describe("eventOfPlan", () => {
     expect("event" in one && "tasks" in one.event).toBe(false);
     const two = plan({
       ...good,
+      properties: good.properties.map((p, i) => ({ ...p, task: i + 1 })),
       tasks: [
         { title: "Model", criteria: ["c1"], files: ["App/Models.swift"] },
         { title: "Tests", criteria: ["c2"], files: ["./Tests/ModelsTests.swift"] },
