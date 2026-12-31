@@ -29,13 +29,17 @@ const record = (repo: Repo, issue: number, step: string, events: ReadonlyArray<s
 
 const DEVIATIONS = `A deviation is anything you did that the plan did not say: a file it did not name, a different approach, a step you skipped, a test you could not write. List every one, with why; the reviewer reads them first. None: an empty list.`;
 
+/** What a builder or fixer does when code refuses its result. On a taken issue it stops: a Stuck would park a lane that should stay at its step. */
+const REFUSED =
+  "If it refuses, do what it says and run it again. One exception: if the refusal says the issue now belongs to someone else, stop. Do not run it again, record nothing (no Stuck either), and end your turn.";
+
 /** What a fixer does once its fix is committed: report, then hand it to code. */
 const fixedLine = (repo: Repo, issue: number) =>
   `Do not push. When it is committed, write a report file outside the repo (for example \`/tmp/cirak-${issue}-fix.json\`):
   ${REPORT_SHAPE}
 The summary is what you fixed; deviations are where the fix left the plan (often none). Then run
   \`cirak fixed --repo ${repoText(repo)} --issue ${issue} --report-file <that file>\`
-which saves it on the lane (and pushes it, once the PR is open). If it refuses, do what it says and run it again.`;
+which saves it on the lane (and pushes it, once the PR is open). ${REFUSED}`;
 
 type BuildLane = PromptLane<"Build">;
 
@@ -154,7 +158,7 @@ export const briefOf = (
 ${DEVIATIONS}
 Then run
   \`cirak built --repo ${repoText(repo)} --issue ${issue} --report-file <that file>\`
-It saves your commits on the lane. If it refuses, do what it says and run it again.
+It saves your commits on the lane. ${REFUSED}
 
 If you cannot finish, instead: ${r([])}`,
         decisions,

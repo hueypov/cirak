@@ -5,7 +5,7 @@
 import { Cause, Effect, Fiber } from "effect";
 import { CODE_TTL, claimOf, holds, isOwn, lostWhy, WAIT_TTL } from "./lock.ts";
 import { type Guard, guarded, once } from "./writes.ts";
-import { mustRead, namesOf, type NotOurs, sameLogin, stillOurs, unlessTaken } from "./takeover.ts";
+import { mustRead, namesOf, type NotOurs, type Reader, sameLogin, stillOurs, unlessTaken } from "./takeover.ts";
 import { type AgentLane, briefOf, followUpOf } from "./briefs.ts";
 import { checkAt, type Retried, retriedOf, testsAt, testsIn, waitFor, withCopy } from "./check.ts";
 import { writtenFiles } from "./tests.ts";
@@ -612,8 +612,8 @@ const tryOr = <A>(f: () => A) =>
   Effect.yieldNow.pipe(Effect.andThen(Effect.try({ try: f, catch: (e) => (e instanceof Error ? e.message : String(e)) })));
 
 /**
- * What a step that pushes or merges leaves when it could not: the lane stops, with why. A taken issue (`NotOurs`) is no
- * such stop: it passes through, so the command is refused and the lane stays at its step.
+ * What a step that pushes, merges or reviews the rule changes leaves when it could not: the lane stops, with why. A
+ * taken issue (`NotOurs`) is no such stop: it passes through, so the command is refused and the lane stays at its step.
  */
 const orStuck = (reason: (why: string) => string) =>
   Effect.catch((e: string | NotOurs) => (typeof e === "string" ? Effect.succeed({ _tag: "Stuck", reason: reason(e) } satisfies Event) : Effect.fail(e)));
@@ -624,11 +624,11 @@ const orKeepHere = <R>(t: Target, sha: string, check: Effect.Effect<void, string
 
 /**
  * Saves `sha` on the lane. With a PR open that pushes it, so the issue must still be ours; if it is not, the commit is
- * kept on this machine only.
+ * kept on this machine only. `reader`: who reads that refusal.
  */
-const saveOurs = (t: Target, home: LaneHome, sha: string, save: typeof saveLane = saveLane) =>
+const saveOurs = (t: Target, home: LaneHome, sha: string, save: typeof saveLane = saveLane, reader: Reader = "owner") =>
   Effect.gen(function* () {
-    if (home.published) yield* orKeepHere(t, sha, stillOurs(t));
+    if (home.published) yield* orKeepHere(t, sha, stillOurs(t, reader));
     yield* tryOr(() => save(t.root, home, sha));
   });
 
@@ -790,18 +790,36 @@ const passedClean = (events: ReadonlyArray<Event>, sha: string, config: Config):
       covers(e.covered, config),
   );
 
+/** `forge`, whose status post asks `guard` first and sends nothing when it refuses. */
+const guardedStatus = (forge: Forge["Service"], guard: Guard) =>
+  Effect.gen(function* () {
+    const { postStatus } = forge;
+    if (!postStatus) return forge;
+    const context = yield* Effect.context<Store | Forge>();
+    const ask = guard.pipe(
+      Effect.provide(context),
+      Effect.mapError((e) => new ForgeError({ operation: "postStatus", why: e.why })),
+    );
+    return Forge.of({ ...forge, postStatus: (...args) => ask.pipe(Effect.andThen(postStatus(...args))) });
+  });
+
 /**
  * Watches the local checks joined with the GitHub checks that count. With no `[checks] github`, a repo with workflows
  * counts the required ones, and a repo with none has only its local checks. The caller has just fetched the default
  * branch, and it has not moved since `sha` was checked. A clean pass the lane holds for `sha` is the local verdict
  * when it covers the checks and install set now; without one the checks run here, once per watch: only GitHub can make
- * progress while we wait.
+ * progress while we wait. The checks can take long, so `guard` is asked again before their status is posted, and right
+ * after: a post it refuses is only a warning to `reportRun`, and here it refuses the command.
  */
-const watchCi = (t: Target, pr: number, sha: string, events: ReadonlyArray<Event>) =>
+const watchCi = (t: Target, pr: number, sha: string, events: ReadonlyArray<Event>, guard: Guard) =>
   Effect.gen(function* () {
     const forge = yield* Forge;
+    const asking = yield* guardedStatus(forge, guard);
     const mode = t.config.github ?? (onBase(t.root, ".github/workflows") ? "required" : "none");
-    const run = passedClean(events, sha, t.config) ? yield* reportRun(t.repo, sha, passedAt(sha, t.config)) : yield* checkHead(t.root, t.repo, pr, sha, t.config);
+    const run = yield* (
+      passedClean(events, sha, t.config) ? reportRun(t.repo, sha, passedAt(sha, t.config)) : checkHead(t.root, t.repo, pr, sha, t.config)
+    ).pipe(Effect.provideService(Forge, asking));
+    yield* guard;
     if (run.statusWarning) yield* Effect.logWarning(run.statusWarning);
     if (run.why) yield* Effect.logWarning(run.why);
     yield* warnRetried(run);
@@ -969,7 +987,7 @@ const runCode = (t: Target, kept: Kept, guard: Guard): Effect.Effect<CodeRan, un
         );
       return next;
     }
-    if (lane._tag === "ExamReview") return yield* move(t, kept, yield* reviewExam(t, lane, yield* forge.issue(t.repo, t.issue), kept));
+    if (lane._tag === "ExamReview") return yield* move(t, kept, yield* reviewExam(t, lane, yield* forge.issue(t.repo, t.issue), kept, guard));
     if (lane._tag === "ExamMerge") {
       const done = yield* mergeExam(t, lane, kept.events, guard);
       return done === null ? { waiting: `CI is pending on the rule changes' PR #${lane.pr}` } : yield* move(t, kept, done);
@@ -997,7 +1015,7 @@ const runCode = (t: Target, kept: Kept, guard: Guard): Effect.Effect<CodeRan, un
         return { tip: baseTip(t.root), tested: testedOn(t.root, lane.sha) };
       });
       if (main.tested !== main.tip) return yield* move(t, kept, { _tag: "MainMoved" });
-      const ci = yield* watchCi(t, lane.pr, lane.sha, kept.events);
+      const ci = yield* watchCi(t, lane.pr, lane.sha, kept.events, guard);
       if (ci._tag === "Stuck") return yield* move(t, kept, ci);
       if (ci._tag === "Red") return yield* move(t, kept, { _tag: "CiFailed", sha: lane.sha, output: ci.output });
       if (ci._tag === "Pending")
@@ -1144,9 +1162,10 @@ const writeExam = (t: Target, lane: Extract<Lane, { _tag: "Exam" }>, issue: Tick
 /**
  * The rule changes' PR, checked and reviewed by code before the owner reads it (tea: stages/pipeline/exam-pull.ts,
  * `exam_review`): the checks at its head, red back to the writer; then one review against a line per change the plan
- * lists, judged by the rules on main. A finding sends them back to the writer with it.
+ * lists, judged by the rules on main. A finding sends them back to the writer with it. `guard` is asked between the two:
+ * the checks can take long, and the review is paid.
  */
-const reviewExam = (t: Target, lane: Extract<Lane, { _tag: "ExamReview" }>, issue: Ticket, { events, before }: Kept) =>
+const reviewExam = (t: Target, lane: Extract<Lane, { _tag: "ExamReview" }>, issue: Ticket, { events, before }: Kept, guard: Guard) =>
   Effect.gen(function* () {
     const forge = yield* Forge;
     const pr = yield* forge.pr(t.repo, lane.pr).pipe(Effect.mapError((e) => e.why));
@@ -1158,6 +1177,7 @@ const reviewExam = (t: Target, lane: Extract<Lane, { _tag: "ExamReview" }>, issu
     if (checked._tag === "Red") return { _tag: "ExamRedo", note: `the checks failed on the rule changes:\n${checked.output}` } satisfies Event;
     if (checked._tag === "MainRed") return { _tag: "Stuck", reason: `main is already red: ${checked.name} fails on the default branch too.\n\n${checked.output}` } satisfies Event;
     if (checked._tag === "Broken") return { _tag: "Stuck", reason: checked.why } satisfies Event;
+    yield* guarded(guard);
     const store = yield* Store;
     const noise = noiseOf(t.issue, events, yield* store.ratings(t.repo).pipe(Effect.mapError((e) => e.why)), before);
     const pack = yield* tryOr(() =>
@@ -1206,7 +1226,7 @@ const reviewExam = (t: Target, lane: Extract<Lane, { _tag: "ExamReview" }>, issu
       default:
         return verdict;
     }
-  }).pipe(Effect.catch((why: string) => Effect.succeed({ _tag: "Stuck", reason: `could not review the rule changes: ${why}` } satisfies Event)));
+  }).pipe(orStuck((why) => `could not review the rule changes: ${why}`));
 
 const mergeExam = (t: Target, lane: Extract<Lane, { _tag: "ExamMerge" }>, events: ReadonlyArray<Event>, guard: Guard) =>
   Effect.gen(function* () {
@@ -1229,7 +1249,7 @@ const mergeExam = (t: Target, lane: Extract<Lane, { _tag: "ExamMerge" }>, events
       yield* untilHeadIs(t, lane.pr, merged);
       return { _tag: "ExamCaughtUp", sha: merged } satisfies Event;
     }
-    const ci = yield* watchCi(t, lane.pr, lane.sha, events);
+    const ci = yield* guarded(watchCi(t, lane.pr, lane.sha, events, guard));
     if (ci._tag === "Stuck") return ci;
     if (ci._tag === "Red") return { _tag: "ExamRedo", note: `CI failed on the rule changes:\n${ci.output}` } satisfies Event;
     if (ci._tag === "Pending") return null;
@@ -2009,7 +2029,8 @@ const stillHolds = (t: Target, id: string, fence: number) =>
  * milliseconds and is renewed every third of that, however long a step's commands take and also after a renewal failed;
  * when an agent or a person has the step, it is held for as long as they may take. Once another operator took the lane,
  * no step keeps its event, so none leaves a comment or a label. Who has the issue on GitHub is read before each step it
- * runs or hands out: it fails once someone else does (`stillOurs`). A lane that has ended is not asked about.
+ * runs or hands out, and again after the checks of a merge or of the rule changes' review: it fails once someone else
+ * does (`stillOurs`). A lane that has ended is not asked about.
  */
 export const next = (t: Target, operator: string | null = null, ttl = CODE_TTL) =>
   Effect.gen(function* () {
@@ -2125,13 +2146,16 @@ export const who = (repo: Repo): Effect.Effect<ReadonlyArray<WhoRow>, ForgeError
       .sort((a, b) => Date.parse(b.changed) - Date.parse(a.changed));
   });
 
-/** Saves the copy's HEAD on the lane. Refused for a copy that is not the project's own worktree: its commits are elsewhere. */
+/**
+ * Saves the copy's HEAD on the lane, for the agent that made it. Refused for a copy that is not the project's own
+ * worktree: its commits are elsewhere.
+ */
 const saveFrom = (t: Target, at: string, pr: number | null) =>
   Effect.gen(function* () {
     const head = yield* gitOr(() => headOf(at));
     if (!(yield* gitOr(() => inProject(t.root, head))))
       return yield* refuse(`your copy's commit ${short(head)} is not in the project's git: work in the copy \`cirak workspace\` gives`);
-    yield* saveOurs(t, homeOf(t, pr), head).pipe(Effect.mapError((e) => (typeof e === "string" ? new StoreError({ why: e }) : e)));
+    yield* saveOurs(t, homeOf(t, pr), head, saveLane, "agent").pipe(Effect.mapError((e) => (typeof e === "string" ? new StoreError({ why: e }) : e)));
   });
 
 /**
@@ -2180,7 +2204,8 @@ export const built = (t: Target, at: string, report: Report) =>
 
 /**
  * The fixer is done: code saves its copy on the lane (and pushes it, once the PR is open) and keeps Fixed. Refused if the
- * copy is behind the lane, or when it would push and someone else has the issue: the fix then stays in the copy.
+ * copy is behind the lane, or when it would push and someone else has the issue: the fix then stays in the copy, and
+ * the agent is told to stop.
  */
 export const fixed = (t: Target, at: string, report: Report) =>
   Effect.gen(function* () {

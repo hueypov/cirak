@@ -24,8 +24,8 @@ import type { NotOurs } from "./takeover.ts";
 /** What must still hold just before a write that leaves this machine. */
 export type Guard<R = Store | Forge> = Effect.Effect<void, StoreError | NotOurs, R>;
 
-/** `guard` for a step whose failures are plain reasons: a lost lane becomes one, a taken issue stays `NotOurs`. */
-export const guarded = <R>(guard: Guard<R>) => guard.pipe(Effect.mapError((e) => (e._tag === "NotOurs" ? e : e.why)));
+/** `guard`, or work that asks it, for a step whose failures are plain reasons: a lost lane becomes one, a taken issue stays `NotOurs`. */
+export const guarded = <A, R>(guard: Effect.Effect<A, StoreError | NotOurs, R>) => guard.pipe(Effect.mapError((e) => (e._tag === "NotOurs" ? e : e.why)));
 
 /** One write: its key (letters, digits, `.`, `:`, `-`), how to find it out there, and how to send it. */
 export type Write<A> = {
