@@ -59,9 +59,15 @@ When a plan waits for your yes and another open lane plans to change the same fi
 > - #12 (@bora): `src/a.ts`, `src/b.ts`
 
 It is only a warning: you can approve the plan as always. Each plan's files are kept in a hidden last line of its plan
-comment on the issue, so lanes on other machines are compared too. `README.md`, `CHANGELOG.md` and lockfiles are left
-out, because nearly every change touches them. If GitHub cannot be read, or the check takes more than 10 seconds, the
-message says what could not be checked, and still shows the plan.
+comment on the issue, so lanes on other machines are compared too. A rule change dropped with `cirak cut --drop` no
+longer counts: the drop's comment keeps the dropped files the same way.
+
+`README.md`, `CHANGELOG.md` and lockfiles are left out in any folder, because nearly every change touches them. The
+lockfiles are `pnpm-lock.yaml`, `package-lock.json`, `yarn.lock`, `bun.lock`, `bun.lockb`, `Cargo.lock`, `uv.lock`,
+`poetry.lock`, `Gemfile.lock`, `go.sum`, `composer.lock` and `Package.resolved`.
+
+If GitHub cannot be read, or the check takes more than 10 seconds, the message says what could not be checked, and still
+shows the plan. A lane whose file list cannot be read, for example after someone edited the comment, is named there too.
 
 Limits:
 
@@ -70,6 +76,7 @@ Limits:
 - The assignee is checked only at a start. Changing it by hand while a lane runs does not stop that lane.
 - An open lane with no plan yet, or whose plan came from an older çırak, has no file list. The warning says nothing
   about it.
+- A drop posted by an older çırak has no hidden list, so its file still counts.
 - The file list is what a plan expects to change, not what the lane has changed.
 - The overlap is checked again only when the waiting plan is shown again.
 
