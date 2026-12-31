@@ -74,9 +74,19 @@ export interface RulesPrForge {
   readonly editPr: (repo: Repo, pr: number, body: string) => Effect.Effect<void, ForgeError>;
 }
 
+/** Who an issue is assigned to on GitHub: the claim on it. */
+export interface AssigneeForge {
+  /** The logins assigned to issue `n` now. */
+  readonly assignees: (repo: Repo, n: number) => Effect.Effect<ReadonlyArray<string>, ForgeError>;
+  /** Adds `login`, keeping everyone else. GitHub may ignore it without an error, so callers read back. */
+  readonly assign: (repo: Repo, n: number, login: string) => Effect.Effect<void, ForgeError>;
+  /** Removes these logins only. One that is not assigned changes nothing. */
+  readonly unassign: (repo: Repo, n: number, logins: ReadonlyArray<string>) => Effect.Effect<void, ForgeError>;
+}
+
 export class Forge extends Context.Service<
   Forge,
-  Partial<LocalCiForge & RulesPrForge> & {
+  Partial<LocalCiForge & RulesPrForge & AssigneeForge> & {
     /** The repo's name as GitHub has it now, so a renamed or moved repo keeps one lane key. */
     readonly canonical: (repo: Repo) => Effect.Effect<Repo, ForgeError>;
     readonly defaultBranch: (repo: Repo) => Effect.Effect<string, ForgeError>;
@@ -184,6 +194,17 @@ const AddComment = GitHub.route("POST /repos/{owner}/{repo}/issues/{issue_number
 const CloseIssue = GitHub.route("PATCH /repos/{owner}/{repo}/issues/{issue_number}", {
   payload: Schema.Struct({ state: Schema.Literal("closed"), state_reason: Schema.Literals(["completed", "not_planned"]) }),
   success: Schema.Struct({ state: Schema.Literals(["open", "closed"]) }),
+});
+const GetAssignees = GitHub.route("GET /repos/{owner}/{repo}/issues/{issue_number}", {
+  success: Schema.Struct({ assignees: Schema.Array(Schema.Struct({ login: Schema.String })) }),
+});
+const AddAssignees = GitHub.route("POST /repos/{owner}/{repo}/issues/{issue_number}/assignees", {
+  payload: Schema.Struct({ assignees: Schema.Array(Schema.String) }),
+  success: Schema.Struct({ number: Schema.Int }),
+});
+const RemoveAssignees = GitHub.route("DELETE /repos/{owner}/{repo}/issues/{issue_number}/assignees", {
+  payload: Schema.Struct({ assignees: Schema.Array(Schema.String) }),
+  success: Schema.Struct({ number: Schema.Int }),
 });
 const ListLabels = GitHub.route("GET /repos/{owner}/{repo}/issues/{issue_number}/labels", {
   success: Schema.Array(Schema.Struct({ name: Schema.String })),
@@ -401,6 +422,14 @@ const make = Effect.gen(function* () {
         }
         if (!now.some((l) => l.name === label)) yield* run(GitHub.call(AddLabels, { params: at, payload: { labels: [label] } }));
       }),
+    assignees: (repo, n) =>
+      run(GitHub.call(GetAssignees, { params: { ...params(repo), issue_number: n } })).pipe(
+        Effect.map((issue) => issue.assignees.map((a) => a.login)),
+      ),
+    assign: (repo, n, login) =>
+      run(GitHub.call(AddAssignees, { params: { ...params(repo), issue_number: n }, payload: { assignees: [login] } })).pipe(Effect.asVoid),
+    unassign: (repo, n, logins) =>
+      run(GitHub.call(RemoveAssignees, { params: { ...params(repo), issue_number: n }, payload: { assignees: logins } })).pipe(Effect.asVoid),
     pr: (repo, pr) =>
       run(GitHub.call(GetPull, { params: { ...params(repo), pull_number: pr } })).pipe(
         Effect.map((p) => ({

@@ -52,6 +52,9 @@ One lane at a time, in the agreed order.
   plan against the issue and those words.
 - A lane stopped because its lock ran out: first make sure the old operator's chat has ended and nothing else runs that
   lane. Then run `cirak operator --issue <N> --take-over` and start a new operator. Cannot tell: leave it for the owner.
+- A start refused because someone else is assigned to the issue: never take over another person's issue in a window, so
+  never run `--take-issue`. Leave it for the owner, write nothing on that issue, go on to the next, and list it in the
+  report.
 - At any other stop, leave the issue for the owner: write why on it, go on to the next, and list it in the report.
   Such stops: tests written first that surprise, mutants no test can catch, a build that changed the test writer's
   files, a triage question the owner's words do not answer, any other park. Not a usage limit: carry on after the reset.

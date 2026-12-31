@@ -58,6 +58,11 @@ It prints `{ target, task }`. Start one T3 child with `delegate_task`: that `tar
 `mode: "async"`, `title: "cirak #<N> operator"`, and `task` byte for byte. Tell the owner in one line that #N is
 running, then end your turn. You are woken when the operator stops.
 
+The command also claims the issue: it assigns the issue on GitHub to the signed-in user. When it is refused because
+someone else is assigned, show the owner that line as it is, and stop. Only on their explicit yes to taking the issue
+from that person, run `cirak operator --issue <N> --take-issue`. It replaces the other assignees and leaves a comment
+that says who took it from whom. Never use `--take-over` for this: that is for a dead operator on this machine.
+
 Keep the operator's `threadId`. It is the one operator for #N: after the owner answers, you wake it with "continue"
 instead of starting a new one (below).
 
@@ -127,7 +132,8 @@ Its answer is one line of JSON from `cirak next` (or `cirak failed: …`). Act o
   if they didn't say, then run `cirak close --issue <N> --why "<the reason, restated>"`. It works at any step before the end,
   posts the reason on the issue, closes the issue as not planned, and leaves the branch and any PR as they are.
   Closing removes the step folders; commits already saved on the lane stay at `refs/cirak/lane/<N>`. If the owner wants
-  a fresh lane on the same issue later, add `--keep-issue`.
+  a fresh lane on the same issue later, add `--keep-issue`: the issue stays open, and the owner's own assignment is
+  removed, so someone else can start on it.
 - **nobody** — report the result in one line (merged, or closed and why) with the issue link.
 - **cirak failed** — show the error line and stop.
 

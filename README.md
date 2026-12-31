@@ -22,6 +22,20 @@ confirmed.
 
 Say **"full automation until 7pm"** in a chat to have the agreed issues run one by one until then, and get one report.
 
+## Two people in one repo
+
+Starting a lane assigns its issue on GitHub to the person who starts it. If someone else is assigned, the start is
+refused before any paid run, and the message names them. To take the issue over from them, run
+`cirak operator --issue N --take-issue`: it replaces the other assignees and leaves a comment that says who took it from
+whom. `--take-over` is something else: it replaces a dead operator on your own machine. `cirak close --keep-issue`
+removes your own assignment, so someone else can start.
+
+Limits:
+
+- Two machines signed in as the same GitHub user are not told apart.
+- Everyone needs a çırak version that has this. An older one starts without looking at the assignee.
+- The assignee is checked only at a start. Changing it by hand while a lane runs does not stop that lane.
+
 ## Where checks run
 
 Without `checks.github`, the default branch decides. If it has a `.github/workflows` folder, the merge needs the
