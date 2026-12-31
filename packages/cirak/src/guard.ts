@@ -8,6 +8,8 @@
 //     made in the copy cannot lead out of it;
 //   - no command talks to GitHub or the network by name: code pushes, opens
 //     and merges, the agent never does;
+//   - no command runs `cirak operator`: only the owner starts one, or takes an
+//     issue back with it;
 //   - no command writes outside the copy by its shape (a redirect, tee, rm,
 //     mv, cp), makes another working copy, or asks to leave a sandbox.
 //
@@ -25,6 +27,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { home, workRoot } from "./home.ts";
+import { type Ran, ranBy } from "./shell.ts";
 
 // ---------------------------------------------------------------- which sessions
 
@@ -128,6 +131,37 @@ const fixedPart = (pattern: string): string => {
 const TALKS =
   /(^|[\s;&|(`])(gh|curl|wget|ssh|scp|nc|npm\s+publish|pnpm\s+publish|git\s+(push|remote|fetch|pull|clone|config|credential))\b/;
 
+const SHELLS = new Set(["bash", "sh", "zsh", "dash"]);
+
+/** Programs that run the command they are given. */
+const RUNNERS = new Set(["kalfa", "npx", "pnpm", "npm", "yarn", "bunx", "node", "env", "exec", "command", "nohup", "time", "timeout", "nice", "sudo", "xargs"]);
+
+/** Words that may stand before a command: shell keywords, and `NAME=value`. */
+const BEFORE = /^([{!]|if|then|elif|else|while|until|do|[A-Za-z_]\w*=.*)$/s;
+
+/** Is `word` the cirak program: by name, by path, or this repo's own `cirak/src/bin.ts`? */
+const isCirak = (word: string) => basename(word) === "cirak" || /(^|\/)src\/bin\.ts$/.test(word);
+
+/** Do these words, from the first on, run `cirak operator`? `input`: the here-documents they read. */
+const startsOperator = (words: readonly string[], input: readonly string[]): boolean => {
+  const [program = "", ...rest] = words;
+  if (isCirak(program)) return rest.filter((w, i) => !w.startsWith("-") && rest[i - 1] !== "--log-level")[0] === "operator";
+  if (program === "eval") return runsOperator(rest.join(" "));
+  if (!SHELLS.has(basename(program))) return false;
+  const flag = rest.findIndex((w) => /^-[a-z]*c[a-z]*$/.test(w));
+  const script = flag === -1 ? undefined : rest.slice(flag + 1).find((w) => !w.startsWith("-"));
+  return [...input, ...(script === undefined ? [] : [script])].some(runsOperator);
+};
+
+/** Does any command `line` runs start `cirak operator`? One that only names it, as a search or a commit message, does not. */
+const runsOperator = (line: string): boolean =>
+  ranBy(line).some(({ words, input }: Ran) => {
+    const from = words.findIndex((w) => !BEFORE.test(w));
+    if (from === -1) return false;
+    const run = words.slice(from);
+    return RUNNERS.has(basename(run[0]!)) ? run.some((_, i) => startsOperator(run.slice(i), input)) : startsOperator(run, input);
+  });
+
 /** A command line cut into the commands it chains, each as its words. Quotes are not parsed: a quoted word keeps its quotes. */
 const commands = (line: string): string[][] =>
   line
@@ -206,6 +240,8 @@ export const refusal = (
   if (tool !== "Bash") return null;
   if (input.dangerouslyDisableSandbox === true) return "Every command runs in the sandbox here. Run it without asking to leave it.";
   const command = text(input.command) ?? "";
+  if (runsOperator(command))
+    return "Only the owner starts an operator or takes an issue back. Stop here: do not run `cirak operator` in any form, leave it to the owner, and end your turn.";
   if (TALKS.test(command))
     return "This step has no network and no account. Do not call GitHub, push, fetch or reach the network: code saves your commits, pushes and opens the PR after you, from your report.";
 
