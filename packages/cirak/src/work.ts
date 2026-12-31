@@ -1775,11 +1775,10 @@ const keepChildSpends = (t: Target) =>
   }).pipe(Effect.catch((e) => Effect.logWarning(`could not read the children's spend: ${e.why}`)));
 
 /**
- * Gives the issue's lane to the operator `id` for `ttl`, by its lease (lock.ts), so two operators never run one lane.
+ * The lease the operator `id` would get on the issue's lane for `ttl`, and the revision it was read at. Only reads.
  * Refused while another holds a lease that has not run out, unless `takeOver`: the owner says the other is gone.
- * Answers the lease's fence.
  */
-export const claim = (t: Target, id: string, takeOver: boolean, ttl = CODE_TTL) =>
+const claimable = (t: Target, id: string, takeOver: boolean, ttl = CODE_TTL) =>
   Effect.gen(function* () {
     const store = yield* Store;
     const { lease, rev } = yield* store.lease(t.repo, t.issue);
@@ -1788,21 +1787,45 @@ export const claim = (t: Target, id: string, takeOver: boolean, ttl = CODE_TTL) 
       return yield* refuse(
         `issue #${t.issue} is run by another operator (${got.held.slice(0, 8)}) until ${new Date(got.until).toISOString()}. If that one is gone, wait for its lease to run out, or take it over now: cirak operator --issue ${t.issue} --take-over`,
       );
-    yield* store.hold(t.repo, t.issue, got.lease, rev);
-    return got.lease.fence;
+    return { lease: got.lease, rev };
+  });
+
+/**
+ * Gives the issue's lane to the operator `id` for `ttl`, by its lease (lock.ts), so two operators never run one lane.
+ * Refused as `claimable` says. Answers the lease's fence.
+ */
+export const claim = (t: Target, id: string, takeOver: boolean, ttl = CODE_TTL) =>
+  Effect.gen(function* () {
+    const { lease, rev } = yield* claimable(t, id, takeOver, ttl);
+    yield* (yield* Store).hold(t.repo, t.issue, lease, rev);
+    return lease.fence;
   });
 
 /** GitHub logins are the same in any case. */
 const sameLogin = (a: string) => (b: string) => a.toLowerCase() === b.toLowerCase();
 
+/** Whether both lists name the same people, in any order. */
+const samePeople = (a: ReadonlyArray<string>, b: ReadonlyArray<string>) =>
+  a.every((login) => b.some(sameLogin(login))) && b.every((login) => a.some(sameLogin(login)));
+
 const namesOf = (logins: ReadonlyArray<string>) => logins.map((login) => `@${login}`).join(" and ");
+
+/** What a start may take over. */
+type Take = {
+  /** `--take-over`: the lane, from an operator on this machine that is gone. */
+  readonly operator: boolean;
+  /** `--take-issue`: the logins to take the issue from, without "@". null: no take-over. */
+  readonly issue: ReadonlyArray<string> | null;
+};
 
 /**
  * Claims the issue on GitHub for the signed-in user, by its assignee, so two people never run one issue. Succeeds only
- * once a read shows that user as the only assignee; every other end is a refusal in one line. `takeIssue`: the owner
- * takes it from whoever is assigned. They are removed only after the comment that says so is posted.
+ * once a read shows that user as the only assignee; every other end is a refusal in one line, which says so when the
+ * user's own new assignment may be left on the issue. `take.issue`: the people the owner takes it from. Refused, with
+ * nothing changed, unless the others assigned are exactly those. They are removed only after the comment that says so
+ * is posted.
  */
-const claimIssue = (t: Target, takeIssue: boolean) =>
+const claimIssue = (t: Target, take: Take) =>
   Effect.gen(function* () {
     const forge = yield* Forge;
     const { assignees, assign, unassign } = forge;
@@ -1817,20 +1840,38 @@ const claimIssue = (t: Target, takeIssue: boolean) =>
     const before = yield* orStop("read the issue's assignees", assignees(t.repo, t.issue));
     const mine = before.some(isMe);
     const others = before.filter((login) => !isMe(login));
-    if (others.length > 0 && !takeIssue)
+    if (!samePeople(others, take.issue ?? [])) {
+      // `--take-over` is kept, or its lock would refuse the printed command.
+      const again = `cirak operator --issue ${t.issue}${take.operator ? " --take-over" : ""}`;
+      const named = take.issue === null ? "" : `, not to exactly ${namesOf(take.issue)}`;
       return yield* stop(
-        `it is assigned to ${namesOf(others)} on GitHub. Only if the owner wants to take it from them: cirak operator --issue ${t.issue} --take-issue`,
+        others.length === 0
+          ? `nobody else is assigned to it on GitHub any more. Start without --take-issue: ${again}`
+          : `it is assigned to ${namesOf(others)} on GitHub${named}. Only if the owner wants to take it from them: ${again} --take-issue ${others.join(",")}`,
       );
+    }
     if (mine && others.length === 0) return;
 
+    const maybeLeft = `@${me} may still be assigned to it`;
     /** Refuses, after it removes the assignment this start added; one that was there before stays. */
     const undo = (why: string) =>
       Effect.gen(function* () {
         if (mine) return yield* stop(why);
         const removed = yield* unassign(t.repo, t.issue, [me]).pipe(Effect.result);
-        return yield* stop(removed._tag === "Success" ? why : `${why}. Could not remove your own assignment either: ${removed.failure.why}`);
+        return yield* stop(
+          removed._tag === "Success" ? why : `${why}. Could not remove your own assignment either: ${removed.failure.why}. ${maybeLeft}`,
+        );
       });
-    if (!mine) yield* orStop("assign it to you", assign(t.repo, t.issue, me));
+    /** Refuses after a failed assign call. GitHub may have applied it all the same, so this reads back first. */
+    const notAssigned = (e: ForgeError) =>
+      Effect.gen(function* () {
+        const why = `could not assign it to you: ${e.why}`;
+        const now = yield* assignees(t.repo, t.issue).pipe(
+          Effect.catch((read) => stop(`${why}. Could not read the assignees back either: ${read.why}. ${maybeLeft}`)),
+        );
+        return yield* now.some(isMe) ? undo(why) : stop(why);
+      });
+    if (!mine) yield* assign(t.repo, t.issue, me).pipe(Effect.catch(notAssigned));
     const after = yield* assignees(t.repo, t.issue).pipe(Effect.catch((e) => undo(`could not read the assignees back: ${e.why}`)));
     const late = after.filter((login) => !isMe(login) && !others.some(sameLogin(login)));
     if (late.length > 0) return yield* undo(`${namesOf(late)} was assigned at the same time. Look at who has it, then start again`);
@@ -1841,28 +1882,31 @@ const claimIssue = (t: Target, takeIssue: boolean) =>
     yield* forge
       .comment(t.repo, t.issue, `${OWN_COMMENT}@${me} took this issue over from ${namesOf(others)}.`)
       .pipe(Effect.catch((e) => undo(`could not post the comment that says who took it over: ${e.why}`)));
-    // The take-over is on record from here on, so the user stays assigned whatever comes next.
-    yield* orStop(`remove ${namesOf(others)} from it`, unassign(t.repo, t.issue, others));
-    const last = yield* orStop("read the assignees back after the take-over", assignees(t.repo, t.issue));
+    // The take-over is on record from here on, so the user stays assigned whatever comes next, and a refusal says so.
+    const orStay = <A>(doing: string, call: Effect.Effect<A, ForgeError>) =>
+      call.pipe(Effect.catch((e) => stop(`could not ${doing}: ${e.why}. @${me} is still assigned to it`)));
+    yield* orStay(`remove ${namesOf(others)} from it`, unassign(t.repo, t.issue, others));
+    const last = yield* orStay("read the assignees back after the take-over", assignees(t.repo, t.issue));
     if (last.length !== 1 || !last.every(isMe))
       return yield* stop(`after the take-over it is assigned to ${last.length === 0 ? "nobody" : namesOf(last)}, not to @${me} alone`);
   });
 
 /**
  * Starts a lane: claims the issue on GitHub, then gives the local lane to the operator `id`, so a refused claim leaves
- * the lock as it was. `id` null: started by hand. Then only the issue is claimed, and only when the lane has no steps
- * yet. A lane that has ended claims no issue: its assignee is history. `take.operator` is `--take-over`; `take.issue`
- * is `--take-issue`. A refusal's `why` is the one line shown.
+ * the lock as it was. The lock is looked at before that, so a lane another operator holds changes nothing on GitHub.
+ * `id` null: started by hand. Then only the issue is claimed, and only when the lane has no steps yet. A lane that has
+ * ended claims no issue: its assignee is history. A refusal's `why` is the one line shown.
  */
 export const start = (
   t: Target,
   id: string | null,
-  take: { readonly operator: boolean; readonly issue: boolean },
+  take: Take,
 ): Effect.Effect<void, StoreError | ForgeError, Store | Forge> =>
   Effect.gen(function* () {
     const { lane, events } = yield* (yield* Store).read(t.repo, t.issue, rulesOf(t.config));
     const ended = lane._tag === "Done" || lane._tag === "Closed";
-    if (!ended && (id !== null || events.length === 0)) yield* claimIssue(t, take.issue);
+    if (id !== null) yield* claimable(t, id, take.operator);
+    if (!ended && (id !== null || events.length === 0)) yield* claimIssue(t, take);
     if (id !== null) yield* claim(t, id, take.operator);
   });
 

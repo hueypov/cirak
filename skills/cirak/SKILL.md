@@ -60,8 +60,10 @@ running, then end your turn. You are woken when the operator stops.
 
 The command also claims the issue: it assigns the issue on GitHub to the signed-in user. When it is refused because
 someone else is assigned, show the owner that line as it is, and stop. Only on their explicit yes to taking the issue
-from that person, run `cirak operator --issue <N> --take-issue`. It replaces the other assignees and leaves a comment
-that says who took it from whom. Never use `--take-over` for this: that is for a dead operator on this machine.
+from the people it names, run the command that line printed, unchanged: `cirak operator --issue <N> --take-issue <logins>`.
+It replaces those people and leaves a comment that says who took it from whom. If that is refused because someone else
+is assigned now, show the owner the new line and ask again: the earlier yes does not count for other people. Never use
+`--take-over` for this: that is for a dead operator on this machine.
 
 Keep the operator's `threadId`. It is the one operator for #N: after the owner answers, you wake it with "continue"
 instead of starting a new one (below).
