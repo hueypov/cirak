@@ -3,7 +3,7 @@ import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 import type { Repo } from "./forge.ts";
 import type { Rules } from "./lane.ts";
-import { Store, testLayer, writeId } from "./store.ts";
+import { type Spend, Store, testLayer, writeId } from "./store.ts";
 
 const repo: Repo = { owner: "acme", name: "web" };
 const other: Repo = { owner: "acme", name: "api" };
@@ -104,4 +104,31 @@ describe("writeId", () => {
         expect(yield* store.writes(repo, 18)).toEqual([row]);
       }),
     ));
+});
+
+describe("the price of rows on the ledger", () => {
+  const priced = async (rows: ReadonlyArray<Partial<Spend>>) => {
+    const read = await run(
+      Effect.gen(function* () {
+        const store = yield* Store;
+        for (const row of rows)
+          yield* store.spend(repo, 1, { step: "Plan", model: "m", session: "s", usd: null, input: 0, cacheWrite: 0, cacheRead: 0, output: 0, ...row });
+        return yield* store.spent(repo, 1);
+      }),
+    );
+    return read.map((row) => row.usd);
+  };
+
+  it("takes the highest total before it off an old resumed row, not a lower one between", async () => {
+    expect(await priced([{ usd: 0.5 }, { usd: 0 }, { usd: 0.7 }])).toEqual([0.5, 0, 0.2]);
+  });
+
+  it("leaves a row marked as its own price, and one whose session has no earlier known price", async () => {
+    expect(await priced([{ usd: 0.2 }, { usd: 0.5, own: true }])).toEqual([0.2, 0.5]);
+    expect(await priced([{ usd: null }, { usd: 0.7 }])).toEqual([null, 0.7]);
+  });
+
+  it("corrects only within one step and model", async () => {
+    expect(await priced([{ usd: 1 }, { usd: 1.2, step: "Review" }, { usd: 1.4, model: "n" }])).toEqual([1, 1.2, 1.4]);
+  });
 });
