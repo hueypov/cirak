@@ -188,3 +188,29 @@ it("p6: next run by hand on a lane with no steps, while someone else is assigned
   expect(ran.refusal).toContain("bora");
   expect(hub.assignees()).toEqual(["bora"]);
 });
+
+it("#173 p4: --take-issue takes names with a leading @, for all of the people or only some", { timeout: 30_000 }, async () => {
+  for (const [i, { people, names }] of [
+    { people: ["bora"], names: "@bora" },
+    { people: ["bora", "cem"], names: "@bora,@cem" },
+    { people: ["bora", "cem"], names: "bora,@cem" },
+  ].entries()) {
+    // Each round has its own empty lane database.
+    vi.stubEnv("CIRAK_HOME", join(dir, `home-${i}`));
+    hub = github(people);
+    taskOf(await cirak("operator", "--issue", `${ISSUE}`, "--take-issue", names), names);
+    expect(hub.assignees(), names).toEqual(["ada"]);
+  }
+});
+
+it("#173 p5: --take-issue without a real name fails on a free issue, prints no task and changes nothing on GitHub", { timeout: 30_000 }, async () => {
+  for (const names of [",", "@", " , @"]) {
+    // Nobody is assigned: a later check would refuse an empty list on an issue someone else has.
+    hub = github([]);
+    const ran = await cirak("operator", "--issue", `${ISSUE}`, "--take-issue", names);
+    expect(ran.refusal, names).not.toBeNull();
+    expect(ran.printed, names).not.toContain(`acme/web#${ISSUE}`);
+    expect(hub.writes, names).toEqual([]);
+    expect(hub.assignees(), names).toEqual([]);
+  }
+});

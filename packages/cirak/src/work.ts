@@ -1930,7 +1930,7 @@ type Take = {
  * once a read shows that user as the only assignee; every other end is a refusal in one line, which says so when the
  * user's own new assignment may be left on the issue. `take.issue`: the people the owner takes it from. Refused, with
  * nothing changed, unless the others assigned are exactly those. They are removed only after the comment that says so
- * is posted.
+ * is posted. Answers that user's login: a local step that fails after this says who may still be assigned (`afterClaim`).
  */
 const claimIssue = (t: Target, take: Take) =>
   Effect.gen(function* () {
@@ -1957,7 +1957,7 @@ const claimIssue = (t: Target, take: Take) =>
           : `it is assigned to ${namesOf(others)} on GitHub${named}. Only if the owner wants to take it from them: ${again} --take-issue ${others.join(",")}`,
       );
     }
-    if (mine && others.length === 0) return;
+    if (mine && others.length === 0) return me;
 
     const maybeLeft = `@${me} may still be assigned to it`;
     /** Refuses, after it removes the assignment this start added; one that was there before stays. */
@@ -1984,7 +1984,7 @@ const claimIssue = (t: Target, take: Take) =>
     if (late.length > 0) return yield* undo(`${namesOf(late)} was assigned at the same time. Look at who has it, then start again`);
     if (!after.some(isMe))
       return yield* undo(`GitHub did not accept the assignment to @${me}, most likely because that account has no write access to the repo`);
-    if (others.length === 0) return;
+    if (others.length === 0) return me;
 
     yield* forge
       .comment(t.repo, t.issue, `${OWN_COMMENT}@${me} took this issue over from ${namesOf(others)}.`)
@@ -1996,7 +1996,19 @@ const claimIssue = (t: Target, take: Take) =>
     const last = yield* orStay("read the assignees back after the take-over", assignees(t.repo, t.issue));
     if (last.length !== 1 || !last.every(isMe))
       return yield* stop(`after the take-over it is assigned to ${last.length === 0 ? "nobody" : namesOf(last)}, not to @${me} alone`);
+    return me;
   });
+
+/**
+ * Runs the local steps of a start that has claimed the issue for `me`. The assignment stays when they fail, so the
+ * refusal says so, in one line. The reason comes last: it may end in a command to copy.
+ */
+const afterClaim = <A, R>(t: Target, me: string, local: Effect.Effect<A, StoreError | ForgeError, R>) =>
+  local.pipe(
+    Effect.catch((e) =>
+      refuse(`did not start a lane on issue #${t.issue}, and @${me} may still be assigned to it: ${e.why}`.replace(/\s+/g, " ")),
+    ),
+  );
 
 /**
  * Starts a new lane, for the operator `id`, on an issue whose last lane was closed with `--keep-issue`. The closed
@@ -2006,17 +2018,20 @@ const claimIssue = (t: Target, take: Take) =>
  */
 const restart = (t: Target, id: string, kept: Kept, take: Take) =>
   Effect.gen(function* () {
-    yield* claimIssue(t, take);
-    const k = (yield* (yield* Store).history(t.repo, t.issue)).filter((e) => e._tag === "Restarted").length + 1;
-    const saved = yield* gitOr(() => keepClosed(t.root, t.issue, k)).pipe(
-      Effect.catch((e) => refuse(`did not start a new lane on issue #${t.issue}: could not keep the closed lane's commits: ${e.why}. You may still be assigned to it`)),
-    );
-    yield* move(t, kept, { _tag: "Restarted" }, saved && `The closed lane's commits are kept at \`${saved.ref}\`, on the machine it ran on.`);
-    if (saved)
-      yield* gitOr(() => dropLane(t.root, t.issue, saved.sha)).pipe(
-        Effect.catch((e) => Effect.logWarning(`started a new lane, but could not remove the closed lane's ref ${laneRef(t.issue)}: ${e.why}`)),
+    const me = yield* claimIssue(t, take);
+    const local = Effect.gen(function* () {
+      const k = (yield* (yield* Store).history(t.repo, t.issue)).filter((e) => e._tag === "Restarted").length + 1;
+      const saved = yield* gitOr(() => keepClosed(t.root, t.issue, k)).pipe(
+        Effect.catch((e) => refuse(`could not keep the closed lane's commits: ${e.why}`)),
       );
-    yield* claim(t, id, true);
+      yield* move(t, kept, { _tag: "Restarted" }, saved && `The closed lane's commits are kept at \`${saved.ref}\`, on the machine it ran on.`);
+      if (saved)
+        yield* gitOr(() => dropLane(t.root, t.issue, saved.sha)).pipe(
+          Effect.catch((e) => Effect.logWarning(`started a new lane, but could not remove the closed lane's ref ${laneRef(t.issue)}: ${e.why}`)),
+        );
+      yield* claim(t, id, true);
+    });
+    yield* afterClaim(t, me, local);
   });
 
 /**
@@ -2037,8 +2052,10 @@ export const start = (
     if (id !== null && lane._tag === "Closed" && lane.keepIssue) return yield* restart(t, id, kept, take);
     const ended = lane._tag === "Done" || lane._tag === "Closed";
     if (id !== null) yield* claimable(t, id, take.operator);
-    if (!ended && (id !== null || events.length === 0)) yield* claimIssue(t, take);
-    if (id !== null) yield* claim(t, id, take.operator);
+    const me = !ended && (id !== null || events.length === 0) ? yield* claimIssue(t, take) : null;
+    if (id === null) return;
+    const lock = claim(t, id, take.operator);
+    yield* me === null ? lock : afterClaim(t, me, lock);
   });
 
 /** Lets the lane go, if `id` holds it. */
