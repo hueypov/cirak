@@ -2,6 +2,7 @@
  * A lean run: one model session started by code, with only the tools its step needs and nothing else loaded (no
  * plugins, skills, MCP servers or settings), answering one JSON form. It starts at ~7K tokens where a T3 child starts
  * at ~42K. It runs on the owner's own Claude login (`claude -p`) or Codex login (`codex exec`), so it needs no API key.
+ * A named account is a second such login, in a folder of its own.
  *
  * The form is the run's only answer: code checks it and keeps the event, so the agent never records anything itself.
  */
@@ -10,7 +11,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Context, Effect, Layer, Schema } from "effect";
-import type { Effort } from "./config.ts";
+import type { Account, Effort } from "./config.ts";
 
 export type Usage = {
   readonly input: number;
@@ -23,6 +24,8 @@ export type LeanAsk = {
   readonly cwd: string;
   /** `provider:model`, as in the config. */
   readonly model: string;
+  /** The named account this run uses; left out or null for `claude:` and `codex:`. */
+  readonly account?: Account | null;
   readonly effort: Effort | null;
   readonly budget: number | null;
   readonly tools: ReadonlyArray<string>;
@@ -252,11 +255,23 @@ export const codexOutcomeOf = (stdout: string, form: unknown, resumed: string | 
 
 const providerOf = (id: string) => ({ provider: id.slice(0, id.indexOf(":")), model: id.slice(id.indexOf(":") + 1) });
 
-const RUN = { maxBuffer: 64 * 1024 * 1024, timeout: 30 * 60 * 1000, env: process.env };
+const RUN = { maxBuffer: 64 * 1024 * 1024, timeout: 30 * 60 * 1000 };
 
-const onClaude = (ask: LeanAsk, model: string) =>
+/** Where each program keeps its login. */
+const LOGIN_FOLDER = { claude: "CLAUDE_CONFIG_DIR", codex: "CODEX_HOME" } as const;
+
+/** Each of these overrides the login in the folder, so a run on a named account must not see them. */
+const LOGIN_VARIABLES = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CODEX_API_KEY"];
+
+/** çırak's own environment, with the login swapped for the one in this folder. */
+const envOn = (provider: keyof typeof LOGIN_FOLDER, folder: string): NodeJS.ProcessEnv => ({
+  ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !LOGIN_VARIABLES.includes(name))),
+  [LOGIN_FOLDER[provider]]: folder,
+});
+
+const onClaude = (ask: LeanAsk, model: string, env: NodeJS.ProcessEnv) =>
   Effect.callback<LeanDone, LeanError>((resume) => {
-    const child = execFile("claude", [...claudeArgs(ask, model)], { cwd: ask.cwd, ...RUN }, (error, stdout) => {
+    const child = execFile("claude", [...claudeArgs(ask, model)], { cwd: ask.cwd, ...RUN, env }, (error, stdout) => {
       const outcome = outcomeOf(stdout);
       if (outcome instanceof LeanError && error && !stdout.trim())
         return resume(Effect.fail(new LeanError({ kind: "failed", why: `claude could not run: ${error.message}`, usd: null, usage: null })));
@@ -265,7 +280,7 @@ const onClaude = (ask: LeanAsk, model: string) =>
     return Effect.sync(() => child.kill());
   });
 
-const onCodex = (ask: LeanAsk, model: string) =>
+const onCodex = (ask: LeanAsk, model: string, env: NodeJS.ProcessEnv) =>
   ask.tools.every((tool) => (READ_TOOLS as ReadonlyArray<string>).includes(tool))
     ? Effect.acquireUseRelease(
         Effect.sync(() => mkdtempSync(join(tmpdir(), "cirak-codex-"))),
@@ -273,7 +288,7 @@ const onCodex = (ask: LeanAsk, model: string) =>
           Effect.callback<LeanDone, LeanError>((resume) => {
             const schemaFile = join(dir, "form.json");
             writeFileSync(schemaFile, JSON.stringify(strictForm(ask.form)));
-            const child = execFile("codex", [...codexArgs(ask, model, schemaFile)], { cwd: ask.cwd, ...RUN }, (error, stdout) => {
+            const child = execFile("codex", [...codexArgs(ask, model, schemaFile)], { cwd: ask.cwd, ...RUN, env }, (error, stdout) => {
               const outcome = codexOutcomeOf(stdout, ask.form, ask.resume);
               if (outcome instanceof LeanError && error && !stdout.trim())
                 return resume(Effect.fail(new LeanError({ kind: "failed", why: `codex could not run: ${error.message}`, usd: null, usage: null })));
@@ -286,15 +301,22 @@ const onCodex = (ask: LeanAsk, model: string) =>
       )
     : Effect.fail(new LeanError({ kind: "failed", why: `a lean run on codex only reads, and this step needs ${ask.tools.join(", ")}`, usd: null, usage: null }));
 
-/** Runs on this machine's `claude` or `codex`. A run on another provider fails, and the step's backup runs. */
+/**
+ * Runs on this machine's `claude` or `codex`: a named account's in its own login folder, any other in the environment
+ * as it is. A run on anything else fails, and the step's backup runs.
+ */
 export const layer = Layer.succeed(
   Lean,
   Lean.of({
     run: (ask) => {
-      const { provider, model } = providerOf(ask.model);
-      if (provider === "claude") return onClaude(ask, model);
-      if (provider === "codex") return onCodex(ask, model);
-      return Effect.fail(new LeanError({ kind: "failed", why: `lean runs on ${provider} are not built yet`, usd: null, usage: null }));
+      const { provider: name, model } = providerOf(ask.model);
+      const { provider, configDir } = ask.account ?? { provider: name, configDir: null };
+      if ((provider !== "claude" && provider !== "codex") || (ask.account && configDir === null))
+        return Effect.fail(
+          new LeanError({ kind: "failed", why: `${name} is not claude, codex or an account with a provider and a config_dir`, usd: null, usage: null }),
+        );
+      const env = configDir === null ? process.env : envOn(provider, configDir);
+      return provider === "claude" ? onClaude(ask, model, env) : onCodex(ask, model, env);
     },
   }),
 );

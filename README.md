@@ -96,6 +96,40 @@ its own:
 So a repo's models are defaults for people without their own; a repo cannot force a model. `checks.github` is read only
 from the repo's file. `cirak config` prints the result.
 
+### A second account
+
+A backup helps at a usage limit only if it is on another login. Name that login in your own
+`~/.config/cirak/config.toml`, then use the name in place of `claude` or `codex` in any step's `model` or `backup`.
+Here the same model runs on two accounts:
+
+```toml
+[accounts.second]
+provider = "claude"             # "claude" or "codex": the program that runs lean steps
+t3 = "claudeAgent_second"       # the T3 provider id: operator, build, fix
+config_dir = "~/.claude-second" # the login folder: triage, plan, tests, review
+
+[agents.build]
+model = "claude:claude-opus-5-6"
+backup = "second:claude-opus-5-6"
+
+[agents.review]
+model = "claude:claude-opus-5-6"
+backup = "second:claude-opus-5-6"
+```
+
+- A name holds letters, digits, `-` and `_`, and cannot be `claude` or `codex`.
+- Operator, build and fix need `t3`. Triage, plan, tests and review need `provider` and `config_dir`. Leave out what your
+  steps do not use, but `config_dir` always needs `provider`. `config_dir` starts with `/` or `~/`.
+- Lean steps get `config_dir` as `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, without the API keys and login tokens set around
+  çırak, since those would override the folder's login.
+- `[accounts]` is refused in a repo's `.cirak.toml`, because logins differ per machine. A repo may use an account's name in
+  `[agents.<step>]`, but anyone without that account is stopped until they add it or set their own model. In a shared
+  repo, use plain `claude:` and `codex:` names.
+- Any other name before the `:` is refused. To use another T3 provider for operator, build or fix, name it:
+  `[accounts.cursor]` with `t3 = "cursor"`.
+- For lean steps, `claude:` and `codex:` mean the login çırak inherits. If you start çırak from a chat on your second
+  account, `claude:` is that second account too, and a `second:` backup is then no way out of its limit.
+
 ## Where checks run
 
 Without `checks.github`, the default branch decides. If it has a `.github/workflows` folder, the merge needs the
