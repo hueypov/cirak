@@ -19,7 +19,7 @@ const ME = "ada-signed-in";
 const BORA = "bora-other";
 const CEM = "cem-third";
 const OPERATOR = "new-operator";
-const PLAIN = { operator: false, issue: false };
+const PLAIN: Take = { operator: false, issue: null };
 
 let dir = "";
 beforeEach(() => {
@@ -101,7 +101,7 @@ const github = (assigned: ReadonlyArray<string>, onAssign: OnAssign = "takes") =
 };
 
 type Hub = ReturnType<typeof github>;
-type Take = { readonly operator: boolean; readonly issue: boolean };
+type Take = { readonly operator: boolean; readonly issue: ReadonlyArray<string> | null };
 type Before = {
   /** The lane's events before the start. */
   readonly events?: ReadonlyArray<Event>;
@@ -212,11 +212,12 @@ describe("starting a lane claims its issue", () => {
     expect(lineOf(started)).toMatch(/GitHub\b.*\baccept/i);
   });
 
+  // The names are in another order and letter case than GitHub's: they are the same people.
   it("p8: a start that takes the issue over leaves the user as the only assignee, and one comment that names all of them", async () => {
     for (const assigned of [[BORA, CEM], [BORA, ME, CEM]]) {
       const label = assigned.join(" + ");
       const hub = github(assigned);
-      const started = await startOn(hub, OPERATOR, { operator: false, issue: true });
+      const started = await startOn(hub, OPERATOR, { operator: false, issue: [CEM.toUpperCase(), BORA] });
       expect(started.refusal, label).toBeNull();
       expect(hub.assignees(), label).toEqual([ME]);
       expect(hub.comments, label).toHaveLength(1);
@@ -228,7 +229,7 @@ describe("starting a lane claims its issue", () => {
     for (const events of [[], triaged]) {
       const label = `${events.length} steps`;
       const hub = github([BORA]);
-      const started = await startOn(hub, OPERATOR, { operator: true, issue: false }, { events, dead: "dead-operator" });
+      const started = await startOn(hub, OPERATOR, { operator: true, issue: null }, { events, dead: "dead-operator" });
       expect(lineOf(started, label), label).toContain(BORA);
       expect(hub.writes, label).toEqual([]);
       expect(hub.assignees(), label).toEqual([BORA]);
