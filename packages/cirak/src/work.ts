@@ -15,7 +15,7 @@ import { diagnosticOf, type Drafted, fileProblems, findingProperties, includedBy
 import { CLOSED_BY_OWNER, comparable, dropListOf, fileListOf, type OtherLane, OVERLAP_LIMIT, overlapText, PLAN_READY, plannedFilesIn, RULES_DROPPED, uncheckedText } from "./overlap.ts";
 import { overviewOf } from "./overview.ts";
 import { addedLines } from "./exam.ts";
-import { checkHead, localAt, passedAt, reportRun } from "./local-checks.ts";
+import { checkHead, localAt, passedAt, redOnMain, reportRun } from "./local-checks.ts";
 import { ciOf, githubVerdict, joinedVerdict, noneRequired, redNames, redText } from "./ci.ts";
 import { approvalOf, CODEOWNERS_FILES, ownerRulesOf } from "./codeowners.ts";
 import { examCriteria, examForm, examPrompt, type ExamChange, examReasons, isRuleOf, readExam } from "./exam.ts";
@@ -778,6 +778,13 @@ type Watched =
   | { readonly _tag: "Red"; readonly output: string }
   | { readonly _tag: "Stuck"; readonly reason: string };
 
+/** The stop for a check, or the install, that is red on the default branch too: before review and at the merge. */
+const mainRed = ({ name, output }: { readonly name: string; readonly output: string }) =>
+  ({
+    _tag: "Stuck",
+    reason: `main is already red: ${name} fails on the default branch too, so the PR cannot fix it. Make it pass on main (or fix its command in .cirak.toml), then resume.\n\n${output}`,
+  }) satisfies Event & Watched;
+
 /** The end of the logs of the red checks called `names`, or nothing when GitHub does not give its check runs. */
 const redLogs = (t: Target, sha: string, names: ReadonlyArray<string>) =>
   Effect.gen(function* () {
@@ -828,8 +835,10 @@ const guardedStatus = (forge: Forge["Service"], guard: Guard) =>
  * counts the required ones, and a repo with none has only its local checks. The caller has just fetched the default
  * branch, and it has not moved since `sha` was checked. A clean pass the lane holds for `sha` is the local verdict
  * when it covers the checks and install set now; without one the checks run here, once per watch: only GitHub can make
- * progress while we wait. The checks can take long, so `guard` is asked again before their status is posted, and right
- * after: a post it refuses is only a warning to `reportRun`, and here it refuses the command.
+ * progress while we wait. A check or install that is red here is tried on the default branch too: red there as well, the
+ * PR cannot fix it, and the watch ends stuck without waiting on GitHub. A red GitHub check is not compared with main.
+ * The checks can take long, so `guard` is asked again before their status is posted, right after (a post it refuses is
+ * only a warning to `reportRun`, and here it refuses the command), and after the runs on the default branch.
  */
 const watchCi = (t: Target, pr: number, sha: string, events: ReadonlyArray<Event>, guard: Guard) =>
   Effect.gen(function* () {
@@ -840,10 +849,13 @@ const watchCi = (t: Target, pr: number, sha: string, events: ReadonlyArray<Event
       passedClean(events, sha, t.config) ? reportRun(t.repo, sha, passedAt(sha, t.config)) : checkHead(t.root, t.repo, pr, sha, t.config)
     ).pipe(Effect.provideService(Forge, asking));
     yield* guard;
+    const local = localAt([run], sha);
+    const onMain = local === "red" ? yield* waitFor((stop) => redOnMain(t.root, run, t.config, stop)) : null;
+    if (onMain) yield* guard;
     if (run.statusWarning) yield* Effect.logWarning(run.statusWarning);
     if (run.why) yield* Effect.logWarning(run.why);
-    yield* warnRetried(run);
-    const local = localAt([run], sha);
+    yield* warnRetried(retriedOf([...(run.retried ?? []), ...(onMain?.retried ?? [])]));
+    if (onMain?.red) return mainRed(onMain.red);
     const started = Date.now();
     for (;;) {
       const evidence = mode === "none" || !forge.githubChecks ? null :
@@ -967,10 +979,7 @@ const runCode = (t: Target, kept: Kept, guard: Guard): Effect.Effect<CodeRan, un
           return yield* move(t, kept, { _tag: "ChecksFailed", sha: head, output: result.output, ...retriedOf(result.retried) });
         case "MainRed":
           yield* warnRetried(result);
-          return yield* move(t, kept, {
-            _tag: "Stuck",
-            reason: `main is already red: ${result.name} fails on the default branch too, so the PR cannot fix it. Make it pass on main (or fix the check in .cirak.toml), then resume.\n\n${result.output}`,
-          });
+          return yield* move(t, kept, mainRed(result));
         case "Broken":
           yield* warnRetried(result);
           return yield* move(t, kept, { _tag: "Stuck", reason: result.why });
@@ -1198,11 +1207,6 @@ const writeExam = (t: Target, lane: Extract<Lane, { _tag: "Exam" }>, issue: Tick
   }).pipe(orStuck((why) => `could not land the rule changes: ${why}`));
 
 /**
- * The rule changes' merge, after the owner's yes (tea: `exam_merge`). Main is taken in first: a main that changed one
- * of the rule files sends them back to their writer; else a merge commit keeps the files the owner said yes to. Then
- * the checks, unless they passed at this commit before its review, GitHub's CI, and the merge, sent once. Null: GitHub's CI still runs.
- */
-/**
  * The rule changes' PR, checked and reviewed by code before the owner reads it (tea: stages/pipeline/exam-pull.ts,
  * `exam_review`): the checks at its head, red back to the writer; then one review against a line per change the plan
  * lists, judged by the rules on main. A finding sends them back to the writer with it. `guard` is asked between the two:
@@ -1218,7 +1222,7 @@ export const reviewExam = (t: Target, lane: Extract<Lane, { _tag: "ExamReview" }
     const checked = yield* waitFor((stop) => checkAt(t.root, lane.sha, t.config, stop));
     yield* warnRetried(checked);
     if (checked._tag === "Red") return { _tag: "ExamRedo", note: `the checks failed on the rule changes:\n${checked.output}` } satisfies Event;
-    if (checked._tag === "MainRed") return { _tag: "Stuck", reason: `main is already red: ${checked.name} fails on the default branch too.\n\n${checked.output}` } satisfies Event;
+    if (checked._tag === "MainRed") return mainRed(checked);
     if (checked._tag === "Broken") return { _tag: "Stuck", reason: checked.why } satisfies Event;
     yield* guarded(guard);
     const store = yield* Store;
@@ -1271,6 +1275,13 @@ export const reviewExam = (t: Target, lane: Extract<Lane, { _tag: "ExamReview" }
     }
   }).pipe(orStuck((why) => `could not review the rule changes: ${why}`));
 
+/**
+ * The rule changes' merge, after the owner's yes (tea: `exam_merge`). Main is taken in first: a main that changed one
+ * of the rule files sends them back to their writer; else a merge commit keeps the files the owner said yes to. Then
+ * the checks, GitHub's CI, and the merge, sent once. The checks are skipped only when they passed at this commit before
+ * its review and that pass covers the checks and install set now. A red one goes back to the writer, unless it is red on
+ * main too: then the lane stops. Null: GitHub's CI still runs.
+ */
 const mergeExam = (t: Target, lane: Extract<Lane, { _tag: "ExamMerge" }>, events: ReadonlyArray<Event>, guard: Guard) =>
   Effect.gen(function* () {
     const forge = yield* Forge;
