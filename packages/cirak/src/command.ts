@@ -21,6 +21,7 @@
  *   cirak operator --issue N --take-issue    the same, taking the issue over from whoever else is assigned to it
  *   cirak rate --issue N --finding K --as W  the owner's word on a finding of the last review: fix or noise
  *   cirak rules                              the rubric's rules, the owner's ratings, and which only advise
+ *   cirak who                                who is working on what in this repo, read from GitHub alone (JSON)
  *   cirak report                             every lane on this machine, summed up (JSON)
  *
  * Every lane command runs inside the project's folder (or a worktree of it) and reads the repo from its `origin`.
@@ -307,6 +308,15 @@ const rules = Command.make("rules", { repo: repoFlag }, ({ repo }) =>
   ),
 );
 
+// Without the store: `live` would create its folder and database, and this reads GitHub alone.
+const who = Command.make("who", { repo: repoFlag }, ({ repo }) =>
+  target(repo, 0).pipe(
+    Effect.flatMap((t) => Work.who(t.repo)),
+    Effect.flatMap(json),
+    Effect.provide(Layer.mergeAll(ForgeLive.layer, Layer.succeed(Logger.LogToStderr, true))),
+  ),
+);
+
 const status = Command.make("status", { repo: repoFlag, issue: issueFlag }, ({ repo, issue }) =>
   target(repo, issue).pipe(
     Effect.flatMap((t) => Effect.all([Work.status(t), Work.cost(t)])),
@@ -439,6 +449,7 @@ export const command = Command.make("cirak").pipe(
     fixed,
     rate,
     rules,
+    who,
     report,
     answer,
     approve,

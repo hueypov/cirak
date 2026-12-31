@@ -65,7 +65,7 @@ import { briefOf as reviewBriefOf, decisionsOf, gateReview, OWN_COMMENT, packRev
 import { foundOf, type Found, mergedOf, modeOf, noiseOf, NONE, type RatingWord, talliesOf } from "./ratings.ts";
 import { KINDS, rubricFor } from "./rubric.ts";
 import { type AgentStep, type Config, rulesOf, type Target as T3Target, targetOf } from "./config.ts";
-import { Forge, ForgeError, type Repo } from "./forge.ts";
+import { Forge, ForgeError, type OpenPr, type Repo } from "./forge.ts";
 import { agentEvents, buildsOf, cutProblem, type Event, examCutProblem, judgedIds, type Lane, type Left, moverOf, personEvents, smallProblems, type Step, unbuiltOf } from "./lane.ts";
 import { type Kept, Store, StoreError } from "./store.ts";
 
@@ -1914,6 +1914,52 @@ const gitOr = <A>(f: () => A) => Effect.try({ try: f, catch: (e) => new StoreErr
 
 /** The lane's branch on origin: Publish pushes the reviewed work here, and opens the PR from it. */
 export const branchOf = (t: Target): string => `${t.config.prefix}cirak-${t.issue}`;
+
+/** One open issue çırak works on, as GitHub shows it. */
+export type WhoRow = {
+  readonly number: number;
+  readonly title: string;
+  readonly assignees: ReadonlyArray<string>;
+  readonly unassigned: boolean;
+  /** The issue's label, without `cirak:`. */
+  readonly step: string;
+  readonly pr: { readonly number: number; readonly url: string } | null;
+  /** GitHub's "updated" time for the issue: anyone's comment moves it. */
+  readonly changed: string;
+};
+
+/** The labels, without the prefix, of a lane that has ended. */
+const ENDED_STEPS: ReadonlyArray<string> = ["done", "closed"];
+
+/**
+ * Issue `n`'s own PR, else its rule changes' PR. Any text may come before `cirak-<n>` (see `branchOf` and
+ * `rulesBranchOf`): the prefix can come from each person's own settings. A fork's branch is ignored: anyone names those.
+ */
+const prOfIssue = (prs: ReadonlyArray<OpenPr>, n: number): WhoRow["pr"] => {
+  const from = (end: string) => prs.find((pr) => pr.own && pr.branch.endsWith(end));
+  const pr = from(`cirak-${n}`) ?? from(`cirak-${n}-rules`);
+  return pr ? { number: pr.number, url: pr.url } : null;
+};
+
+/** Every open issue whose lane has not ended, last changed first. Read from GitHub alone, so other machines' lanes show too. */
+export const who = (repo: Repo): Effect.Effect<ReadonlyArray<WhoRow>, ForgeError, Forge> =>
+  Effect.gen(function* () {
+    const forge = yield* Forge;
+    if (!forge.openIssues || !forge.openPrs)
+      return yield* new ForgeError({ operation: "who", why: "this forge cannot list a repo's open issues and PRs" });
+    const issues = yield* forge.openIssues(repo);
+    const prs = yield* forge.openPrs(repo);
+    return issues
+      .flatMap(({ number, title, labels, assignees, changed }): ReadonlyArray<WhoRow> => {
+        const step = labels
+          .filter((label) => label.startsWith(LABEL_PREFIX))
+          .map((label) => label.slice(LABEL_PREFIX.length))
+          .find((name) => !ENDED_STEPS.includes(name));
+        if (step === undefined) return [];
+        return [{ number, title, assignees, unassigned: assignees.length === 0, step, pr: prOfIssue(prs, number), changed }];
+      })
+      .sort((a, b) => Date.parse(b.changed) - Date.parse(a.changed));
+  });
 
 /** Saves the copy's HEAD on the lane. Refused for a copy that is not the project's own worktree: its commits are elsewhere. */
 const saveFrom = (t: Target, at: string, pr: number | null) =>

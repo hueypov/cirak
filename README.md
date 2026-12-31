@@ -30,6 +30,9 @@ refused before any paid run, and the message names them. To take the issue over 
 whom. `--take-over` is something else: it replaces a dead operator on your own machine. `cirak close --keep-issue`
 removes your own assignment, so someone else can start.
 
+`cirak who` lists every open issue çırak works on in the repo: who is assigned, its step, its PR and when it last
+changed. It reads this from GitHub and changes nothing, so it also shows lanes started on other machines.
+
 Limits:
 
 - Two machines signed in as the same GitHub user are not told apart.
