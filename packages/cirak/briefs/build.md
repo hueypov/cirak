@@ -9,7 +9,7 @@ slots:
   summary: the plan's summary
   criteria: the plan's Criteria, by id, that a reviewer will read
   properties: the plan's Properties, by id, each with new or existing
-  tests: the test files for this plan, each with the Properties it checks
+  tests: the test files on the lane now; in a split plan, those of this task and the ones before it
   interface: the public names the tests compile against
   pointers: places worth reading, each with why
   exam: the paths that are the exam
@@ -61,6 +61,7 @@ Where to start:
 
 # The exam
 
+<!-- why: tea lists every test file of the plan. In a split plan çırak lists only those on the lane now: a later task's are held back until it starts (issue #171), and `start` says so. -->
 Someone else wrote these tests, and your code must pass them:
 
 {tests}

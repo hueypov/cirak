@@ -11,7 +11,7 @@ import { checkAt, type Retried, retriedOf, testsAt, testsIn, waitFor, withCopy }
 import { writtenFiles } from "./tests.ts";
 import { mutantsForm, mutantsPrompt, mutateIn, readAnswered, spansOf } from "./mutation.ts";
 import { mutantText, placeIn } from "./mutant.ts";
-import { diagnosticOf, fileProblems, findingProperties, includedBy, loadBroke, readRun, readWritten, resultsOf, saidOf, SURPRISE_WORDS, writerForm, writerPrompt } from "./testwriter.ts";
+import { diagnosticOf, type Drafted, fileProblems, findingProperties, includedBy, loadBroke, readRun, readWritten, resultsOf, saidOf, SURPRISE_WORDS, writerForm, writerPrompt } from "./testwriter.ts";
 import { CLOSED_BY_OWNER, comparable, dropListOf, fileListOf, type OtherLane, OVERLAP_LIMIT, overlapText, PLAN_READY, plannedFilesIn, RULES_DROPPED, uncheckedText } from "./overlap.ts";
 import { overviewOf } from "./overview.ts";
 import { addedLines } from "./exam.ts";
@@ -71,7 +71,7 @@ import { foundOf, type Found, mergedOf, modeOf, noiseOf, NONE, type RatingWord, 
 import { KINDS, rubricFor } from "./rubric.ts";
 import { accountOf, type AgentStep, type Config, rulesOf, type Target as T3Target, targetOf } from "./config.ts";
 import { Forge, ForgeError, type OpenIssue, type OpenPr, type Repo } from "./forge.ts";
-import { agentEvents, buildsOf, type Covered, cutProblem, type Event, examCutProblem, judgedIds, type Lane, type Left, moverOf, personEvents, smallProblems, type Step, unbuiltOf } from "./lane.ts";
+import { agentEvents, type Brief, buildsOf, type Covered, cutProblem, type Event, examCutProblem, judgedIds, type Lane, type LaneTask, type Left, moverOf, personEvents, smallProblems, type Step, unbuiltOf } from "./lane.ts";
 import { type Kept, Store, StoreError } from "./store.ts";
 
 export type Target = {
@@ -267,7 +267,15 @@ export const commentOf = (event: Event, lane: Lane): string => {
         if (event.found) return "";
         if (lane._tag === "Fix")
           return `Tests for the review's findings, at ${short(event.sha)} on the lane:\n${event.files.map((f) => `- ${f}`).join("\n") || "- (none)"}\n\nRun there:\n${event.checked.map((c) => `- ${c.property}: ${c.result}`).join("\n") || "- (no test)"}\n\nEach fails, as its finding says. Fixing.`;
-        return `Tests written first, at ${short(event.sha)} on the default branch:\n${event.files.map((f) => `- ${f}`).join("\n") || "- (none)"}\n\nRun there:\n${event.checked.map((c) => `- ${c.property}: ${c.result}`).join("\n") || "- (no test)"}\n\nEach did as its property says. Building.`;
+        return `Tests written first, at ${short(event.held?.from ?? event.sha)} on the default branch:\n${event.files.map((f) => `- ${f}`).join("\n") || "- (none)"}${
+          event.held ? `\n\nHeld back until their task starts:\n${event.held.tasks.map((h) => `- task ${h.task}: ${h.files.join(", ")}`).join("\n")}` : ""
+        }\n\nRun there:\n${event.checked.map((c) => `- ${c.property}: ${c.result}`).join("\n") || "- (no test)"}\n\nEach did as its property says. Building.`;
+      case "TestsGiven":
+        return `The tests of task ${lane._tag === "Build" ? lane.task + 1 : "?"} are on the lane now, at ${short(event.sha)}:\n${event.files.map((f) => `- ${f}`).join("\n") || "- (none)"}${
+          event.kept
+            ? `\n\nAnother file was already at these paths, so it stays, and the builder adds the test writer's test in a new file beside it:\n${event.kept.map((f) => `- ${f} (kept as it was)`).join("\n")}`
+            : ""
+        }\n\nBuilding it.`;
       case "TestsOk":
         return `The owner takes the tests as they are. ${lane._tag === "Fix" ? "Fixing." : "Building."}`;
       case "TestsRedo":
@@ -996,6 +1004,7 @@ const runCode = (t: Target, kept: Kept, guard: Guard): Effect.Effect<CodeRan, un
       const issue = yield* forge.issue(t.repo, t.issue);
       return yield* move(t, kept, yield* writeTests(t, lane, issue, kept.events));
     }
+    if (lane._tag === "GiveTests") return yield* move(t, kept, yield* giveTests(t, lane));
     if (lane._tag === "TestFindings") return yield* move(t, kept, yield* testFindings(t, lane, yield* forge.issue(t.repo, t.issue), kept.events));
     if (lane._tag === "Mutate" || lane._tag === "AnswerMutants") {
       const head = yield* tryOr(() => tipOf(t.root, homeOf(t, lane.pr))).pipe(Effect.orElseSucceed(() => null));
@@ -1078,6 +1087,28 @@ const restore = (t: Target, lane: Extract<Lane, { _tag: "PutBack" }>) =>
     if (sha !== head) yield* saveOurs(t, home, sha);
     return { _tag: "FilesPutBack", sha } satisfies Event;
   }).pipe(orStuck((why) => `could not put the test writer's files back: ${why}`));
+
+/**
+ * Puts a task's held tests on the lane exactly as written, in one commit on top of the earlier tasks' work. Run again
+ * after a stop halfway, it finds them there and adds no second commit. Another file at a held path, from the default
+ * branch or a round the owner accepted, is never replaced: it stays, and the event names it.
+ */
+const giveTests = (t: Target, lane: Extract<Lane, { _tag: "GiveTests" }>) =>
+  Effect.gen(function* () {
+    const home = homeOf(t, null);
+    const { from, files: held } = lane.held;
+    const head = yield* tryOr(() => tipOf(t.root, home));
+    const [first, ...rest] = yield* tryOr(() =>
+      held.filter((path) => {
+        const there = textAt(t.root, head, path);
+        return there !== null && there !== textAt(t.root, from, path);
+      }),
+    );
+    const files = held.filter((path) => path !== first && !rest.includes(path));
+    const sha = yield* tryOr(() => putBack(t.root, head, from, files, `Tests of task ${lane.task + 1} for #${t.issue}\n\nWritten first with the others, and held back until this task.`));
+    if (sha !== head) yield* saveOurs(t, home, sha);
+    return { _tag: "TestsGiven", sha, files, ...(first === undefined ? {} : { kept: [first, ...rest] as const }) } satisfies Event;
+  }).pipe(orStuck((why) => `could not put the tests of task ${lane.task + 1} on the lane: ${why}`));
 
 /** Times a refused writer form is asked again: the box's wall is strict. */
 const WRITER_ASKS = 2;
@@ -1276,17 +1307,38 @@ const mergeExam = (t: Target, lane: Extract<Lane, { _tag: "ExamMerge" }>, events
   }).pipe(orStuck((why) => `could not merge the rule changes: ${why}`));
 
 
-/** Where the test writer may write at `sha`: `[tests] includes`, and the files there it covers, which exist. */
-const boxAt = (t: Target, sha: string) => {
+/**
+ * Where the test writer may write at `sha`: `[tests] includes`, and the files there it covers, which exist. The files held
+ * for `tasks` count as taken: they are not at `sha`, but come later at those paths.
+ */
+const boxAt = (t: Target, sha: string, tasks: ReadonlyArray<LaneTask>) => {
   const includes = t.config.tests.includes;
   const included = includedBy(includes);
-  return { includes, taken: filesAt(t.root, sha).filter(included) };
+  return { includes, taken: [...new Set([...filesAt(t.root, sha).filter(included), ...tasks.flatMap((task) => task.held?.files ?? [])])] };
+};
+
+/**
+ * Which of `files` wait for a later task of a split plan (issue #171), each under its Property's task. A file from an
+ * earlier draft that no test names goes with the last task, since code cannot tell what it needs. Pure.
+ */
+const heldOf = (brief: Brief, files: ReadonlyArray<string>, tests: Drafted["tests"]) => {
+  if (!brief.properties.some((p) => p.task !== undefined)) return [];
+  const last = buildsOf(brief);
+  const taskOf = (file: string) => {
+    const test = tests.find((x) => x.file === file);
+    return brief.properties.find((p) => p.id === test?.property)?.task ?? last;
+  };
+  return brief.tasks.flatMap((_, i) => {
+    const [first, ...rest] = i === 0 ? [] : files.filter((file) => taskOf(file) === i + 1);
+    return first === undefined ? [] : [{ task: i + 1, files: [first, ...rest] as const }];
+  });
 };
 
 /**
  * The test writer's first job (tea: test-writer/machine.ts): one test per property, written lean against the default
  * branch, committed there by code, and run there. Each test's result is checked against its property; a surprise asks
- * the owner. The commit is saved on the lane, and the build starts from it.
+ * the owner. The commit is saved on the lane, and the build starts from it. In a split plan the later tasks' files are
+ * taken off again in a second commit on top, so the first one stays in the lane's history with every test.
  */
 const writeTests = (t: Target, lane: Extract<Lane, { _tag: "Tests" }>, issue: Ticket, events: ReadonlyArray<Event>) =>
   Effect.gen(function* () {
@@ -1294,7 +1346,7 @@ const writeTests = (t: Target, lane: Extract<Lane, { _tag: "Tests" }>, issue: Ti
       fetchBase(t.root);
       return baseTip(t.root);
     });
-    const box = yield* tryOr(() => boxAt(t, base));
+    const box = yield* tryOr(() => boxAt(t, base, lane.brief.tasks));
     const redo = lane.redo;
     const earlier =
       redo === null
@@ -1352,15 +1404,24 @@ const writeTests = (t: Target, lane: Extract<Lane, { _tag: "Tests" }>, issue: Ti
       const focus = [...new Set([...drafted.files.map((f) => f.path), ...crashed])];
       return { _tag: "TestsBroke", sha, files, output: diagnosticOf(tested.report, tested.output, focus) } satisfies Event;
     }
-    yield* tryOr(() => saveLane(t.root, homeOf(t, null), sha));
+    const [later, ...others] = heldOf(lane.brief, files, drafted.tests);
+    // The writer's files are new on the default branch, so as they are at `base` means gone.
+    const start =
+      later === undefined
+        ? sha
+        : yield* tryOr(() =>
+            putBack(t.root, sha, base, [later, ...others].flatMap((h) => h.files), `Hold back the later tasks' tests for #${t.issue}\n\nEach comes back when its task starts.`),
+          );
+    yield* tryOr(() => saveLane(t.root, homeOf(t, null), start));
     const [first, ...rest] = read.found;
     return {
       _tag: "TestsWritten",
-      sha,
+      sha: start,
       // Every file in the commit, carried redo files included, so the builder's change guard covers them all.
       files,
       checked: read.checked,
       ...(first ? { found: [first, ...rest] } : {}),
+      ...(later ? { held: { from: sha, tasks: [later, ...others] as const } } : {}),
     } satisfies Event;
   }).pipe(Effect.catch((why: string) => Effect.succeed({ _tag: "Stuck", reason: `could not write the tests: ${why}` } satisfies Event)));
 
@@ -1376,7 +1437,7 @@ const testFindings = (t: Target, lane: Extract<Lane, { _tag: "TestFindings" }>, 
     const home = homeOf(t, fixing.pr);
     const base = yield* tryOr(() => tipOf(t.root, home));
     const redo = lane.redo;
-    const box = yield* tryOr(() => boxAt(t, base));
+    const box = yield* tryOr(() => boxAt(t, base, fixing.brief.tasks));
     // Owner-redo files, plus any tests committed on the tip since that redo (an interrupted broken draft that was
     // pushed before TestsBroke was recorded): the writer may rewrite each, and the prompt shows their last text.
     const since =
@@ -1496,7 +1557,7 @@ const mutateAt = (t: Target, lane: Extract<Lane, { _tag: "Mutate" }>, events: Re
  */
 const answerMutants = (t: Target, lane: Extract<Lane, { _tag: "AnswerMutants" }>, issue: Ticket, events: ReadonlyArray<Event>) =>
   Effect.gen(function* () {
-    const box = yield* tryOr(() => boxAt(t, lane.sha));
+    const box = yield* tryOr(() => boxAt(t, lane.sha, lane.brief.tasks));
     const cwd = yield* tryOr(() => workspace(t.root, t.repo, t.issue, "AnswerMutants", { _tag: "Lane", home: homeOf(t, lane.pr) }));
     const prompt = mutantsPrompt({
       issue: `#${t.issue} (${issue.title})`,
@@ -1665,6 +1726,17 @@ const overlapOf = (t: Target, events: ReadonlyArray<Event>): Effect.Effect<strin
     Effect.catch(({ why }) => Effect.succeed(uncheckedText(why))),
   );
 
+/** The test writer's files that are on the lane: each one written, without those still held: for a later or a cut task, or because another file is at the path. Pure. */
+const writtenHere = (events: ReadonlyArray<Event>): ReadonlyArray<string> => {
+  const held = new Set<string>();
+  for (const e of events) {
+    // A finding's test may take the path of a cut task's test, which never came: written there, it is on the lane.
+    if (e._tag === "TestsWritten" || e._tag === "TestsGiven") for (const file of e.files) held.delete(file);
+    if (e._tag === "TestsWritten") for (const h of e.held?.tasks ?? []) for (const file of h.files) held.add(file);
+  }
+  return writtenFiles(events).filter((file) => !held.has(file));
+};
+
 const answer = (t: Target, kept: Kept) =>
   Effect.gen(function* () {
     const forge = yield* Forge;
@@ -1674,7 +1746,7 @@ const answer = (t: Target, kept: Kept) =>
       case "Build":
       case "Fix": {
         const info = yield* forge.issue(t.repo, t.issue);
-        const written = writtenFiles(kept.events);
+        const written = writtenHere(kept.events);
         const model = t.config.agents[stepModel[lane._tag]];
         return {
           mover: "agent",
@@ -1789,6 +1861,7 @@ const answer = (t: Target, kept: Kept) =>
       case "ExamMerge":
       case "Tests":
       case "TestFindings":
+      case "GiveTests":
       case "Mutate":
       case "AnswerMutants":
       case "PutBack":
@@ -2172,7 +2245,8 @@ const touchedIn = (at: string, from: string, events: ReadonlyArray<Event>) =>
  * A builder is done: code saves its copy's commits on the lane, on this machine. After a split plan's last task, or a
  * plan built as one, it keeps Built with the report's summary, for the PR that Publish opens once checks and review
  * pass; after an earlier task it keeps TaskBuilt, and the next task's builder starts from the lane. `at` is the
- * builder's copy.
+ * builder's copy. With nothing new committed, the first task asks the owner (BuiltNothing); a later one counts as built
+ * by the tasks before it, and its checks and review still judge it.
  */
 export const built = (t: Target, at: string, report: Report) =>
   Effect.gen(function* () {
@@ -2183,23 +2257,31 @@ export const built = (t: Target, at: string, report: Report) =>
     if (lane._tag !== "Build") return yield* refuse(`the lane is at ${lane._tag}, not Build`);
     const dirty = yield* gitOr(() => uncommitted(at));
     if (dirty.length > 0) return yield* refuse(`commit your changes first:\n${dirty.join("\n")}`);
+    const keepBuilt = (report: Report, touched: Effect.Success<ReturnType<typeof touchedIn>> = {}) => {
+      const rest = { ...said(report), ...touched };
+      const event: Event = lane.task < buildsOf(lane.brief) - 1 ? { _tag: "TaskBuilt", ...rest } : { _tag: "Built", summary: report.summary, ...rest };
+      return move(t, kept, event).pipe(Effect.map((after) => after.lane));
+    };
     let touched: Effect.Success<ReturnType<typeof touchedIn>> = {};
     if (lane.task === 0 && lane.brief.tests === null) {
       // No test writer ran, so there is no file of its to change.
       if ((yield* gitOr(() => aheadOfBase(at))) === 0) return yield* refuse("nothing is committed on top of the default branch");
     } else {
       const tip = yield* gitOr(() => tipOf(t.root, homeOf(t, null)));
-      const what = lane.task === 0 ? "the tests' commit" : "the last task's commits";
+      const what = lane.task === 0 ? "the tests' commit" : "the lane's latest commits";
       if (!(yield* gitOr(() => contains(at, tip)))) return yield* refuse(`your copy does not have ${what} (${short(tip)}): start from \`cirak workspace\``);
-      // Nothing new on top: what the task asks is already built. The lane asks the owner whether to go on (tea's no_change).
-      if ((yield* gitOr(() => headOf(at))) === tip)
-        return (yield* move(t, kept, { _tag: "BuiltNothing", says: report.summary || `nothing is committed on top of ${what}` })).lane;
+      // Nothing new on top: what the task asks is already built.
+      if ((yield* gitOr(() => headOf(at))) === tip) {
+        const says = report.summary || `nothing is committed on top of ${what}`;
+        // The first task: nothing was built at all, so the lane asks the owner whether to go on (tea's no_change).
+        if (lane.task === 0) return (yield* move(t, kept, { _tag: "BuiltNothing", says })).lane;
+        // Tea asks for every build. An earlier task can build a later one, so this one goes on (issue #171).
+        return yield* keepBuilt({ ...report, notes: [`Task ${lane.task + 1}'s builder changed nothing: ${says}`, ...report.notes] });
+      }
       touched = yield* touchedIn(at, tip, kept.events);
     }
     yield* saveFrom(t, at, null);
-    const rest = { ...said(report), ...touched };
-    if (lane.task < buildsOf(lane.brief) - 1) return (yield* move(t, kept, { _tag: "TaskBuilt", ...rest })).lane;
-    return (yield* move(t, kept, { _tag: "Built", summary: report.summary, ...rest })).lane;
+    return yield* keepBuilt(report, touched);
   });
 
 /**

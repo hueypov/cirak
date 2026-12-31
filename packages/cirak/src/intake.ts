@@ -166,8 +166,10 @@ export const planForm = {
           },
           // tea's Property has `tool: "test"` (plan.ts). Only one value, so the lane does not keep it.
           tool: { type: "string", enum: ["test"] },
+          // Not in tea: the task after which its test passes, from 1, so code can hold later tests back. Null for one task.
+          task: { type: ["integer", "null"] },
         },
-        required: ["when", "result", "why", "behavior", "code", "tool"],
+        required: ["when", "result", "why", "behavior", "code", "tool", "task"],
         additionalProperties: false,
       },
     },
@@ -283,6 +285,8 @@ const Plan = Schema.Struct({
       code: Schema.Array(Schema.Struct({ file: Schema.String, name: Schema.String })),
       // Missing in a form from before #28.
       tool: Schema.optionalKey(Schema.Literal("test")),
+      // Missing in a form from before #171.
+      task: Schema.optionalKey(Schema.NullOr(Schema.Int)),
     }),
   ),
   noTestsWhy: Schema.NullOr(Schema.String),
@@ -404,6 +408,9 @@ export const checkPlan = (form: PlanForm, criteria: Criteria, repo: RepoView): R
     const name = `Property ${i + 1}`;
     if (!p.when.trim() || !p.result.trim() || !p.why.trim()) problems.push(`${name} needs when, result and why, each said.`);
     if (p.behavior === "existing" && p.code.length === 0) problems.push(`${name} is existing, so it checks code that is there: name its file and name in code.`);
+    const count = form.tasks.length;
+    if (count > 1 && (p.task == null || p.task < 1 || p.task > count))
+      problems.push(`${name} ${p.task == null ? "names no task" : `names task ${p.task}, which the plan does not have`}: give the number, 1 to ${count}, of the task after which its test passes.`);
     for (const c of p.code) {
       const file = pathOf(c.file);
       if (!c.name.trim()) problems.push(`${name} names ${c.file} with no name in it.`);
@@ -494,6 +501,7 @@ const propertiesOf = (form: PlanForm): ReadonlyArray<Property> =>
     why: p.why.trim(),
     behavior: p.behavior,
     code: p.code.map((c) => ({ file: pathOf(c.file), name: c.name.trim() })),
+    ...(form.tasks.length > 1 && p.task != null ? { task: p.task } : {}),
   }));
 
 /** The properties and the api, as the Planned event keeps them. Pure. */

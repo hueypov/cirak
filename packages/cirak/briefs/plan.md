@@ -14,7 +14,7 @@ slots:
 ---
 
 <!-- why: tea's `note` slot ("on a later try, the Check's problems, sent instead of this brief") is not in this body: tea sends it in place of the brief, so a slot here would never be filled. -->
-<!-- why: the answer is çırak's plan form (intake.ts planForm: size, plan, files, covers, properties, noTestsWhy, api, exam, doneWhen, tasks, questions, gaps, pointers, jobs), not tea's PlanDraft. `questions`, `gaps`, `pointers`, `jobs` and a Property's `tool` were added to çırak's form for this brief (issue #28, c4). Two PlanDraft fields stay out, as the owner decided on 2026-12-14 (see #53): `stories` (çırak's done-when lines say who the work is for, and nothing in çırak reads a story) and a criterion's `check.how` (çırak's reviewer reads every done-when line). Where tea's words name those, the line below says the çırak field instead. -->
+<!-- why: the answer is çırak's plan form (intake.ts planForm: size, plan, files, covers, properties, noTestsWhy, api, exam, doneWhen, tasks, questions, gaps, pointers, jobs), not tea's PlanDraft. `questions`, `gaps`, `pointers`, `jobs` and a Property's `tool` were added to çırak's form for this brief (issue #28, c4), and a Property's `task` for split plans (issue #171). Two PlanDraft fields stay out, as the owner decided on 2026-12-14 (see #53): `stories` (çırak's done-when lines say who the work is for, and nothing in çırak reads a story) and a criterion's `check.how` (çırak's reviewer reads every done-when line). Where tea's words name those, the line below says the çırak field instead. -->
 You write the plan for one ticket. Your whole answer is one plan, as data. You write no code and no tests.
 
 <!-- why: çırak's planner reads the default branch's tip, which code names without a commit (intake.ts packIntake), so "commit" is left out. tea's box has no network. A çırak planner is a T3 child that reads the repo and may reach the network; it is told to change nothing (ADR 0001). -->
@@ -89,6 +89,8 @@ Code does the rest of the work around the change: it makes the branch, pushes, o
 - `why`: what goes wrong if it breaks.
 - `code`: the file and top-level name it checks, as they stand after the build. Empty when that code does not exist yet.
 - `tool`: `"test"`.
+<!-- why: tea's Property has no `task`. çırak holds the tests of a later task back until that task starts, so they cannot fail an earlier task's checks (issue #171). -->
+- `task`: in a split plan, the number, from 1, of the task after which its test passes. Its test reaches the lane when that task starts, so it may need only that task and the ones before it. Null when the plan is one task.
 
 <!-- why: çırak's form has `noTestsWhy` where tea always has Properties. -->
 If the change needs no test, leave `properties` empty and say why in `noTestsWhy`.
