@@ -46,12 +46,21 @@ const OWN_TESTS =
 /** What a change to the test writer's files does (work.ts, `touchedIn`). */
 const KEEP_TESTS = "Do not change them: a change to one stops the lane for the owner, whether or not a deviation names it.";
 
-/** The tests a builder must make pass, written first by the test writer, and the names they import. Empty when none. */
+/**
+ * The tests a builder must make pass, written first by the test writer, and the names they import. Empty when none. In a
+ * split plan only the tests of its task and the ones before are on the lane, and it is told where the others are.
+ */
 const testsOf = (lane: BuildLane) => {
   const tests = lane.brief.tests;
   if (lane.brief.small) return `${OWN_TESTS}\n`;
   const api = lane.brief.api ? `The tests import these names; build them as written:\n\`\`\`ts\n${lane.brief.api}\n\`\`\`\n` : "";
   if (tests === null) return api;
+  if (lane.brief.properties.some((p) => p.task !== undefined)) {
+    const later = lane.brief.tasks.slice(lane.task + 1).some((t) => t.held)
+      ? " The tests of later tasks are not here: they come with their own tasks. Do not look for them or build ahead."
+      : "";
+    return `Tests come first: the lane has the test writer's tests for this task and the ones before it (${tests.files.join(", ") || "none"}). The ones that fail now are yours to make pass. ${KEEP_TESTS}${later}\n${api}`;
+  }
   return `Tests come first: the lane starts with the test writer's commit (${tests.files.join(", ")}), one test per property of the plan. The new ones fail now; make them pass. ${KEEP_TESTS}\n${api}`;
 };
 
@@ -128,7 +137,7 @@ const buildBrief = (
   });
 };
 
-/** `decisions`: what the owner decided before the plan (review.ts decisionsOf). `written`: every file the test writer wrote (tests.ts writtenFiles). */
+/** `decisions`: what the owner decided before the plan (review.ts decisionsOf). `written`: the test writer's files that are on the lane (work.ts writtenHere). */
 export const briefOf = (
   lane: AgentLane,
   repo: Repo,

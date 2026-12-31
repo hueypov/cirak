@@ -14,6 +14,7 @@ slots:
   pointers: places worth reading, each with why
   includes: the patterns a new file must match
   taken: files at the base that includes covers
+  helpers: where a helper goes - a file of its own, or in a split plan inside the test file, with each task's tests in files of their own
   test_command: how to run one test file here
   redo: on a redo, the files of yours a person sent back, to write again; else None.
 ---
@@ -73,7 +74,8 @@ These exist already, so they are never written:
 
 {taken}
 
-A helper shared by several tests goes in a new file under a pattern above.
+<!-- why: tea lets tests share a helper file. In a split plan çırak holds a later task's test files back until that task starts (issue #171), so a file belongs to one task and no helper is shared (testwriter.ts helpersWords). -->
+{helpers}
 
 # Files to write again
 

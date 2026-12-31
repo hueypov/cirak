@@ -27,6 +27,8 @@ export const Property = Schema.Struct({
   why: Schema.NonEmptyString,
   behavior: Schema.Literals(["new", "existing"]),
   code: Schema.Array(Schema.Struct({ file: Schema.NonEmptyString, name: Schema.NonEmptyString })),
+  /** The task, from 1, after which its test passes. Missing: the plan is one task, or is from before issue #171. */
+  task: Schema.optionalKey(Schema.Int.pipe(Schema.check(Schema.isGreaterThan(0)))),
 });
 export type Property = typeof Property.Type;
 
@@ -146,6 +148,23 @@ export const onceEach = <A extends { readonly id: string; readonly kind: string;
   return [...each, ...once];
 };
 
+/** Whether these Properties are a split plan's, each with its task. A finding's have none. Pure. */
+const isSplit = (properties: ReadonlyArray<Property>): boolean => properties.some((p) => p.task !== undefined);
+
+/**
+ * What stops code from holding a later task's files back (issue #171): a file with tests of two tasks, and a file that
+ * holds no test, since a shared helper may need a later task's code. Empty when the plan is not split. Pure.
+ */
+const apartProblems = (written: Written, properties: ReadonlyArray<Property>): ReadonlyArray<string> => {
+  if (!isSplit(properties)) return [];
+  return written.files.flatMap(({ path }) => {
+    const here = written.answers.filter((a) => a.kind === "test" && a.file === path);
+    if (here.length === 0) return [`\`${path}\` holds no test that an answer names. Put a helper inside the test file that uses it.`];
+    const tasks = [...new Set(properties.filter((p) => here.some((a) => a.property === p.id)).map((p) => p.task))];
+    return tasks.length > 1 ? [`\`${path}\` holds tests of tasks ${tasks.join(" and ")}. Give each task's tests files of their own.`] : [];
+  });
+};
+
 /** The test writer's answer, read: its files, each test by name, and each property no test can check. */
 export type Drafted = {
   readonly files: ReadonlyArray<File>;
@@ -199,6 +218,7 @@ export const readWritten = (
           ? [`${a.id} says no test can check it, and not why.`]
           : [],
     ),
+    ...apartProblems(w, properties),
   ];
   if (problems.length) return { refused: `fix each of these:\n${problems.map((p) => `- ${p}`).join("\n")}` };
   return {
@@ -241,6 +261,12 @@ export const testCommandWords = (command: ReadonlyArray<string> | null | undefin
 /** The ticket slot: the issue's title, text and comments, fenced; an ask with none names the issue only. Pure. */
 export const ticketSlot = (ask: { readonly issue: string; readonly ticket?: Ticket }): string =>
   ask.ticket === undefined ? ask.issue : ticketWords(ask.ticket);
+
+/** What the writer is told about files several tests share: none in a split plan (`apartProblems`). */
+const helpersWords = (properties: ReadonlyArray<Property>): string =>
+  isSplit(properties)
+    ? "This plan is split into tasks, and each Property names its `task`. One file holds tests of one task only, and every file holds a test that an answer names. Code keeps a later task's files away until that task starts, so put a small helper inside each test file that uses it."
+    : "A helper shared by several tests goes in a new file under a pattern above.";
 
 /** What the test writer is sent: briefs/test-writer.md. Pure. */
 export const writerPrompt = (ask: {
@@ -287,6 +313,7 @@ export const writerPrompt = (ask: {
     pointers: pointersWords(ask.pointers ?? []),
     includes: listed(ask.box.includes),
     taken: listed(ask.box.taken),
+    helpers: helpersWords(ask.properties),
     // tea: settings.test_writer.run, joined. çırak's repo may set none: see testCommandWords.
     test_command: testCommandWords(ask.testCommand),
     // tea: listed(redo.files). çırak adds the owner's note and each file's last text.

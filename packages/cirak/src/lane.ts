@@ -13,7 +13,7 @@
  * (AwaitTouchedOk). Their yes goes on to the checks; a send-back has code put those files back (PutBack), then one Fix.
  *
  * A plan split into tasks runs each task as tea's plan lane does (stages/lane/view.ts): build, check, and a review of
- * that task's done-when lines, fixed until it passes; then the next task. After the last, one review over every line
+ * that task's done-when lines, fixed until it passes; then (GiveTests →) the next task. After the last, one review over every line
  * (`task: null`) before Publish. A plan built as one gets only that last review.
  *
  * Rule changes first (tea's exam step): rule files the plan lists are written by a lean writer that builds nothing, land
@@ -25,6 +25,8 @@
  * Tests first (tea's test writer, testwriter.ts): when the plan has properties and the repo has a test command, a lean
  * writer writes one test each before any build, and code runs them on the default branch: a `new` property's must fail
  * there, an `existing` one's must pass. A surprise asks the owner. The builder starts from the tests' commit.
+ * In a split plan the tests of later tasks are held back after that run, so an earlier task's checks never see them. Once
+ * the review of the task before passes, code puts a task's tests on the lane (GiveTests), then its build starts.
  * A failed review goes to the same writer first (tea, routes.ts:332): one test per finding, on the lane's head, which
  * must fail there. Then the fix round makes them pass, and may not change them.
  *
@@ -71,6 +73,12 @@ export type Covered = typeof Covered.Type;
 /** One part of a plan that a fresh builder builds and commits on its own: the criteria it meets, and its files. */
 export const Task = Schema.Struct({ title: Text, criteria: Schema.Array(CriterionId), files: Schema.Array(Text) });
 export type Task = typeof Task.Type;
+
+/** A later task's tests, held back until it starts: the files, as they are at commit `from`. */
+export type Held = { readonly from: string; readonly files: ReadonlyArray<string> };
+
+/** A task on the lane. `held` goes with its task, so a cut that shifts the numbers cannot mix them up. Missing: none are held. */
+export type LaneTask = Task & { readonly held?: Held };
 
 /** Most tasks a plan may split into. */
 export const MAX_TASKS = 4;
@@ -173,13 +181,23 @@ export const Event = Schema.Union([
   /**
    * The test writer's commit on the default branch, saved on the lane: its new files, and each test's result there.
    * `found`: the surprises, each a question for the owner; missing when every test did as its property says.
+   * `held`: in a split plan, which of `files` are not at `sha` but wait for their task (its number, from 1), as they are at
+   * `from`, the commit with every test, which ran. Missing: none are held, as on every lane from before issue #171.
    */
   Schema.TaggedStruct("TestsWritten", {
     sha: Sha,
     files: Schema.Array(Text),
     checked: Schema.Array(Checked),
     found: Schema.optionalKey(Schema.NonEmptyArray(Found)),
+    held: Schema.optionalKey(
+      Schema.Struct({
+        from: Sha,
+        tasks: Schema.NonEmptyArray(Schema.Struct({ task: Schema.Int.pipe(Schema.check(Schema.isGreaterThan(1))), files: Schema.NonEmptyArray(Text) })),
+      }),
+    ),
   }),
+  /** Code put the next task's held tests on the lane, exactly as written, as `sha`. */
+  Schema.TaggedStruct("TestsGiven", { sha: Sha, files: Schema.NonEmptyArray(Text) }),
   /** The owner takes the tests as they are, surprises and all. */
   Schema.TaggedStruct("TestsOk", {}),
   /** The owner sends the tests back to the writer, with what to change. */
@@ -328,8 +346,8 @@ export const Event = Schema.Union([
   Schema.TaggedStruct("Merged", { sha: Sha }),
   Schema.TaggedStruct("Stuck", { reason: Text }),
   /**
-   * The builder committed nothing on top of the lane: what it found is already built. `says`: its words. The lane
-   * parks and asks the owner whether to go on with the work as it is (tea's `no_change` ask, stages/pipeline/machine.ts:878).
+   * The builder committed nothing on top of the lane: what it found is already built. `says`: its words. Only the first
+   * task's builder records it now (work.ts, `built`); on older lanes any task's may have. The lane parks and asks the owner whether to go on with the work as it is (tea's `no_change` ask, stages/pipeline/machine.ts:878).
    */
   Schema.TaggedStruct("BuiltNothing", { says: Text }),
   /** The owner says go on with the work as it is, after BuiltNothing: the build counts as done, and code's checks still run (tea machine.ts:887). */
@@ -356,7 +374,7 @@ export type Brief = {
   readonly nextCriterionId: number;
   readonly criteria: Criteria;
   readonly plan: string;
-  readonly tasks: ReadonlyArray<Task>;
+  readonly tasks: ReadonlyArray<LaneTask>;
   readonly deviations: ReadonlyArray<string>;
   /**
    * What the builders and fixers left undone, disputed, or found unclear (tea's `left`, `disputed`, `gaps`), labelled,
@@ -372,7 +390,10 @@ export type Brief = {
   readonly pointers?: ReadonlyArray<Pointer>;
   /** Each task's whole job, and the plan's own. Missing: none (a lane planned before #28). */
   readonly jobs?: ReadonlyArray<Job>;
-  /** The test writer's commit, which the first build starts from; null when no tests were written first. */
+  /**
+   * The test writer's commit, which the first build starts from, and its files that are on the lane now (a later task's
+   * may still be held); null when no tests were written first.
+   */
   readonly tests: { readonly sha: string; readonly files: ReadonlyArray<string> } | null;
   /** The issue is small: no test writer and no mutation step; the builder and fixer write the tests. */
   readonly small?: true;
@@ -481,7 +502,7 @@ export type Lane =
   | { readonly _tag: "Tests"; readonly brief: Brief; readonly redo: { readonly note: string; readonly sha: string; readonly files: ReadonlyArray<string> } | null; readonly tries?: number }
   /**
    * The tests at `sha` surprised: the owner takes them or sends them back. `fixing`: the fix round they were written for,
-   * when they test a review's findings; null for the tests written first.
+   * when they test a review's findings; null for the tests written first. `held`: the later tasks' tests, not at `sha`.
    */
   | {
       readonly _tag: "AwaitTestsOk";
@@ -490,6 +511,7 @@ export type Lane =
       readonly files: ReadonlyArray<string>;
       readonly found: ReadonlyArray<Found>;
       readonly fixing: Fixing | null;
+      readonly held?: HeldTests;
     }
   /**
    * A review failed, and the builder cannot add a test (tea, routes.ts:332): the test writer writes one per finding on
@@ -502,6 +524,8 @@ export type Lane =
       readonly redo: { readonly note: string; readonly sha: string; readonly files: ReadonlyArray<string> } | null;
       readonly tries?: number;
     }
+  /** The task before passed its review: code puts the tests held for `task` on the lane, then its build starts. */
+  | { readonly _tag: "GiveTests"; readonly brief: Brief; readonly task: number; readonly held: Held }
   /** `task`: which build this is, from 0, below `buildsOf(brief)`. */
   | { readonly _tag: "Build"; readonly brief: Brief; readonly task: number }
   /** `pr`: null until Publish opens it. `task`: the task whose review this loop works toward, or null for the last review over every line. */
@@ -578,6 +602,39 @@ type Examining = { readonly brief: Brief; readonly changes: ReadonlyArray<ExamCh
 /** After the plan's yes, or once the rule changes are on main: the tests first, or the build. */
 const toWork = (brief: Brief, rules: Rules): Lane =>
   rules.testsFirst && !brief.small && brief.properties.length > 0 ? { _tag: "Tests", brief, redo: null } : { _tag: "Build", brief, task: 0 };
+
+type HeldTests = NonNullable<Extract<Event, { _tag: "TestsWritten" }>["held"]>;
+
+/** To the first build on the tests written first, with each later task's held tests kept on that task. Pure. */
+const toFirstBuild = (brief: Brief, tests: { readonly sha: string; readonly files: ReadonlyArray<string> }, held: HeldTests | undefined): Lane => {
+  const away = new Set(held?.tasks.flatMap((h) => h.files));
+  const tasks = brief.tasks.map((task, i): LaneTask => {
+    const mine = held?.tasks.find((h) => h.task === i + 1);
+    return held && mine ? { ...task, held: { from: held.from, files: mine.files } } : task;
+  });
+  return { _tag: "Build", brief: { ...brief, tasks, tests: { sha: tests.sha, files: tests.files.filter((f) => !away.has(f)) } }, task: 0 };
+};
+
+/** To the build of `task`, through its held tests when it has any. Pure. */
+const toBuild = (brief: Brief, task: number): Lane => {
+  const held = brief.tasks[task]?.held;
+  return held ? { _tag: "GiveTests", brief, task, held } : { _tag: "Build", brief, task };
+};
+
+/** The build of a task whose held tests are on the lane now. Pure. */
+const withGiven = ({ brief, task, held }: Extract<Lane, { _tag: "GiveTests" }>): Lane => ({
+  _tag: "Build",
+  brief: {
+    ...brief,
+    tasks: brief.tasks.map((t, i) => {
+      if (i !== task) return t;
+      const { held: _, ...given } = t;
+      return given;
+    }),
+    tests: brief.tests && { ...brief.tests, files: [...brief.tests.files, ...held.files] },
+  },
+  task,
+});
 
 /** The rule changes back to their writer, until the tries run out. */
 const examAgain = (lane: Examining & { readonly pr: number; readonly sha: string }, note: string): Lane => {
@@ -765,16 +822,27 @@ export const cutProblem = (lane: Parked, drop: ReadonlyArray<string>): string | 
   return null;
 };
 
-/** The brief without the dropped lines. A task not built yet that loses all its lines goes too. Pure. */
-const withoutLines = (brief: Brief, drop: ReadonlyArray<string>, task: number | null): Brief => ({
-  ...brief,
-  criteria: brief.criteria.filter((c) => !drop.includes(c.id)),
-  tasks: brief.tasks.flatMap((t, i) => {
+/**
+ * The brief without the dropped lines. A task not built yet that loses all its lines goes too, with its held tests and
+ * its Properties; the Properties of the tasks after it follow their task's new number. Pure.
+ */
+const withoutLines = (brief: Brief, drop: ReadonlyArray<string>, task: number | null): Brief => {
+  const left = brief.tasks.flatMap((t, i) => {
     const criteria = t.criteria.filter((id) => !drop.includes(id));
     const unbuilt = task !== null && i > task;
-    return unbuilt && t.criteria.length > 0 && criteria.length === 0 ? [] : [{ ...t, criteria }];
-  }),
-});
+    return unbuilt && t.criteria.length > 0 && criteria.length === 0 ? [] : [{ was: i + 1, task: { ...t, criteria } }];
+  });
+  return {
+    ...brief,
+    criteria: brief.criteria.filter((c) => !drop.includes(c.id)),
+    tasks: left.map((l) => l.task),
+    properties: brief.properties.flatMap((p) => {
+      if (p.task === undefined) return [p];
+      const now = left.findIndex((l) => l.was === p.task);
+      return now === -1 ? [] : [{ ...p, task: now + 1 }];
+    }),
+  };
+};
 
 /** The fix round, with the test writer's tests for its findings. Pure. */
 const withTests = (fixing: Fixing, tests: { readonly sha: string; readonly files: ReadonlyArray<string> }): Lane => ({
@@ -923,19 +991,20 @@ const transition = (lane: Lane, event: Event, rules: Rules, legacyFoundIds: bool
       if (event._tag !== "TestsWritten") return refuse();
       const tests = { sha: event.sha, files: event.files };
       return event.found
-        ? { _tag: "AwaitTestsOk", brief: lane.brief, ...tests, found: event.found, fixing: null }
-        : { _tag: "Build", brief: { ...lane.brief, tests }, task: 0 };
+        ? { _tag: "AwaitTestsOk", brief: lane.brief, ...tests, found: event.found, fixing: null, ...(event.held && { held: event.held }) }
+        : toFirstBuild(lane.brief, tests, event.held);
     }
     case "AwaitTestsOk": {
       const tests = { sha: lane.sha, files: lane.files };
-      const redo = event._tag === "TestsRedo" ? { note: event.note, ...tests } : null;
+      // A redo writes from the commit that has every test, the held ones too.
+      const redo = event._tag === "TestsRedo" ? { note: event.note, ...tests, sha: lane.held?.from ?? lane.sha } : null;
       if (lane.fixing !== null) {
         if (event._tag === "TestsOk") return withTests(lane.fixing, tests);
         // Owner redo starts the try count again from 0.
         if (redo !== null) return { _tag: "TestFindings", fixing: lane.fixing, redo, tries: 0 };
         return refuse();
       }
-      if (event._tag === "TestsOk") return { _tag: "Build", brief: { ...lane.brief, tests }, task: 0 };
+      if (event._tag === "TestsOk") return toFirstBuild(lane.brief, tests, lane.held);
       if (redo !== null) return { _tag: "Tests", brief: lane.brief, redo, tries: 0 };
       return refuse();
     }
@@ -947,6 +1016,8 @@ const transition = (lane: Lane, event: Event, rules: Rules, legacyFoundIds: bool
         ? { _tag: "AwaitTestsOk", brief: lane.fixing.brief, ...tests, found: event.found, fixing: lane.fixing }
         : withTests(lane.fixing, tests);
     }
+    case "GiveTests":
+      return event._tag === "TestsGiven" ? withGiven(lane) : refuse();
     case "Build": {
       const last = lane.task === buildsOf(lane.brief) - 1;
       const split = lane.brief.tasks.length > 1;
@@ -1018,7 +1089,7 @@ const transition = (lane: Lane, event: Event, rules: Rules, legacyFoundIds: bool
         if (event.sha !== lane.sha) return checkAgain(lane);
         if (lane.task !== null)
           return lane.task < buildsOf(lane.brief) - 1
-            ? { _tag: "Build", brief: lane.brief, task: lane.task + 1 }
+            ? toBuild(lane.brief, lane.task + 1)
             : { ...lane, task: null };
         const judged = event.judged ?? [];
         if (lane.pr === null)
@@ -1089,8 +1160,9 @@ const transition = (lane: Lane, event: Event, rules: Rules, legacyFoundIds: bool
       if (event._tag === "ScopeCut" && held !== null && cutProblem(lane, event.drop ?? []) === null)
         return { ...held, brief: withoutLines(held.brief, event.drop ?? [], held.task), round: Math.max(held.round, rules.rounds), cut: true };
       if (event._tag !== "Resumed") return refuse();
-      // The files the owner sent back are not back yet: a recheck may not skip that, or the checks run on the changed tests.
-      if (event.recheck !== true || from._tag === "PutBack") return from;
+      // The files the owner sent back are not back yet, or a task's tests are not on the lane: a recheck may not skip that,
+      // or the checks run on the changed tests, or without them.
+      if (event.recheck !== true || from._tag === "PutBack" || from._tag === "GiveTests") return from;
       // Parked from Build: the person finished the work by hand, so no builder runs again.
       if (from._tag === "Build") return asBuilt(from, rules);
       // Parked from TestFindings has no top-level round; the fix round under it does (tea-style recheck).
@@ -1127,6 +1199,7 @@ export const moverOf = (lane: Lane): Mover => {
     case "ExamMerge":
     case "Tests":
     case "TestFindings":
+    case "GiveTests":
     case "Mutate":
     case "AnswerMutants":
     case "PutBack":

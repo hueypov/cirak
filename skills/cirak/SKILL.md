@@ -12,7 +12,8 @@ built by a fresh child, one after another; the owner still approves the plan onc
 (AGENTS.md, `.cirak.toml`, CI, CODEOWNERS, …) land first, in a PR of their own: code checks and reviews it, then it merges only after the owner's yes.
 When the plan has properties and
 the repo sets `[tests] run`, a lean test writer writes one test per property before any build, and code runs them on the
-default branch: a new property's test must fail there, an existing one's must pass. After the checks pass, code mutates
+default branch: a new property's test must fail there, an existing one's must pass. In a split plan each task's tests
+reach the lane only when that task starts. After the checks pass, code mutates
 the added lines (Stryker); every mutant that lives goes back to the test writer. A failed review goes to the test
 writer first too: one test per finding, which must fail. A build or fix that changes any file the test writer wrote keeps its work and
 stops for the owner. A small issue skips
@@ -131,7 +132,9 @@ Its answer is one line of JSON from `cirak next` (or `cirak failed: …`). Act o
   Parked on mutants the writer missed: the owner may instead say ok/approve, which lets them live and goes on to
   review (`cirak approve --issue <N>`). Resume only sends the same mutants back to the writer.
   Parked because the builder changed nothing (what the task asks was already built): the owner may say go on, which
-  takes the work as it is to the checks (`cirak approve --issue <N>`). Resume only runs the builder again.
+  takes the work as it is to the checks (`cirak approve --issue <N>`). Resume only runs the builder again. This stop is
+  for the first task of a plan, or a plan built as one. When a later task's builder finds its task already built, the
+  lane goes on to the checks and the review by itself, and the issue's comment shows the builder's words.
 - **Closing a lane** — when the owner says to close, drop or stop a lane for good (a split, a change of mind), ask why
   if they didn't say, then run `cirak close --issue <N> --why "<the reason, restated>"`. It works at any step before the end,
   posts the reason on the issue, closes the issue as not planned, and leaves the branch and any PR as they are.
