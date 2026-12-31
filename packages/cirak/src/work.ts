@@ -298,7 +298,11 @@ export const commentOf = (event: Event, lane: Lane): string => {
             : "\n\nEach did as its property says. Building."
         }`;
       case "TestsGiven":
-        return `The tests of task ${lane._tag === "Build" ? lane.task + 1 : "?"} are on the lane now, at ${short(event.sha)}:\n${event.files.map((f) => `- ${f}`).join("\n")}\n\nBuilding it.`;
+        return `The tests of task ${lane._tag === "Build" ? lane.task + 1 : "?"} are on the lane now, at ${short(event.sha)}:\n${event.files.map((f) => `- ${f}`).join("\n") || "- (none)"}${
+          event.kept
+            ? `\n\nAnother file was already at these paths, so it stays, and the builder adds the test writer's test in a new file beside it:\n${event.kept.map((f) => `- ${f} (kept as it was)`).join("\n")}`
+            : ""
+        }\n\nBuilding it.`;
       case "TestsOk":
         return `The owner takes the tests as they are. ${lane._tag === "Fix" ? "Fixing." : "Building."}`;
       case "TestsRedo":
@@ -1097,17 +1101,24 @@ const restore = (t: Target, lane: Extract<Lane, { _tag: "PutBack" }>) =>
 
 /**
  * Puts a task's held tests on the lane exactly as written, in one commit on top of the earlier tasks' work. Run again
- * after a stop halfway, it finds them there and adds no second commit.
+ * after a stop halfway, it finds them there and adds no second commit. Another file at a held path, from the default
+ * branch or a round the owner accepted, is never replaced: it stays, and the event names it.
  */
 const giveTests = (t: Target, lane: Extract<Lane, { _tag: "GiveTests" }>) =>
   Effect.gen(function* () {
     const home = homeOf(t, null);
-    const [first, ...rest] = lane.held.files;
-    if (first === undefined) return yield* Effect.fail("no file is held for it");
+    const { from, files: held } = lane.held;
     const head = yield* tryOr(() => tipOf(t.root, home));
-    const sha = yield* tryOr(() => putBack(t.root, head, lane.held.from, lane.held.files, `Tests of task ${lane.task + 1} for #${t.issue}\n\nWritten first with the others, and held back until this task.`));
+    const [first, ...rest] = yield* tryOr(() =>
+      held.filter((path) => {
+        const there = textAt(t.root, head, path);
+        return there !== null && there !== textAt(t.root, from, path);
+      }),
+    );
+    const files = held.filter((path) => path !== first && !rest.includes(path));
+    const sha = yield* tryOr(() => putBack(t.root, head, from, files, `Tests of task ${lane.task + 1} for #${t.issue}\n\nWritten first with the others, and held back until this task.`));
     if (sha !== head) yield* saveOurs(t, home, sha);
-    return { _tag: "TestsGiven", sha, files: [first, ...rest] } satisfies Event;
+    return { _tag: "TestsGiven", sha, files, ...(first === undefined ? {} : { kept: [first, ...rest] as const }) } satisfies Event;
   }).pipe(orStuck((why) => `could not put the tests of task ${lane.task + 1} on the lane: ${why}`));
 
 /** Times a refused writer form is asked again: the box's wall is strict. */
@@ -1724,7 +1735,7 @@ const overlapOf = (t: Target, events: ReadonlyArray<Event>): Effect.Effect<strin
     Effect.catch(({ why }) => Effect.succeed(uncheckedText(why))),
   );
 
-/** The test writer's files that are on the lane: each one written, without those still held for a later or a cut task. Pure. */
+/** The test writer's files that are on the lane: each one written, without those still held: for a later or a cut task, or because another file is at the path. Pure. */
 const writtenHere = (events: ReadonlyArray<Event>): ReadonlyArray<string> => {
   const held = new Set<string>();
   for (const e of events) {

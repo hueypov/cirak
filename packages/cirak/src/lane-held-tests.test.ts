@@ -41,6 +41,14 @@ describe("the held tests of a split plan", () => {
     expect(on(giving, { _tag: "Stuck", reason: "git failed" }, { _tag: "Resumed", recheck: true })).toEqual(giving);
   });
 
+  it("a held test whose path another file has stays held for its builder, with a note of where it is", () => {
+    const lane = on(fold([...planned, written(false), ...reviewed], rules), { _tag: "TestsGiven", sha: WORK, files: [], kept: ["b.test.ts"] });
+    expect(lane).toMatchObject({ _tag: "Build", task: 1, brief: { tests: { files: ["a.test.ts"] } } });
+    if (lane._tag !== "Build") return;
+    expect(lane.brief.tasks.map((t) => t.held?.files)).toEqual([undefined, ["b.test.ts"], ["c.test.ts"]]);
+    expect(lane.brief.notes?.join()).toContain(`${FULL}:b.test.ts`);
+  });
+
   it("a cut task takes its Properties and held tests with it, and the next task's follow its new number", () => {
     const stopped = fold([...planned, written(false), { _tag: "TaskBuilt" }, { _tag: "ChecksFailed", sha: WORK, output: "red" }], rules);
     const lane = on(stopped, { _tag: "ScopeCut", note: "less", drop: ["c2"] }, { _tag: "Fixed" }, ...reviewed.slice(1));

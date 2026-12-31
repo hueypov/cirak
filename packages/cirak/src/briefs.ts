@@ -59,7 +59,13 @@ const testsOf = (lane: BuildLane) => {
     const later = lane.brief.tasks.slice(lane.task + 1).some((t) => t.held)
       ? " The tests of later tasks are not here: they come with their own tasks. Do not look for them or build ahead."
       : "";
-    return `Tests come first: the lane has the test writer's tests for this task and the ones before it (${tests.files.join(", ") || "none"}). The ones that fail now are yours to make pass. ${KEEP_TESTS}${later}\n${api}`;
+    const kept = lane.brief.tasks[lane.task]?.held;
+    const beside = kept
+      ? `\nAnother file is already where the test writer put these tests of your task, so they are not on the lane:\n${list(
+          kept.files.map((path) => `${path}: leave the file there as it is. Print the test with \`git show ${kept.from}:${path}\`, add it unchanged in a new test file in the same folder, and make it pass.`),
+        )}`
+      : "";
+    return `Tests come first: the lane has the test writer's tests for this task and the ones before it (${tests.files.join(", ") || "none"}). The ones that fail now are yours to make pass. ${KEEP_TESTS}${later}${beside}\n${api}`;
   }
   return `Tests come first: the lane starts with the test writer's commit (${tests.files.join(", ")}), one test per property of the plan. The new ones fail now; make them pass. ${KEEP_TESTS}\n${api}`;
 };

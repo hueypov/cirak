@@ -77,7 +77,10 @@ export type Task = typeof Task.Type;
 /** A later task's tests, held back until it starts: the files, as they are at commit `from`. */
 export type Held = { readonly from: string; readonly files: ReadonlyArray<string> };
 
-/** A task on the lane. `held` goes with its task, so a cut that shifts the numbers cannot mix them up. Missing: none are held. */
+/**
+ * A task on the lane. `held` goes with its task, so a cut that shifts the numbers cannot mix them up. Once the task has its
+ * tests, `held` is only those another file kept off the lane (`TestsGiven`). Missing: none are held.
+ */
 export type LaneTask = Task & { readonly held?: Held };
 
 /** Most tasks a plan may split into. */
@@ -196,8 +199,12 @@ export const Event = Schema.Union([
       }),
     ),
   }),
-  /** Code put the next task's held tests on the lane, exactly as written, as `sha`. */
-  Schema.TaggedStruct("TestsGiven", { sha: Sha, files: Schema.NonEmptyArray(Text) }),
+  /**
+   * Code put the next task's held tests on the lane, exactly as written, as `sha`. `kept`: the paths where another file was
+   * already, from the default branch or a round the owner accepted: that file stays, and the task's builder adds the
+   * writer's test beside it.
+   */
+  Schema.TaggedStruct("TestsGiven", { sha: Sha, files: Schema.Array(Text), kept: Schema.optionalKey(Schema.NonEmptyArray(Text)) }),
   /** The owner takes the tests as they are, surprises and all. */
   Schema.TaggedStruct("TestsOk", {}),
   /** The owner sends the tests back to the writer, with what to change. */
@@ -621,20 +628,25 @@ const toBuild = (brief: Brief, task: number): Lane => {
   return held ? { _tag: "GiveTests", brief, task, held } : { _tag: "Build", brief, task };
 };
 
-/** The build of a task whose held tests are on the lane now. Pure. */
-const withGiven = ({ brief, task, held }: Extract<Lane, { _tag: "GiveTests" }>): Lane => ({
-  _tag: "Build",
-  brief: {
-    ...brief,
-    tasks: brief.tasks.map((t, i) => {
-      if (i !== task) return t;
-      const { held: _, ...given } = t;
-      return given;
-    }),
-    tests: brief.tests && { ...brief.tests, files: [...brief.tests.files, ...held.files] },
-  },
-  task,
-});
+/** The build of a task whose held tests are on the lane now, but for those another file kept off it. Pure. */
+const withGiven = ({ brief, task, held }: Extract<Lane, { _tag: "GiveTests" }>, { files, kept }: Extract<Event, { _tag: "TestsGiven" }>): Lane => {
+  const notes = (kept ?? []).map(
+    (path) => `${path} was on the lane already when task ${task + 1} got its tests, so code kept that file. The test writer's own is at ${held.from}:${path}, and task ${task + 1}'s builder was told to add it, unchanged, in a new file.`,
+  );
+  return {
+    _tag: "Build",
+    brief: {
+      ...noted(brief, { notes }),
+      tasks: brief.tasks.map((t, i) => {
+        if (i !== task) return t;
+        const { held: _, ...given } = t;
+        return kept ? { ...given, held: { from: held.from, files: kept } } : given;
+      }),
+      tests: brief.tests && { ...brief.tests, files: [...brief.tests.files, ...files] },
+    },
+    task,
+  };
+};
 
 /** The rule changes back to their writer, until the tries run out. */
 const examAgain = (lane: Examining & { readonly pr: number; readonly sha: string }, note: string): Lane => {
@@ -1017,7 +1029,7 @@ const transition = (lane: Lane, event: Event, rules: Rules, legacyFoundIds: bool
         : withTests(lane.fixing, tests);
     }
     case "GiveTests":
-      return event._tag === "TestsGiven" ? withGiven(lane) : refuse();
+      return event._tag === "TestsGiven" ? withGiven(lane, event) : refuse();
     case "Build": {
       const last = lane.task === buildsOf(lane.brief) - 1;
       const split = lane.brief.tasks.length > 1;
