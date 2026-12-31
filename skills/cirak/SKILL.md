@@ -1,6 +1,6 @@
 ---
 name: cirak
-description: Hand an issue to çırak and carry it to a merged PR — triage, plan, build, check, review, fix, ship — with a cheap operator relaying each step to its own model. Use on "file this and work on it", "let's file this", "work on #N", "cirak #N", "operate #N", and on the owner's answers to a lane: "ok"/"approve" a plan or a merge, "changes: …", "merge it as it is", "cut the scope", "resume", "close #N". Also "cirak status #N".
+description: Hand an issue to çırak and carry it to a merged PR — triage, plan, build, check, review, fix, ship — with a cheap operator relaying each step to its own model. Use on "file this and work on it", "let's file this", "work on #N", "cirak #N", "operate #N", and on the owner's answers to a lane: "ok"/"approve" a plan or a merge, "changes: …", "merge it as it is", "cut the scope", "resume", "close #N". Also "cirak status #N", and "who is working on what?" or "what are the others doing?" in a shared repo.
 ---
 
 # cirak
@@ -158,6 +158,10 @@ that is still running.
   `cirak rate --issue <N> --finding <K> --as noise` (or `--as fix`). Say in one line what it answered: the rule, its
   count, and whether it still blocks. A rule with more noise than fix, and at least 2 noise, only advises from then on.
 - "which rules block?": `cirak rules`, as a short table.
+- "who is working on what?" / "what are the others doing?": `cirak who`, as a short table: issue, title, who, step, PR,
+  last changed. Write "unassigned" where nobody is assigned. The step `needs-you` means the lane waits on its owner. It
+  reads GitHub, so it shows everyone's lanes in this repo, but no costs. `cirak status` and `cirak report` cover this
+  machine only.
 - "how is çırak doing?" / "report": `cirak report`. Sum it up in a few lines: lanes merged, closed and parked, the
   minutes each lane worked and waited on the owner (`workedMinutes`, `waitedMinutes`; null when there are no times), total
   and per-merge spend, the costliest step, fix rounds and stalls, the rules that found most, mutants that lived at

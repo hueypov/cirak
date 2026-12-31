@@ -50,6 +50,9 @@ version brought:
 
 - **1**: checks `minimum`, and claims the issue on GitHub at a start.
 
+`cirak who` lists every open issue çırak works on in the repo: who is assigned, its step, its PR and when it last
+changed. It reads this from GitHub and changes nothing, so it also shows lanes started on other machines.
+
 Limits:
 
 - Two machines signed in as the same GitHub user are not told apart.
