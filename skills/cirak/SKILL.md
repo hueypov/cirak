@@ -71,7 +71,9 @@ instead of starting a new one (below).
 
 ## When the operator stops
 
-Its answer is one line of JSON from `cirak next` (or `cirak failed: …`). Act on `mover`:
+Its answer is one line of JSON from `cirak next` (or `cirak failed: …`). When it has `rate`, show that text too, after
+the question or the result, once per review: leave it out when you already showed it for the same review. It is no
+question and holds nothing up. Act on `mover`:
 
 - **person, step AwaitAnswer** — triage needs something only the owner knows. Ask them the question (`ask`) as
   it is, in one message. When they answer, run `cirak answer --issue <N> --text "<the decision, restated>"`, then continue the
@@ -174,15 +176,17 @@ that is still running.
   spent so far, at list price). Count the entries in `cost.runs` whose `usd` is null, and give that number beside it.
 - "use <model> for #N's <step>": not built yet; say so, and point at `[agents.<step>]` in the user file
   (`~/.config/cirak/config.toml`), which wins. The same keys in `.cirak.toml` are only the fallback.
-- "<K> is noise" / "<K> is right" about a review finding (the numbers in the issue's last review comment):
+- "<K> is noise" / "<K> is right" about a review point (the numbers are in the last review comment with points:
+  on the PR, or on the issue when there is no PR):
   `cirak rate --issue <N> --finding <K> --as noise` (or `--as fix`). Say in one line what it answered: the rule, its
   count, and whether it still blocks. A rule with more noise than fix, and at least 2 noise, only advises from then on.
 - "which rules block?": `cirak rules`, as a short table.
 - "who is working on what?" / "what are the others doing?": `cirak who`, as a short table: issue, title, who, step, PR,
   last changed. Write "unassigned" where nobody is assigned. The step `needs-you` (the label `cirak:needs-you`
   on the issue) means the lane waits on its owner. çırak posts no question or stop on GitHub: only the
-  owner's chat gets it, so a teammate sees a waiting lane by that label or here. Starting the issue prints the exact
-  command to take it over. `cirak who` reads GitHub, so it shows everyone's lanes in this repo, but no costs.
+  owner's chat gets it, so a teammate sees a waiting lane by that label or here. When someone else is
+  assigned, starting the issue is refused and prints the exact command to take it over. When nobody is assigned, the
+  start claims it at once. `cirak who` reads GitHub, so it shows everyone's lanes in this repo, but no costs.
   `cirak status` and `cirak report` cover this machine only.
 - "how is çırak doing?" / "report": `cirak report`. Sum it up in a few lines: lanes merged, closed and parked, the
   minutes each lane worked and waited on the owner (`workedMinutes`, `waitedMinutes`; null when there are no times), total

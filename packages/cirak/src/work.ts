@@ -119,16 +119,8 @@ const numberedNested = (lines: ReadonlyArray<string>) =>
       return `${marker}${line.replace(/\n/g, `\n${" ".repeat(marker.length)}`)}`;
     })
     .join("\n");
-/** The rating invite for a numbered list: it names only the numbers `rate` accepts (bracketed rubric checks), or is empty. */
-const rateInvite = (lines: ReadonlyArray<string>, from = 0): string => {
-  const rateable = lines.flatMap((line, i) => (ruleOf(line) !== null ? [from + i + 1] : []));
-  if (rateable.length === 0) return "";
-  if (rateable.length === lines.length) return ' (rate one with "<number> is noise" or "<number> is right")';
-  const n = rateable[0]!;
-  return ` (rate ${rateable.join(", ")} with "${n} is noise" or "${n} is right")`;
-};
-/** Advice list with its own rating invite. */
-const adviceBlock = (advice: ReadonlyArray<string>, from = 0): string => `\n\nAdvice, not blocking${rateInvite(advice, from)}:\n${numbered(advice, from)}`;
+/** A review's advice, numbered on from its findings: `rate` takes these numbers. */
+const adviceBlock = (advice: ReadonlyArray<string>, from = 0): string => `\n\nAdvice, not blocking:\n${numbered(advice, from)}`;
 
 /** Opening of a review-made ExamRedo note: findings follow as top-level `- ` lines. */
 const REVIEW_EXAM_REDO = "a review of the rule changes found:\n";
@@ -248,7 +240,7 @@ export const commentOf = (event: Event, lane: Lane): string => {
       case "PlanApproved":
         return `Plan approved${event.size ? `, as ${event.size}` : ""}. ${lane._tag === "Tests" ? "Writing a test for each property first." : "Building."}`;
       case "ExamLanded":
-        return `Rule changes written and opened as #${event.pr}:\n${event.files.map((f) => `- ${f}`).join("\n")}\n\nThey merge first, before any test or code. Checking and reviewing them before you read them.`;
+        return `Rule changes written and opened as #${event.pr}:\n${event.files.map((f) => `- ${f}`).join("\n")}\n\nThey merge first, before any test or code. Checks and a review come next, then the owner's approval.`;
       case "ExamReviewed":
         return `The checks and a review passed on the rule changes at ${short(event.sha)}.${event.advice?.length ? `\n\nAdvice, not blocking:\n${numberedNested(event.advice)}` : ""}\n\nThe rule changes are in #${lane._tag === "AwaitExamOk" ? lane.pr : "?"}.`;
       case "ExamApproved":
@@ -260,7 +252,7 @@ export const commentOf = (event: Event, lane: Lane): string => {
           lane._tag === "Exam" ? "The writer writes the others again." : `No rule change is left. ${lane._tag === "Tests" ? "Writing a test for each property first." : "Building."}`
         }\n\n${dropListOf(event.drop)}`;
       case "ExamCaughtUp":
-        return `Took main into the rule changes at ${short(event.sha)}; the files you said yes to are unchanged.`;
+        return `Took main into the rule changes at ${short(event.sha)}; the files the owner approved are unchanged.`;
       case "ExamMerged":
         return `Rule changes merged as ${short(event.sha)}. ${lane._tag === "Tests" ? "Writing a test for each property first." : "Building."}`;
       case "TestsWritten":
@@ -287,8 +279,9 @@ export const commentOf = (event: Event, lane: Lane): string => {
           event.survived.length ? `\n\n${event.survived.length} lived, so a bug like them would pass too. The test writer answers each:\n${event.survived.map((m) => `- ${mutantText(m)}`).join("\n")}` : ""
         }`;
       case "MutantsAnswered":
-        if (event.cannot.length) return "";
-        return `The test writer answered the mutants.${event.killed.length ? `\n\nKilled by new tests (${event.files.join(", ")}), each seen red with its mutant in and green without:\n${event.killed.map((m) => `- ${m}`).join("\n")}` : ""}${
+        // The mutants no test can catch are the owner's question, asked in their chat; the results stay here as a record.
+        if (event.cannot.length && !event.killed.length && !event.noise.length) return "";
+        return `The test writer answered ${event.cannot.length ? "some of the mutants" : "the mutants"}.${event.killed.length ? `\n\nKilled by new tests (${event.files.join(", ")}), each seen red with its mutant in and green without:\n${event.killed.map((m) => `- ${m}`).join("\n")}` : ""}${
           event.noise.length ? `\n\nNoise, left to live (a test would only lock a detail):\n${event.noise.map((m) => `- ${m.mutant}: ${m.why}`).join("\n")}` : ""
         }`;
       case "MutantsMissed":
@@ -323,7 +316,7 @@ export const commentOf = (event: Event, lane: Lane): string => {
         if (event.carried) return `Review carried from ${short(event.carried)} to ${short(event.sha)}: only main moved under it, and the reviewed diff replays to exactly this head.`;
         return `Review passed at ${short(event.sha)}.${gradesOf(event, lane)}${event.advice?.length ? adviceBlock(event.advice) : ""}${reviewTail(event)}`;
       case "ReviewFailed":
-        return `Review failed at ${short(event.sha)}${rateInvite([...event.findings, ...(event.advice ?? [])])}:\n${numbered(event.findings)}${gradesOf(event, lane)}${event.advice?.length ? `\n\nAdvice, not blocking:\n${numbered(event.advice, event.findings.length)}` : ""}${event.found?.length ? `\n\nNew done-when lines from findings no line covered:\n${event.found.map((f) => `- ${f}`).join("\n")}` : ""}${reviewTail(event)}`;
+        return `Review failed at ${short(event.sha)}:\n${numbered(event.findings)}${gradesOf(event, lane)}${event.advice?.length ? adviceBlock(event.advice, event.findings.length) : ""}${event.found?.length ? `\n\nNew done-when lines from findings no line covered:\n${event.found.map((f) => `- ${f}`).join("\n")}` : ""}${reviewTail(event)}`;
       case "DecisionKept":
         return "The owner keeps their decision. Going on with the review's outcome.";
       case "DecisionChanged":
@@ -1657,8 +1650,17 @@ export type Next =
       readonly at: number;
       readonly ask: string;
       readonly say: ReadonlyArray<string>;
+      /** How the owner can rate the last review's points. Left out when none can be rated. */
+      readonly rate?: string;
     }
-  | { readonly mover: "nobody"; readonly step: Step; readonly at: number; readonly result: string }
+  | {
+      readonly mover: "nobody";
+      readonly step: Step;
+      readonly at: number;
+      readonly result: string;
+      /** As above. */
+      readonly rate?: string;
+    }
   /** Code waits on GitHub (CI): run `next` again. */
   | { readonly mover: "wait"; readonly step: Step; readonly at: number; readonly why: string };
 
@@ -2117,7 +2119,8 @@ export const next = (t: Target, operator: string | null = null, ttl = CODE_TTL) 
     yield* cleanUp(t, kept.lane);
     if (operator !== null) yield* mover === "nobody" ? release(t, operator) : claim(t, operator, false, waiting === null ? WAIT_TTL : ttl);
     if (waiting !== null) return { mover: "wait", step: kept.lane._tag, at: kept.events.length, why: waiting } satisfies Next;
-    return yield* answer(t, kept);
+    const answered: Next = yield* answer(t, kept);
+    return answered.mover === "person" || answered.mover === "nobody" ? { ...answered, ...rateHint(t.issue, kept.events) } : answered;
   });
 
 const refuse = (why: string) => Effect.fail(new StoreError({ why }));
@@ -2320,6 +2323,32 @@ const ratingAt = (events: ReadonlyArray<Event>, from: number): number | null => 
 };
 
 /**
+ * The review `rate` takes ratings for: its event index, and its points in the order its comment numbers them. It is the
+ * last review with points, or its original when it was carried. `refused`: why there is none. Pure.
+ */
+const reviewToRate = (issue: number, events: ReadonlyArray<Event>): { readonly at: number; readonly points: ReadonlyArray<string> } | { readonly refused: string } => {
+  const last = events.findLastIndex((e) => e._tag === "ReviewFailed" || (e._tag === "ReviewPassed" && (e.advice?.length ?? 0) > 0));
+  if (last < 0) return { refused: `issue #${issue} has no review finding to rate` };
+  const at = ratingAt(events, last);
+  if (at === null) return { refused: "the carried review's original is not on this lane; cannot rate a copy" };
+  const review = events[at]!;
+  const points = review._tag === "ReviewFailed" ? [...review.findings, ...(review.advice ?? [])] : review._tag === "ReviewPassed" ? (review.advice ?? []) : [];
+  return { at, points };
+};
+
+/** `next`'s `rate`: how the owner can rate the last review's points, with only the numbers `rate` accepts. Empty when it accepts none. Pure. */
+const rateHint = (issue: number, events: ReadonlyArray<Event>): { readonly rate?: string } => {
+  const review = reviewToRate(issue, events);
+  if ("refused" in review) return {};
+  const numbers = review.points.flatMap((point, i) => (ruleOf(point) === null ? [] : [i + 1]));
+  const [first] = numbers;
+  if (first === undefined) return {};
+  return {
+    rate: `You can rate review point${numbers.length > 1 ? "s" : ""} ${numbers.join(", ")}: say "${first} is noise" or "${first} is right". The numbers are those in the last review comment with points.`,
+  };
+};
+
+/**
  * The owner's rating of finding `finding` (from 1) of the lane's last review: "fix" or "noise". A done-when row that was
  * not met is not a rule's finding, and is not rated. A carried review keeps the original event's rating identity, so a
  * corrected rating replaces the prior one for that point after any number of carries. An unresolved origin is refused.
@@ -2328,15 +2357,11 @@ export const rate = (t: Target, finding: number, as: RatingWord) =>
   Effect.gen(function* () {
     const store = yield* Store;
     const kept = yield* store.read(t.repo, t.issue, rulesOf(t.config));
-    const last = kept.events.findLastIndex((e) => e._tag === "ReviewFailed" || (e._tag === "ReviewPassed" && (e.advice?.length ?? 0) > 0));
-    if (last < 0) return yield* refuse(`issue #${t.issue} has no review finding to rate`);
-    const at = ratingAt(kept.events, last);
-    if (at === null) return yield* refuse(`the carried review's original is not on this lane; cannot rate a copy`);
-    const review = kept.events[at]!;
-    const findings =
-      review._tag === "ReviewFailed" ? [...review.findings, ...(review.advice ?? [])] : review._tag === "ReviewPassed" ? (review.advice ?? []) : [];
-    const text = findings[finding - 1];
-    if (text === undefined) return yield* refuse(`the last review has ${findings.length} findings, not ${finding}`);
+    const review = reviewToRate(t.issue, kept.events);
+    if ("refused" in review) return yield* refuse(review.refused);
+    const { at, points } = review;
+    const text = points[finding - 1];
+    if (text === undefined) return yield* refuse(`the last review has ${points.length} findings, not ${finding}`);
     const rule = ruleOf(text);
     if (rule === null) return yield* refuse(`finding ${finding} is not under a rubric check (a done-when line, a deviation, a repo rule or a decision): it is not rated`);
     yield* store.rate(t.repo, { issue: t.issue, at: (kept.before ?? 0) + at + 1, finding, rule, as });
