@@ -400,7 +400,7 @@ describe("a build or fix that changes the test writer's files", { timeout: 120_0
     }
   });
 
-  it("p5: the question and the issue comment name the one changed test, and none of the other files", async () => {
+  it("p5: the question names the one changed test and none of the other files, and the issue comment names none", async () => {
     const w = world("checks");
     await play(w, configOf(), (h) =>
       Effect.gen(function* () {
@@ -410,10 +410,10 @@ describe("a build or fix that changes the test writer's files", { timeout: 120_0
         expect((yield* h.fixed(work.at))._tag).toBe("AwaitTouchedOk");
         const comment = h.comments.join("\n");
         const ask = askIn(yield* h.next());
-        for (const text of [ask, comment]) {
-          expect(text).toContain(B);
-          for (const other of [A, I, HELPER, POSTS]) expect(text).not.toContain(other);
-        }
+        expect(ask).toContain(B);
+        for (const other of [A, I, HELPER, POSTS]) expect(ask).not.toContain(other);
+        expect(comment).toMatch(/fix saved/i);
+        for (const file of [A, B, I, HELPER, POSTS]) expect(comment).not.toContain(file);
       }),
     );
   });

@@ -7,7 +7,7 @@ description: Run agreed issues for the owner until a set time, then send one rep
 
 The owner gives you a window: issues and an end time. Inside it, you answer the lanes for them. Use the `cirak` skill
 for every command. Its "Write for GitHub" rule holds for all you write there in a window: the issues you file, your
-decision comments, why you leave an issue, and the text in your commands.
+decision comments, and the text in your commands.
 
 ## Agree
 
@@ -34,7 +34,7 @@ Write `~/.cirak/windows/<owner>-<repo>-<start date and time>.md` (`$CIRAK_HOME/w
 private to this Mac, so it may keep the owner's exact words. Keep in it:
 
 - this chat's id and the owner's words
-- the issues in order, and each one's state
+- the issues in order, each one's state, and why any was left for the owner
 - the end, with time zone
 - the limits, and whether review leftovers may be built
 - whether it was stopped or is over
@@ -57,9 +57,10 @@ One lane at a time, in the agreed order.
   report.
 - A lane stopped because its issue "now belongs to" someone else: never take it back in a window, also when the line
   prints a command for it. Write nothing on that issue, go on to the next, and list it in the report with who has it.
-- At any other stop, leave the issue for the owner: write why on it, go on to the next, and list it in the report.
-  Such stops: tests written first that surprise, mutants no test can catch, a build that changed the test writer's
-  files, a triage question the owner's words do not answer, any other park. Not a usage limit: carry on after the reset.
+- At any other stop, leave the issue for the owner: keep why in the window file, not on the issue, go on to the next,
+  and list it with why in the report. Such stops: tests written first that surprise, mutants no test can catch, a build
+  that changed the test writer's files, a triage question the owner's words do not answer, any other park. Not a usage
+  limit: carry on after the reset.
 - Never skip checks or review. Never pick "merge it as it is" on a failed review.
 - You may file review leftovers. Build them only if the owner said so at the start.
 - Write each decision as a comment on that issue, while the lane is stopped and before the answering command. Say the

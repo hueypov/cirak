@@ -176,9 +176,11 @@ that is still running.
   count, and whether it still blocks. A rule with more noise than fix, and at least 2 noise, only advises from then on.
 - "which rules block?": `cirak rules`, as a short table.
 - "who is working on what?" / "what are the others doing?": `cirak who`, as a short table: issue, title, who, step, PR,
-  last changed. Write "unassigned" where nobody is assigned. The step `needs-you` means the lane waits on its owner. It
-  reads GitHub, so it shows everyone's lanes in this repo, but no costs. `cirak status` and `cirak report` cover this
-  machine only.
+  last changed. Write "unassigned" where nobody is assigned. The step `needs-you` (the label `cirak:needs-you`
+  on the issue) means the lane waits on its owner. çırak posts no question or stop on GitHub: only the
+  owner's chat gets it, so a teammate sees a waiting lane by that label or here. Starting the issue prints the exact
+  command to take it over. `cirak who` reads GitHub, so it shows everyone's lanes in this repo, but no costs.
+  `cirak status` and `cirak report` cover this machine only.
 - "how is çırak doing?" / "report": `cirak report`. Sum it up in a few lines: lanes merged, closed and parked, the
   minutes each lane worked and waited on the owner (`workedMinutes`, `waitedMinutes`; null when there are no times), total
   and per-merge spend, the costliest step, fix rounds and stalls, the rules that found most, mutants that lived at

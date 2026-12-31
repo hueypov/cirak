@@ -5,7 +5,7 @@
 import { Cause, Effect, Fiber } from "effect";
 import { CODE_TTL, claimOf, holds, isOwn, lostWhy, WAIT_TTL } from "./lock.ts";
 import { type Guard, guarded, once } from "./writes.ts";
-import { mustRead, namesOf, type NotOurs, sameLogin, stillOurs, takeOverLine, unlessTaken } from "./takeover.ts";
+import { mustRead, namesOf, type NotOurs, sameLogin, stillOurs, unlessTaken } from "./takeover.ts";
 import { type AgentLane, briefOf, followUpOf } from "./briefs.ts";
 import { checkAt, type Retried, retriedOf, testsAt, testsIn, waitFor, withCopy } from "./check.ts";
 import { writtenFiles } from "./tests.ts";
@@ -188,9 +188,9 @@ const gradesOf = (event: Event, lane: Lane): string => {
   return "";
 };
 
-/** What a review's comment ends with: what it questions of the owner's decisions, and what it did not look at. */
-const reviewTail = (event: { readonly disputes?: ReadonlyArray<string>; readonly skipped?: ReadonlyArray<string>; readonly gaps?: ReadonlyArray<string> }) =>
-  `${event.disputes?.length ? `\n\nThe review questions a decision you made. Say in your chat which stands:\n${event.disputes.map((d) => `- ${d}`).join("\n")}` : ""}${event.skipped?.length ? `\n\nNot looked at:\n${event.skipped.map((s) => `- ${s}`).join("\n")}` : ""}${event.gaps?.length ? `\n\nLeft unclear to the reviewer:\n${event.gaps.map((g) => `- ${g}`).join("\n")}` : ""}`;
+/** What a review's comment ends with: what it did not look at, and what was unclear. A decision it questions is asked in the owner's chat. */
+const reviewTail = (event: { readonly skipped?: ReadonlyArray<string>; readonly gaps?: ReadonlyArray<string> }) =>
+  `${event.skipped?.length ? `\n\nNot looked at:\n${event.skipped.map((s) => `- ${s}`).join("\n")}` : ""}${event.gaps?.length ? `\n\nLeft unclear to the reviewer:\n${event.gaps.map((g) => `- ${g}`).join("\n")}` : ""}`;
 
 /** "Where it left the plan", for a build's or fix's comment: its deviations, then its notes. Empty when there are none. */
 const leftPlan = (event: { readonly deviations?: ReadonlyArray<string>; readonly notes?: ReadonlyArray<string> }) => {
@@ -207,12 +207,6 @@ const said = (report: Report) => ({
 /** What the owner judges when a round changed the test writer's files: which files, in a list. */
 const touchedList = (files: ReadonlyArray<string>) => `It changed tests the test writer wrote:\n${files.map((f) => `- ${f}`).join("\n")}`;
 
-/** The same, as the end of the round's comment; empty when it changed none. */
-const touchedWords = (event: Extract<Event, { _tag: "Built" | "TaskBuilt" | "Fixed" }>): string =>
-  event.touched
-    ? `\n\nNeeds you. ${touchedList(event.touched.files)}\n\nWhich was wrong, the test or the work? Say **ok** in your chat to take the changed tests, or ask for **changes** to put them back and fix the work.`
-    : "";
-
 type Parked = Extract<Lane, { _tag: "Parked" }>;
 
 /** The owner's choices at a stop, each with its command. Merge as it is only where the checks passed. */
@@ -226,32 +220,18 @@ const choicesOf = (stop: NonNullable<Parked["stop"]>) => [
 
 const breaksWord = (left: Left) => (left.breaks === null ? "not said" : left.breaks ? "yes" : "no");
 
-/** What the owner chooses on at a stop, in a few lines. `listed`: the points are numbered just above, so only their numbers are given. */
-const stopWords = (lane: Parked, stop: NonNullable<Parked["stop"]>, listed: boolean): string => {
-  const left = listed
-    ? `Breaks a normal run: ${stop.left.map((l, i) => `${i + 1} ${breaksWord(l)}`).join(", ")}.`
-    : `What is left:\n${numbered(stop.left.map((l) => `${l.text} (breaks a normal run: ${breaksWord(l)})`))}`;
+/** What the owner chooses on at a stop, in a few lines. */
+const stopWords = (lane: Parked, stop: NonNullable<Parked["stop"]>): string => {
+  const left = `What is left:\n${numbered(stop.left.map((l) => `${l.text} (breaks a normal run: ${breaksWord(l)})`))}`;
   const unbuilt = unbuiltOf(lane);
   const tasks = unbuilt.length ? `\n\nNot built yet: ${unbuilt.map((t) => `task ${t.n} ("${t.title}")`).join(", ")}.` : "";
   return `${left}${tasks}\n\nChoose one:\n${choicesOf(stop).map((c) => `- **${c.name}**: ${c.what}`).join("\n")}`;
 };
 
-/** What a parked lane's comment ends with: the stop's choices, or how to go on. `listed`: as in `stopWords`. */
-const parkedWords = (lane: Parked, listed: boolean): string =>
-  lane.stop === undefined
-    ? "\n\nNeeds you: say **resume** in your chat when it can go on."
-    : `\n\nNeeds you. Stopped: ${lane.reason}\n\n${stopWords(lane, lane.stop, listed)}`;
-
-/** The ask on the issue line of a review on a PR, or empty: short, since the full comment on the PR says the rest. */
-const issueAsk = (lane: Lane): string => {
-  if (lane._tag === "AwaitDecision") return " Needs you: the review questions a decision you made. Say in your chat which stands.";
-  if (lane._tag !== "Parked") return "";
-  if (lane.stop === undefined) return " Needs you: say **resume** in your chat when it can go on.";
-  const names = choicesOf(lane.stop).map((c) => `**${c.name}**`);
-  return ` Needs you. Stopped: ${lane.reason} Choose in your chat: ${names.slice(0, -1).join(", ")} or ${names.at(-1)}.`;
-};
-
-/** The one comment each event leaves on the issue, so its history stays there. */
+/**
+ * The one comment each event leaves on GitHub, so its history stays there. It is a record for every reader. Empty when
+ * the event only stops the lane or asks its owner something: that is asked in the owner's chat, by `next`.
+ */
 export const commentOf = (event: Event, lane: Lane): string => {
   const line = (() => {
     switch (event._tag) {
@@ -260,17 +240,17 @@ export const commentOf = (event: Event, lane: Lane): string => {
       case "NotActionable":
         return `Not building this: ${event.reason}`;
       case "Asked":
-        return `A question before this can be planned:\n\n> ${event.question.replace(/\n/g, "\n> ")}${event.options?.length ? `\n\nOptions:\n${event.options.map((o) => `- ${o}`).join("\n")}` : ""}\n\nAnswer it in your chat.`;
+        return "";
       case "Answered":
         return `The owner answered:\n\n> ${event.answer.replace(/\n/g, "\n> ")}\n\nTriaging again.`;
       case "Planned":
-        return `${PLAN_READY} Say **ok** in your chat (or \`cirak approve\`) to build it.\n\n${event.plan}${event.files ? `\n\n${fileListOf(event.files)}` : ""}`;
+        return `${PLAN_READY}\n\n${event.plan}${event.files ? `\n\n${fileListOf(event.files)}` : ""}`;
       case "PlanApproved":
         return `Plan approved${event.size ? `, as ${event.size}` : ""}. ${lane._tag === "Tests" ? "Writing a test for each property first." : "Building."}`;
       case "ExamLanded":
         return `Rule changes written and opened as #${event.pr}:\n${event.files.map((f) => `- ${f}`).join("\n")}\n\nThey merge first, before any test or code. Checking and reviewing them before you read them.`;
       case "ExamReviewed":
-        return `The checks and a review passed on the rule changes at ${short(event.sha)}.${event.advice?.length ? `\n\nAdvice, not blocking:\n${numberedNested(event.advice)}` : ""}\n\nRead #${lane._tag === "AwaitExamOk" ? lane.pr : "?"}, then say **ok** in your chat, or ask for **changes**.`;
+        return `The checks and a review passed on the rule changes at ${short(event.sha)}.${event.advice?.length ? `\n\nAdvice, not blocking:\n${numberedNested(event.advice)}` : ""}\n\nThe rule changes are in #${lane._tag === "AwaitExamOk" ? lane.pr : "?"}.`;
       case "ExamApproved":
         return "Rule changes approved. Checking and merging them.";
       case "ExamRedo":
@@ -284,35 +264,27 @@ export const commentOf = (event: Event, lane: Lane): string => {
       case "ExamMerged":
         return `Rule changes merged as ${short(event.sha)}. ${lane._tag === "Tests" ? "Writing a test for each property first." : "Building."}`;
       case "TestsWritten":
-        if (lane._tag === "Fix" || (lane._tag === "AwaitTestsOk" && lane.fixing !== null))
-          return `Tests for the review's findings, at ${short(event.sha)} on the lane:\n${event.files.map((f) => `- ${f}`).join("\n") || "- (none)"}\n\nRun there:\n${event.checked.map((c) => `- ${c.property}: ${c.result}`).join("\n") || "- (no test)"}${
-            event.found
-              ? `\n\nThese did not do as their finding says:\n${event.found.map((f) => `- ${f.property}: ${SURPRISE_WORDS[f.for]}${f.why ? ` (${f.why})` : ""}`).join("\n")}\n\nSay **ok** in your chat to fix on these tests anyway, or ask for **changes** with what the writer should do.`
-              : "\n\nEach fails, as its finding says. Fixing."
-          }`;
-        return `Tests written first, at ${short(event.sha)} on the default branch:\n${event.files.map((f) => `- ${f}`).join("\n") || "- (none)"}\n\nRun there:\n${event.checked.map((c) => `- ${c.property}: ${c.result}`).join("\n") || "- (no test)"}${
-          event.found
-            ? `\n\nThese did not do as their property says:\n${event.found.map((f) => `- ${f.property}: ${SURPRISE_WORDS[f.for]}${f.why ? ` (${f.why})` : ""}`).join("\n")}\n\nSay **ok** in your chat to build on these tests anyway, or ask for **changes** with what the writer should do.`
-            : "\n\nEach did as its property says. Building."
-        }`;
+        if (event.found) return "";
+        if (lane._tag === "Fix")
+          return `Tests for the review's findings, at ${short(event.sha)} on the lane:\n${event.files.map((f) => `- ${f}`).join("\n") || "- (none)"}\n\nRun there:\n${event.checked.map((c) => `- ${c.property}: ${c.result}`).join("\n") || "- (no test)"}\n\nEach fails, as its finding says. Fixing.`;
+        return `Tests written first, at ${short(event.sha)} on the default branch:\n${event.files.map((f) => `- ${f}`).join("\n") || "- (none)"}\n\nRun there:\n${event.checked.map((c) => `- ${c.property}: ${c.result}`).join("\n") || "- (no test)"}\n\nEach did as its property says. Building.`;
       case "TestsOk":
         return `The owner takes the tests as they are. ${lane._tag === "Fix" ? "Fixing." : "Building."}`;
       case "TestsRedo":
         return `Tests sent back to the writer: ${event.note}`;
       case "TestsBroke":
-        return lane._tag === "Parked"
-          ? `The writer's tests did not run again (crashed or failed to load), so the lane parked. Resume gives the writer one more try.\n\n${event.output}`
-          : `The writer's tests did not run (crashed or failed to load); back to the writer:\n\n${event.output}`;
+        return lane._tag === "Parked" ? "" : `The writer's tests did not run (crashed or failed to load); back to the writer:\n\n${event.output}`;
       case "Mutated":
         return `Mutation at ${short(event.sha)}: ${event.found} mutants on the added lines, ${event.ran} run, ${event.killed} killed, ${event.compileErrors} rejected by the typecheck.${event.known ? ` ${event.known} lived that were already answered.` : ""}${
           event.survived.length ? `\n\n${event.survived.length} lived, so a bug like them would pass too. The test writer answers each:\n${event.survived.map((m) => `- ${mutantText(m)}`).join("\n")}` : ""
         }`;
       case "MutantsAnswered":
+        if (event.cannot.length) return "";
         return `The test writer answered the mutants.${event.killed.length ? `\n\nKilled by new tests (${event.files.join(", ")}), each seen red with its mutant in and green without:\n${event.killed.map((m) => `- ${m}`).join("\n")}` : ""}${
           event.noise.length ? `\n\nNoise, left to live (a test would only lock a detail):\n${event.noise.map((m) => `- ${m.mutant}: ${m.why}`).join("\n")}` : ""
-        }${event.cannot.length ? `\n\nNo test can tell these apart, the writer says. Say **ok** in your chat to let them live, or ask for **changes** with why a test can:\n${event.cannot.map((m) => `- ${m.mutant}: ${m.why}`).join("\n")}` : ""}`;
+        }`;
       case "MutantsMissed":
-        return `The writer's tests did not kill these (or failed on the code as it is); back to the writer:\n${event.mutants.map((m) => `- ${m}`).join("\n")}`;
+        return lane._tag === "Parked" ? "" : `The writer's tests did not kill these (or failed on the code as it is); back to the writer:\n${event.mutants.map((m) => `- ${m}`).join("\n")}`;
       case "MutantsLive":
         return "The owner lets those mutants live.";
       case "MutantsRedo":
@@ -321,10 +293,10 @@ export const commentOf = (event: Event, lane: Lane): string => {
         return `Plan changes asked: ${event.note}`;
       case "TaskBuilt": {
         const at = lane._tag === "AwaitTouchedOk" ? lane.then : lane;
-        return `Task ${"task" in at && at.task !== null ? at.task + 1 : "?"} built and saved on the lane.${event.touched ? "" : " Checking and reviewing it before the next task."}${leftPlan(event)}${touchedWords(event)}`;
+        return `Task ${"task" in at && at.task !== null ? at.task + 1 : "?"} built and saved on the lane.${event.touched ? "" : " Checking and reviewing it before the next task."}${leftPlan(event)}`;
       }
       case "Built":
-        return `${event.pr ? `Built: #${event.pr}.` : event.touched ? "Built and saved on the lane." : "Built. Checking and reviewing it on this machine; the PR opens once both pass."}${leftPlan(event)}${touchedWords(event)}`;
+        return `${event.pr ? `Built: #${event.pr}.` : event.touched ? "Built and saved on the lane." : "Built. Checking and reviewing it on this machine; the PR opens once both pass."}${leftPlan(event)}`;
       case "Published":
         return `${"asIs" in lane && lane.asIs ? "Checks passed on the work the owner took as it is" : "Checks and review passed"}: opened #${event.pr}.`;
       case "CaughtUp":
@@ -349,7 +321,7 @@ export const commentOf = (event: Event, lane: Lane): string => {
       case "DecisionChanged":
         return `The owner changed a decision the review questioned: ${event.note}`;
       case "Fixed":
-        return `Fix saved.${event.touched ? "" : " Checking again."}${event.summary ? `\n\n${event.summary}` : ""}${leftPlan(event)}${touchedWords(event)}`;
+        return `Fix saved.${event.touched ? "" : " Checking again."}${event.summary ? `\n\n${event.summary}` : ""}${leftPlan(event)}`;
       case "TouchedOk":
         return "The owner takes the changed tests. Checking the work next.";
       case "TouchedRedo":
@@ -361,15 +333,14 @@ export const commentOf = (event: Event, lane: Lane): string => {
       case "RecordNamed":
         return `The new decision record now has its PR's number, at ${short(event.sha)}. Nothing else changed, so no new review is needed.`;
       case "MergeAsked":
-        return `This merges only after the owner says yes in their chat, because:\n${event.reasons.map((r) => `- ${r}`).join("\n")}`;
+        return "";
       case "ShipApproved":
         return "Merge approved.";
       case "Merged":
         return `Merged as ${short(event.sha)}.`;
       case "Stuck":
-        return `Stopped: ${event.reason}`;
       case "BuiltNothing":
-        return `The builder changed nothing this round: ${event.says}\n\nShould the lane go on with the work as it is? The checks still run before anything lands.`;
+        return "";
       case "WentOn":
         return "The owner says go on with the work as it is. Checking it next.";
       case "Resumed":
@@ -386,14 +357,14 @@ export const commentOf = (event: Event, lane: Lane): string => {
         return "The owner started a new lane on this issue. It begins at triage and takes nothing from the closed one.";
     }
   })();
-  const parked = lane._tag === "Parked" ? parkedWords(lane, event._tag === "ReviewFailed") : "";
+  if (line === "") return "";
   const round = "round" in lane && lane.round > 0 ? ` (fix round ${lane.round})` : "";
   // Reviews on a PR: round on its own last line so numbered findings/advice stay whole. No-PR reviews and
   // every other event keep the old suffix on the body's last line (c3 / c14).
   const reviewBody =
     (event._tag === "ReviewPassed" && !event.carried) || event._tag === "ReviewFailed" || event._tag === "ExamReviewed";
   const end = round === "" ? "" : reviewBody && prOn(lane) !== null && line.includes("\n") ? `\n${round}` : round;
-  return `${OWN_COMMENT}${line}${parked}${end}`;
+  return `${OWN_COMMENT}${line}${end}`;
 };
 
 /**
@@ -425,9 +396,9 @@ export const reviewPrOf = (event: Event, lane: Lane): number | null => {
 };
 
 /**
- * What the issue gets in place of a review comment posted on `pr` at `url`: one line with the only link and,
- * when the lane waits on the owner, the ask. Under it comes only a passed review's advice, which no fix round brings
- * back. The list is the full comment's, so `rate` takes the same numbers.
+ * What the issue gets in place of a review comment posted on `pr` at `url`: one line with the only link. Under it comes
+ * only a passed review's advice, which no fix round brings back. The list is the full comment's, so `rate` takes the
+ * same numbers.
  */
 export const issueLineOf = (event: Event, lane: Lane, pr: number, url: string): string => {
   const on = `on [#${pr}](${url})`;
@@ -438,7 +409,7 @@ export const issueLineOf = (event: Event, lane: Lane, pr: number, url: string): 
       case "ReviewFailed":
         return `Review failed at ${short(event.sha)}: ${event.findings.length} findings, ${on}.`;
       case "ExamReviewed":
-        return `The checks and a review passed on the rule changes at ${short(event.sha)}${event.advice?.length ? `: ${event.advice.length} advice` : ""}, ${on}. Say **ok** in your chat, or ask for **changes**.`;
+        return `The checks and a review passed on the rule changes at ${short(event.sha)}${event.advice?.length ? `: ${event.advice.length} advice` : ""}, ${on}.`;
       case "ExamRedo":
         // Count only from stored findings; never invent a number from note Markdown.
         return `Rule changes sent back to their writer: ${event.findings!.length} findings${event.advice?.length ? `, ${event.advice.length} advice` : ""}, ${on}.`;
@@ -448,7 +419,7 @@ export const issueLineOf = (event: Event, lane: Lane, pr: number, url: string): 
   })();
   const advice = event._tag === "ReviewPassed" && event.advice?.length ? adviceBlock(event.advice) : "";
   const round = "round" in lane && lane.round > 0 ? ` (fix round ${lane.round})` : "";
-  const body = `${line}${issueAsk(lane)}${advice}`;
+  const body = `${line}${advice}`;
   // On its own last line under a longer body, so it never sticks to the last piece of advice.
   const end = round !== "" && body.includes("\n") ? `\n${round}` : round;
   return `${OWN_COMMENT}${body}${end}`;
@@ -495,8 +466,8 @@ const keep = (t: Target, kept: Kept, event: Event) =>
 
 /**
  * Keeps one event (`keep`), then leaves its comment and the label. GitHub failing to take those never undoes the event.
- * Once someone else has the issue the event is still kept, so finished work is not lost, but GitHub gets neither. A
- * parked lane's comment on the issue ends with how a teammate takes the issue over.
+ * Once someone else has the issue the event is still kept, so finished work is not lost, but GitHub gets neither. An
+ * event that only stops the lane or asks its owner something writes no comment, but still sets the label.
  * If the PR comment fails, the full review text falls back onto the issue. One move awaits its own PR then
  * issue posts in order; concurrent moves share no queue, so cross-move issue order is best-effort. The label is not
  * this move's own: it follows the newest lane on the ledger, also when GitHub took no comment. `note`: what the comment
@@ -505,21 +476,21 @@ const keep = (t: Target, kept: Kept, event: Event) =>
 export const move = (t: Target, kept: Kept, event: Event, note: string | null = null) =>
   Effect.gen(function* () {
     const next = yield* keep(t, kept, event);
-    yield* unlessTaken(t, (assigned) => tell(t, kept.lane, next.lane, event, note, assigned));
+    yield* unlessTaken(t, () => tell(t, kept.lane, next.lane, event, note));
     return next;
   });
 
-/** Leaves the comment and the label of `event`, which moved the lane from `before` to `after`. `assigned`: who has the issue. */
-const tell = (t: Target, before: Lane, after: Lane, event: Event, note: string | null, assigned: ReadonlyArray<string>) =>
+/** Leaves the comment and the label of `event`, which moved the lane from `before` to `after`. */
+const tell = (t: Target, before: Lane, after: Lane, event: Event, note: string | null) =>
   Effect.gen(function* () {
     const forge = yield* Forge;
-    // A review's one line on the issue stays one line.
-    const onIssue = (text: string) =>
-      forge.comment(t.repo, t.issue, after._tag === "Parked" ? `${text}${text.includes("\n") ? "\n\n" : " "}${takeOverLine(t.issue, assigned)}` : text);
-    const full = `${commentOf(event, after)}${note === null ? "" : `\n\n${note}`}`;
+    const onIssue = (text: string) => forge.comment(t.repo, t.issue, text);
+    const words = commentOf(event, after);
+    const full = note === null ? words : `${words}\n\n${note}`;
     // Route from the lane the review ran on, before the transition hides its PR under fixing / from / then.
     const pr = reviewPrOf(event, before);
     yield* Effect.gen(function* () {
+      if (words === "") return;
       if (pr === null) {
         yield* onIssue(full);
       } else {
@@ -1763,7 +1734,7 @@ const answer = (t: Target, kept: Kept) =>
           mover: "person",
           step: lane._tag,
           at,
-          ask: `Stopped: ${lane.reason}${lane.stop ? `\n\n${stopWords(lane, lane.stop, false)}` : ""}`,
+          ask: `Stopped: ${lane.reason}${lane.stop ? `\n\n${stopWords(lane, lane.stop)}` : ""}`,
           say: lane.stop
             ? choicesOf(lane.stop).map((c) => c.say)
             : lane.from._tag === "AnswerMutants"
