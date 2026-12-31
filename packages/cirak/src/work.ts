@@ -1619,8 +1619,8 @@ const answer = (t: Target, kept: Kept) =>
           mover: "agent",
           step: lane._tag,
           at,
-          target: targetOf(model.model),
-          backup: targetOf(model.backup),
+          target: targetOf(model.model, t.config.accounts),
+          backup: targetOf(model.backup, t.config.accounts),
           brief: briefOf(lane, t.repo, t.issue, info, t.config, decisionsOf(kept.events), written),
           ...followUpOf(lane, t.repo, t.issue, t.config, decisionsOf(kept.events), info, written),
         } satisfies Next;

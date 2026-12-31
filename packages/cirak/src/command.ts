@@ -40,7 +40,7 @@ import { checkPr, waitFor } from "./check.ts";
 import { callerOf, guard, handedOn, newerCopy } from "./guard.ts";
 import { stopLeftIn } from "./strays.ts";
 import { committed, type Place, workspace } from "./local.ts";
-import { type GithubChecks, load, loadCommitted, targetOf } from "./config.ts";
+import { ConfigError, type GithubChecks, load, loadCommitted, targetOf } from "./config.ts";
 import { githubPath, readFacts } from "./facts.ts";
 import * as ForgeLive from "./forge.ts";
 import { Forge, type Repo, repoText } from "./forge.ts";
@@ -56,6 +56,16 @@ class UsageError extends Schema.TaggedError<UsageError>()("UsageError", { why: S
     return this.why;
   }
 }
+
+/** Runs what loads the settings. Ones that do not load are refused in one line; anything else it throws stays a bug. */
+const withSettings = <A>(run: () => A): Effect.Effect<A, ConfigError> =>
+  Effect.suspend(() => {
+    try {
+      return Effect.succeed(run());
+    } catch (error) {
+      return error instanceof ConfigError ? Effect.fail(error) : Effect.die(error);
+    }
+  });
 
 const json = (value: unknown) => Console.log(JSON.stringify(value, null, 2));
 
@@ -346,7 +356,10 @@ const hereFlag = Flag.Boolean("here").pipe(
 
 /** Where checks run, switched in a PR; or, `inPlace`, in the current folder's files alone. */
 const switched = (github: GithubChecks | null, inPlace: boolean) =>
-  inPlace ? Effect.sync(() => switchCi(here(), github)) : Effect.suspend(() => switchCiByPr(here(), github));
+  Effect.gen(function* () {
+    if (inPlace) yield* withSettings(() => switchCi(here(), github));
+    else yield* switchCiByPr(here(), github);
+  });
 
 const ci = Command.make("ci").pipe(
   Command.withSubcommands([
@@ -356,7 +369,7 @@ const ci = Command.make("ci").pipe(
   ]),
 );
 
-const config = Command.make("config", {}, () => json(load(here())));
+const config = Command.make("config", {}, () => withSettings(() => load(here())).pipe(Effect.flatMap(json)));
 
 const work = Command.make(
   "workspace",
@@ -411,13 +424,13 @@ const operator = Command.make(
       const t = yield* target(repo, issue);
       const id = randomUUID();
       yield* Work.start(t, id, { operator: takeOver, issue: takeIssue });
-      yield* json({ target: targetOf(t.config.agents.operator.model), task: operatorBrief(t.repo, t.issue, id) });
+      yield* json({ target: targetOf(t.config.agents.operator.model, t.config.accounts), task: operatorBrief(t.repo, t.issue, id) });
     }).pipe(Effect.provide(live)),
 );
 
 const report = Command.make("report", {}, () =>
   Effect.gen(function* () {
-    yield* json(yield* Work.report(load(here())));
+    yield* json(yield* Work.report(yield* withSettings(() => load(here()))));
   }).pipe(Effect.provide(StoreLive.layer)),
 );
 
