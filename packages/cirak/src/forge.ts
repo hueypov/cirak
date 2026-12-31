@@ -101,6 +101,17 @@ export interface AssigneeForge {
   readonly unassign: (repo: Repo, n: number, logins: ReadonlyArray<string>) => Effect.Effect<void, ForgeError>;
 }
 
+/** How an issue stands: what a stop after a take-over says about it. */
+export type IssueEnd = {
+  readonly open: boolean;
+  /** The number of a merged PR that closes the issue, or null when there is none. */
+  readonly merged: number | null;
+};
+
+export interface IssueEndForge {
+  readonly issueEnd: (repo: Repo, n: number) => Effect.Effect<IssueEnd, ForgeError>;
+}
+
 /** The repo's open work, whoever does it. Each fails if any page fails: never a partial list. */
 export interface TeamForge {
   /** Every open issue. Pull requests are left out. */
@@ -110,7 +121,7 @@ export interface TeamForge {
 
 export class Forge extends Context.Service<
   Forge,
-  Partial<LocalCiForge & RulesPrForge & AssigneeForge & TeamForge> & {
+  Partial<LocalCiForge & RulesPrForge & AssigneeForge & TeamForge & IssueEndForge> & {
     /** The repo's name as GitHub has it now, so a renamed or moved repo keeps one lane key. */
     readonly canonical: (repo: Repo) => Effect.Effect<Repo, ForgeError>;
     readonly defaultBranch: (repo: Repo) => Effect.Effect<string, ForgeError>;
@@ -317,6 +328,24 @@ const decodeRollup = Schema.decodeUnknownSync(Schema.Struct({
   data: Schema.Struct({ repository: Schema.Struct({ pullRequest: PullChecks }) }),
 }));
 
+const issueEndQuery = `query($owner:String!, $name:String!, $issue:Int!) {
+  repository(owner:$owner, name:$name) {
+    issue(number:$issue) {
+      state
+      closedByPullRequestsReferences(first:100, includeClosedPrs:true) { nodes { number merged } }
+    }
+  }
+}`;
+// A PR this user may not see comes as null.
+const decodeIssueEnd = Schema.decodeUnknownSync(Schema.Struct({
+  data: Schema.Struct({ repository: Schema.Struct({ issue: Schema.Struct({
+    state: Schema.Literals(["OPEN", "CLOSED"]),
+    closedByPullRequestsReferences: Schema.Struct({
+      nodes: Schema.Array(Schema.NullOr(Schema.Struct({ number: Schema.Int, merged: Schema.Boolean }))),
+    }),
+  }) }) }),
+}));
+
 const isStatus = Schema.is(Schema.Struct({
   __typename: Schema.Literal("StatusContext"),
   context: Schema.String,
@@ -367,6 +396,18 @@ const why = (error: GitHub.GitHubError | GitHub.RateLimited): ForgeError => {
   return new ForgeError({ operation: error.operation, why: detail });
 };
 
+/** What GitHub's GraphQL API answers, undecoded. Rejects when it answers with an error status, or not in time. */
+const graphql = async (query: string, variables: Readonly<Record<string, unknown>>): Promise<unknown> => {
+  const reply = await fetch("https://api.github.com/graphql", {
+    method: "POST",
+    headers: { Authorization: "Bearer " + token(), "Content-Type": "application/json" },
+    body: JSON.stringify({ query, variables }),
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!reply.ok) throw new Error("GitHub returned " + reply.status);
+  return reply.json();
+};
+
 const params = (repo: Repo) => ({ owner: repo.owner, repo: repo.name });
 
 /** Every item of a list read 100 at a time, or the failure of the first page that fails. */
@@ -405,14 +446,7 @@ const make = Effect.gen(function* () {
       // GraphQL can return errors alongside usable failures. Keep both parts of the response.
       Effect.tryPromise({
         try: async () => {
-          const reply = await fetch("https://api.github.com/graphql", {
-            method: "POST",
-            headers: { Authorization: "Bearer " + token(), "Content-Type": "application/json" },
-            body: JSON.stringify({ query: rollupQuery, variables: { ...repo, pr } }),
-            signal: AbortSignal.timeout(30_000),
-          });
-          if (!reply.ok) throw new Error("GitHub returned " + reply.status);
-          return decodeRollup(await reply.json());
+          return decodeRollup(await graphql(rollupQuery, { ...repo, pr }));
         },
         catch: () => new ForgeError({ operation: "githubChecks", why: "Could not read GitHub checks" }),
       }).pipe(
@@ -425,6 +459,16 @@ const make = Effect.gen(function* () {
           const contexts = nodes.map(contextOf).filter((c) => c !== null);
           return { contexts, complete: !errors?.length && !page?.pageInfo.hasNextPage && contexts.length === nodes.length };
         }),
+      ),
+    issueEnd: (repo, n) =>
+      Effect.tryPromise({
+        try: async () => decodeIssueEnd(await graphql(issueEndQuery, { ...repo, issue: n })).data.repository.issue,
+        catch: () => new ForgeError({ operation: "issueEnd", why: "GitHub gave no usable answer" }),
+      }).pipe(
+        Effect.map((issue) => ({
+          open: issue.state === "OPEN",
+          merged: issue.closedByPullRequestsReferences.nodes.find((pr) => pr?.merged)?.number ?? null,
+        })),
       ),
     postStatus: (repo, sha, payload) =>
       run(GitHub.call(PostStatus, { params: { ...params(repo), sha }, payload })).pipe(Effect.asVoid),

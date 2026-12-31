@@ -14,9 +14,10 @@ import type { Rules } from "./lane.ts";
 /**
  * This çırak's version: a plain whole number, which a repo's `[cirak] minimum` is compared with. Raise it by one when you
  * change behaviour that people in one repo rely on each other to have, and add a line to the README's list of versions
- * ("Two people in one repo"). 1: has this check, and claims the issue at a start.
+ * ("Two people in one repo"). 1: has this check, and claims the issue at a start. 2: stops a lane
+ * once someone else has its issue.
  */
-export const CIRAK_VERSION: number = 1;
+export const CIRAK_VERSION: number = 2;
 
 /** The steps an agent runs, and the operator that relays them. */
 /** `tests`: the test writer, run lean (tea's test_writer): it writes tests for the plan's properties and answers mutants. */

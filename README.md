@@ -34,6 +34,25 @@ who is assigned now. `--take-over` is something else: it replaces a dead operato
 
 A refused start leaves the issue as it was, or its message says who may still be assigned.
 
+A lane stops once someone else has taken its issue, with çırak or by assigning themselves on GitHub and removing you.
+çırak reads the assignee before each step, each answer such as `cirak resume`, and each push and merge. The command then
+fails with one line: who has the issue, whether it is still open, closed or merged, and what you can do. For example:
+
+> did not go on with issue #180: it now belongs to @bora on GitHub, and is still open. Your saved work stays on this
+> machine. Pick another open issue. Only if you want to take it back: cirak operator --issue 180 --take-issue bora --take-over
+
+- The lane goes on while you are assigned, alone or beside someone else, or while nobody is. So adding oneself beside
+  the first person does not stop their lane: take the issue over with `--take-issue`, or remove them on GitHub too.
+- Comments never count, only the assignee.
+- A stopped lane writes nothing to GitHub. A step that was already running keeps its result on your machine. A fix for an
+  open PR is not pushed, and stays in the fixer's copy.
+- The lane stays at its step until you close it. `cirak close` then ends it on your machine only and leaves the issue
+  alone. After you take the issue back, the lane goes on from the same step.
+- If GitHub cannot say who is assigned, the command is refused and nothing is pushed or merged, `cirak close` included.
+  Run it again later.
+
+When a lane waits for its person after a stop, its comment on the issue ends with the command that takes the issue over.
+
 This works only when everyone's çırak has it, so the repo's `.cirak.toml` can state the oldest version it accepts:
 
 ```toml
@@ -53,6 +72,7 @@ Raise `minimum` once a newer version has a rule everyone in the repo must follow
 version brought:
 
 - **1**: checks `minimum`, and claims the issue on GitHub at a start.
+- **2**: stops a lane once someone else has taken its issue, before its next step, push or merge.
 
 `cirak who` lists every open issue çırak works on in the repo: who is assigned, its step, its PR and when it last
 changed. It reads this from GitHub and changes nothing, so it also shows lanes started on other machines.
@@ -77,7 +97,8 @@ Limits:
 
 - Two machines signed in as the same GitHub user are not told apart.
 - With no `minimum` set, a çırak from before version 1 can start without looking at the assignee.
-- The assignee is checked only at a start. Changing it by hand while a lane runs does not stop that lane.
+- With `minimum` below 2, a çırak at version 1 reads the assignee only at a start, so its lanes do not stop.
+- A step that is running when someone takes the issue runs to its end, and is paid for.
 - An open lane with no plan yet, or whose plan came from an older çırak, has no file list. The warning says nothing
   about it.
 - A drop posted by an older çırak has no hidden list, so its file still counts.

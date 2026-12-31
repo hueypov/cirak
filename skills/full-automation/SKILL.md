@@ -55,6 +55,8 @@ One lane at a time, in the agreed order.
 - A start refused because someone else is assigned to the issue: never take over another person's issue in a window, so
   never run `--take-issue`. Leave it for the owner, write nothing on that issue, go on to the next, and list it in the
   report.
+- A lane stopped because its issue "now belongs to" someone else: never take it back in a window, also when the line
+  prints a command for it. Write nothing on that issue, go on to the next, and list it in the report with who has it.
 - At any other stop, leave the issue for the owner: write why on it, go on to the next, and list it in the report.
   Such stops: tests written first that surprise, mutants no test can catch, a build that changed the test writer's
   files, a triage question the owner's words do not answer, any other park. Not a usage limit: carry on after the reset.

@@ -145,7 +145,14 @@ Its answer is one line of JSON from `cirak next` (or `cirak failed: …`). Act o
   branch on GitHub, which also closes the PR. Otherwise the new lane builds and reviews, then stops when it opens its
   own PR, because the push to the old branch is refused.
 - **nobody** — report the result in one line (merged, or closed and why) with the issue link.
-- **cirak failed** — show the error line and stop.
+- **cirak failed, and the line says the issue "now belongs to" someone else** — a teammate took the issue over. The same
+  line can come from a command you run, such as `resume` or `approve`. Tell the owner in one friendly line who has it and
+  whether it is still open, closed or merged, and that their saved work is still here. Offer another open issue
+  (`cirak who` shows which are taken). Do not resume or continue the operator again, and write nothing on the issue. Only
+  on the owner's explicit yes to taking it back, run the command the line printed, unchanged. It prints a new
+  `{ target, task }`: start a new operator with it as in "Start the operator". If the lane is Parked, run the resume
+  that fits first. If the owner wants the old lane gone, `cirak close` ends it on this machine only.
+- **cirak failed, any other** — show the error line and stop.
 
 ## Continue the operator
 
