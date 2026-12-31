@@ -40,7 +40,7 @@ export type LeanDone = {
   readonly session: string;
   readonly form: unknown;
   readonly usage: Usage;
-  /** What the run cost at list price, as the runner reports it. */
+  /** The price at list price, as the runner reports it. For a resumed run that is the whole session's total, not the run's own. */
   readonly usd: number | null;
 };
 
@@ -48,7 +48,7 @@ export class LeanError extends Schema.TaggedError<LeanError>()("LeanError", {
   /** `budget`: the run hit its cap. `failed`: it could not run or ended without a form. */
   kind: Schema.Literals(["budget", "failed"]),
   why: Schema.String,
-  /** What it cost before it stopped, when that is known. */
+  /** The price reported before it stopped, when that is known. For a resumed run: the session's total, as in `LeanDone`. */
   usd: Schema.NullOr(Schema.Number),
   usage: Schema.NullOr(Schema.Struct({ input: Schema.Number, cacheWrite: Schema.Number, cacheRead: Schema.Number, output: Schema.Number })),
 }) {
