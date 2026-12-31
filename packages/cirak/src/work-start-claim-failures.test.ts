@@ -104,8 +104,8 @@ type Before = {
   readonly broken?: Broken;
 };
 type Broken = (store: Store["Service"]) => Store["Service"];
-/** `refusal`: the line it was refused with; null when it went on. `holder`: who holds the lane after. `lane`: its step before. */
-type Started = { readonly refusal: string | null; readonly holder: string | null; readonly lane: string };
+/** `refusal`: the line it was refused with; null when it went on. `holder`: who holds the lane after. `lane`: its step before; `laneAfter`: after. */
+type Started = { readonly refusal: string | null; readonly holder: string | null; readonly lane: string; readonly laneAfter: string };
 
 /** One start on a fresh store. */
 const startOn = (hub: Hub, id: string | null, take: Take, before: Before = {}): Promise<Started> => {
@@ -128,6 +128,7 @@ const startOn = (hub: Hub, id: string | null, take: Take, before: Before = {}): 
         refusal: got._tag === "Failure" ? got.failure.why : null,
         holder: lease !== null && lease.until > Date.now() ? lease.holder : null,
         lane: kept.lane._tag,
+        laneAfter: (yield* store.read(repo, ISSUE, rules)).lane._tag,
       };
     }).pipe(Effect.provide(layer)) as Effect.Effect<Started, unknown>,
   );
@@ -340,6 +341,10 @@ describe("a start whose local step fails after it claimed the issue (issue #173)
         const hub = github(assigned);
         const started = await startOn(hub, OPERATOR, take, { events: KEPT_OPEN, broken });
         expect(started.lane, label).toBe("Closed");
+        // Only the lock comes after the new lane is kept.
+        const began = broken === lockFails;
+        expect(started.laneAfter, label).toBe(began ? "Triage" : "Closed");
+        expect(started.refusal, label).toMatch(began ? /^started a new lane on issue #146, at triage, but could not take its lock/ : /^did not start a lane/);
         expectMaybeAssigned(lineOf(started, label), reason, label);
         expect(hub.assignees(), label).toEqual([ME]);
       }

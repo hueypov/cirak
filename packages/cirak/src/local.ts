@@ -6,7 +6,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { type Repo, repoText } from "./forge.ts";
 import { handedOn, newerCopy, unguardGone } from "./guard.ts";
@@ -70,17 +70,41 @@ export const laneRef = (issue: number) => `refs/cirak/lane/${issue}`;
 /** Where the commits of an issue's `k`-th closed lane stay, from 1. Not under `laneRef`: git allows no ref below another. */
 const closedRef = (issue: number, k: number) => `refs/cirak/closed/${issue}/${k}`;
 
+/** Is `folder` in a git project, also one that git cannot open. */
+const hasGit = (folder: string): boolean =>
+  existsSync(join(folder, ".git")) || (dirname(folder) !== folder && hasGit(dirname(folder)));
+
+/**
+ * The commit saved at the lane's ref; null when there is no such ref, or `root` is in no git project. Throws, naming the
+ * ref, when it is there but gives no commit, or git cannot say.
+ */
+const savedOf = (root: string, issue: number): string | null => {
+  const ref = laneRef(issue);
+  const read = git(root, "rev-parse", "--verify", "--quiet", `${ref}^{commit}`);
+  if (read.status === 0) return read.stdout.trim();
+  // That fails the same way for a missing and a broken ref. This lists a ref that is there, or warns about it by name.
+  const listed = git(root, "for-each-ref", "--format=%(refname)", ref);
+  if (listed.status !== 0) {
+    if (!hasGit(resolve(root))) return null;
+    throw new GitError(`could not look for the saved lane at ${ref}: ${lastLine(listed.stderr || listed.error?.message || "git stopped")}`);
+  }
+  // Git also warns about a broken ref whose name only starts the same, such as the lane of issue 80 for issue 8.
+  if (new RegExp(`${ref}(?!\\d)`).test(`${read.stderr}\n${listed.stdout}\n${listed.stderr}`))
+    throw new GitError(`the saved lane at ${ref} is there, but git cannot read a commit from it`);
+  return null;
+};
+
 /**
  * Copies a closed lane's saved commits to their own ref, as the issue's `k`-th, and answers it with the commit; null
- * when none were saved. Copying again changes nothing. A ref already at another commit is refused, never overwritten.
+ * when none were saved. Copying again changes nothing. A lane ref that cannot be read is refused and left as it is. A
+ * ref already at another commit is refused, never overwritten.
  */
 export const keepClosed = (root: string, issue: number, k: number): { readonly ref: string; readonly sha: string } | null => {
-  const at = (ref: string) => git(root, "rev-parse", "--verify", "--quiet", ref).stdout.trim();
-  const sha = at(laneRef(issue));
-  if (sha === "") return null;
+  const sha = savedOf(root, issue);
+  if (sha === null) return null;
   const ref = closedRef(issue, k);
   // The empty old value: only when the ref does not exist yet.
-  if (at(ref) !== sha) must(root, "update-ref", ref, sha, "");
+  if (git(root, "rev-parse", "--verify", "--quiet", ref).stdout.trim() !== sha) must(root, "update-ref", ref, sha, "");
   return { ref, sha };
 };
 
