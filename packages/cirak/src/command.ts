@@ -14,7 +14,8 @@
  *   cirak check --pr N                       run the repo's checks at a PR's head, no lane
  *   cirak config                             the settings in force here, and the files they came from
  *   cirak workspace --issue N --step S       the worktree for one agent step; prints its path, and guards the calling agent there.
- *                                            One session keeps its copy: asking again prints the same path
+ *                                            One session keeps its copy: asking again prints the same path. Refused
+ *                                            when a call that started later already has the step
  *   (each command that moves a lane is refused once someone else has its issue on GitHub: ./takeover.ts)
  *   cirak built --issue N --report-file F    the builder is done: save its commits on the lane, keep Built
  *   cirak fixed --issue N --report-file F    the fixer is done: save it on the lane (push, once the PR is open), keep Fixed
@@ -382,6 +383,8 @@ const work = Command.make(
   },
   ({ repo, issue, step }) =>
     Effect.gen(function* () {
+      // Before the settings fetch: a call that stalls there started before one that asks meanwhile.
+      const startedAt = Date.now();
       const t = yield* target(repo, issue);
       const kept = yield* Work.status(t);
       const lane = kept.lane;
@@ -397,7 +400,7 @@ const work = Command.make(
       const caller = callerOf(process.env);
       const asker = caller === null ? undefined : { caller, turn: kept.events.length };
       const path = yield* Effect.try({
-        try: () => workspace(t.root, t.repo, issue, step, place, asker),
+        try: () => workspace(t.root, t.repo, issue, step, place, asker, startedAt),
         catch: (e) => new UsageError({ why: e instanceof Error ? e.message : String(e) }),
       });
       // The child is guarded in its copy from here on (./guard.ts), by its agent's session id.

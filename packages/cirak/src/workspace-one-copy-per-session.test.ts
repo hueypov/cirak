@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from "node:child_process";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,10 +7,10 @@ import { Effect } from "effect";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { defaults, rulesOf } from "./config.ts";
 import { templateOf } from "./git-template.ts";
-import { newerCopy } from "./guard.ts";
+import { handedOn, newerCopy } from "./guard.ts";
 import type { Repo } from "./forge.ts";
 import type { Event } from "./lane.ts";
-import { laneRef, stepFolders } from "./local.ts";
+import { laneRef, stepFolders, workspace } from "./local.ts";
 import { layer as storeLayer, Store } from "./store.ts";
 
 // Each `cirak` call here is a real process: `workspace` never yields, so calls inside one process cannot race.
@@ -265,6 +265,8 @@ describe("another child asks for the same step", () => {
     writeFileSync(join(first, "tracked.txt"), "half\n");
     const second = await folderFor(w, SECOND);
     expect(second).not.toBe(first);
+    expect(newerCopy(first)).toBe(second);
+    expect(newerCopy(second)).toBeNull();
     expect(existsSync(join(second, "half-done.txt"))).toBe(false);
     expect(git(second, "status", "--porcelain")).toBe("");
     expect(git(second, "rev-parse", "HEAD")).toBe(w.main);
@@ -343,6 +345,8 @@ describe("the same session asks for other work", () => {
     expect(lane).toMatchObject({ _tag: "Build", task: 1 });
     const two = await folderFor(w, FIRST);
     expect(two).not.toBe(one);
+    expect(newerCopy(one)).toBe(two);
+    expect(newerCopy(two)).toBeNull();
     expect(git(two, "rev-parse", "HEAD")).toBe(head);
     expect(git(two, "rev-list", "HEAD").split("\n")).toContain(work);
     expect(readFileSync(join(two, "page.txt"), "utf8")).toBe("page\n");
@@ -378,24 +382,24 @@ const script = (path: string, ...lines: ReadonlyArray<string>) => {
   chmodSync(path, 0o755);
 };
 
-/** Shell lines that say they are held, then wait for the release. They also end when the world's folder is gone. */
-const holdHere = (w: World) => [
-  `: > '${w.dir}/held'`,
-  `while [ -d '${w.dir}' ] && [ ! -e '${w.dir}/release' ]; do sleep 0.05; done`,
+/** Shell lines that say hold `name` is reached, then wait for its release. They also end when the world's folder is gone. */
+const holdHere = (w: World, name: string) => [
+  `: > '${w.dir}/held-${name}'`,
+  `while [ -d '${w.dir}' ] && [ ! -e '${w.dir}/release-${name}' ]; do sleep 0.05; done`,
 ];
 
-/** The fetch of a `cirak workspace` call that is for its copy. The first one reads the committed settings. */
+/** The two fetches of a `cirak workspace` call: the first reads the committed settings, the second is for its copy. */
+const FOR_THE_SETTINGS = 1;
 const FOR_THE_COPY = 2;
 
-/** Holds the second fetch from the project's origin, and lets every other one through. */
-const holdSecondFetch = (w: World) => {
+/** Holds the given fetches from the project's origin, counted from 1 over all calls, each as the hold of its number. */
+const holdFetches = (w: World, ...held: ReadonlyArray<number>) => {
   const pack = join(w.dir, "upload-pack");
   script(
     pack,
     `echo x >> '${w.dir}/fetches'`,
-    `if [ "$(grep -c x '${w.dir}/fetches')" -eq ${FOR_THE_COPY} ]; then`,
-    ...holdHere(w),
-    "fi",
+    `n=$(grep -c x '${w.dir}/fetches')`,
+    ...held.flatMap((n) => [`if [ "$n" -eq ${n} ]; then`, ...holdHere(w, String(n)), "fi"]),
     'exec git-upload-pack "$@"',
   );
   git(w.clone, "config", "remote.origin.uploadpack", pack);
@@ -404,30 +408,39 @@ const holdSecondFetch = (w: World) => {
 const fetches = (w: World) => readFileSync(join(w.dir, "fetches"), "utf8").trim().split("\n").length;
 
 /** Holds the next copy of the project halfway: its files are there, and it is not marked as anyone's yet. */
-const holdCopy = (w: World) => script(join(w.clone, ".git", "hooks", "post-checkout"), ...holdHere(w));
+const holdCopy = (w: World) => script(join(w.clone, ".git", "hooks", "post-checkout"), ...holdHere(w, "copy"));
 
-/** Starts `call`, waits until it is held, and runs `meanwhile`, which must end first. Then releases the call and answers it. */
-const whileHeld = async (w: World, call: () => Promise<Ran>, meanwhile: () => Promise<void>): Promise<Ran> => {
+/** Starts `call` and waits until it reaches hold `name`. Answers what releases it and waits for its end. */
+const startHeld = async (w: World, name: string, call: () => Promise<Ran>): Promise<() => Promise<Ran>> => {
   let ended = false;
-  const held = call().finally(() => (ended = true));
+  const running = call().finally(() => (ended = true));
+  while (!ended && !existsSync(join(w.dir, `held-${name}`))) await new Promise((next) => setTimeout(next, 20));
+  expect(ended, "the call ended without being held").toBe(false);
+  return () => {
+    const early = ended;
+    writeFileSync(join(w.dir, `release-${name}`), "");
+    return running.finally(() => expect(early, "the held call ended too early").toBe(false));
+  };
+};
+
+/** Runs `meanwhile` while `call` is held at `name`; it must end first. Then releases the call and answers it. */
+const whileHeld = async (w: World, name: string, call: () => Promise<Ran>, meanwhile: () => Promise<void>): Promise<Ran> => {
+  const release = await startHeld(w, name, call);
   try {
-    while (!ended && !existsSync(join(w.dir, "held"))) await new Promise((next) => setTimeout(next, 20));
-    expect(ended, "the call ended without being held").toBe(false);
     await meanwhile();
-    expect(ended, "the held call ended too early").toBe(false);
-  } finally {
-    writeFileSync(join(w.dir, "release"), "");
-    await held;
+  } catch (error) {
+    await release().catch(() => undefined);
+    throw error;
   }
-  return held;
+  return release();
 };
 
 describe("another lane's call hangs (#153)", () => {
   it("p13: a fetch held in one project does not stop a copy in another project", async () => {
     const w = await world();
     const api = await secondProject(w);
-    holdSecondFetch(w);
-    const held = await whileHeld(w, () => ask(w, FIRST), async () => {
+    holdFetches(w, FOR_THE_COPY);
+    const held = await whileHeld(w, String(FOR_THE_COPY), () => ask(w, FIRST), async () => {
       const at = printed(await cirak(w, SECOND, api, "workspace", "--repo", "acme/api", "--issue", "58", "--step", "Build"));
       expect(stepFolders(API, 58)).toEqual([at]);
       expect(stepFolders(REPO, 58)).toEqual([]);
@@ -439,8 +452,8 @@ describe("another lane's call hangs (#153)", () => {
 
   it("p14: a fetch held for one issue does not stop a copy for another issue of the same project", async () => {
     const w = await world();
-    holdSecondFetch(w);
-    const held = await whileHeld(w, () => ask(w, FIRST, 58), async () => {
+    holdFetches(w, FOR_THE_COPY);
+    const held = await whileHeld(w, String(FOR_THE_COPY), () => ask(w, FIRST, 58), async () => {
       const at = await folderFor(w, SECOND, 59);
       expect(stepFolders(REPO, 59)).toEqual([at]);
       expect(stepFolders(REPO, 58)).toEqual([]);
@@ -453,7 +466,7 @@ describe("another lane's call hangs (#153)", () => {
     const w = await world();
     const own = await folderFor(w, FIRST, 58);
     holdCopy(w);
-    const held = await whileHeld(w, () => ask(w, SECOND, 59), async () => {
+    const held = await whileHeld(w, "copy", () => ask(w, SECOND, 59), async () => {
       expect(await folderFor(w, FIRST, 58)).toBe(own);
     });
     expect(stepFolders(REPO, 59)).toEqual([printed(held)]);
@@ -474,5 +487,86 @@ describe("the default branch has just moved (#153)", () => {
       expect(copies(w)).toHaveLength(1);
       expect(git(folders[0]!, "rev-parse", "HEAD")).toBe(moved);
     }
+  }, LIMIT);
+});
+
+describe("an older call wakes up after the step was handed on (#166)", () => {
+  /** Holds the first session's call at its fetch `at`, gives the second session a copy, and releases the first. */
+  const overtaken = async (w: World, at: number, inCopy: (copy: string) => void = () => {}) => {
+    holdFetches(w, at);
+    let copy = "";
+    const older = await whileHeld(w, String(at), () => ask(w, FIRST), async () => {
+      copy = await folderFor(w, SECOND);
+      inCopy(copy);
+    });
+    return { older, copy };
+  };
+
+  for (const [name, at] of [["settings fetch", FOR_THE_SETTINGS], ["copy's fetch", FOR_THE_COPY]] as const) {
+    it(`p17: held at its ${name}, it does not take the step: the newer session's report is accepted`, async () => {
+      const w = await world();
+      const { copy } = await overtaken(w, at);
+      writeFileSync(join(copy, "page.txt"), "page\n");
+      const work = commitAll(copy, "Add the page");
+      const done = await built(w, SECOND, copy);
+      expect(done.code, done.err).toBe(0);
+      expect((await laneOf(58))._tag).not.toBe("Build");
+      expect(git(w.clone, "rev-parse", laneRef(58))).toBe(work);
+    }, LIMIT);
+
+    it(`p18: held at its ${name}, it is told the step was handed on, and makes no copy`, async () => {
+      const w = await world();
+      const { older, copy } = await overtaken(w, at);
+      expect(older.code).toBe(1);
+      expect(`${older.out}${older.err}`).toContain(handedOn(copy));
+      expect(copies(w)).toEqual([copy]);
+      expect(stepFolders(REPO, 58)).toEqual([copy]);
+    }, LIMIT);
+  }
+
+  it("p19: a process in the newer session's copy keeps running", async () => {
+    const w = await world();
+    let running: ChildProcess | undefined;
+    try {
+      await overtaken(w, FOR_THE_COPY, (copy) => {
+        running = spawn("sleep", ["100"], { cwd: copy, stdio: "ignore" });
+      });
+      // A stopped process is seen here only once this process has heard of its end.
+      await new Promise((next) => setTimeout(next, 200));
+      expect(running?.pid).toBeDefined();
+      expect([running?.exitCode, running?.signalCode]).toEqual([null, null]);
+    } finally {
+      running?.kill("SIGKILL");
+    }
+  }, LIMIT);
+
+  it("p20: a later call still gets the step when the older one's copy is made first", async () => {
+    const w = await world();
+    // The older call makes fetches 1 and 2, the later one 3 and 4: each is held at the one for its copy.
+    holdFetches(w, 2, 4);
+    const releaseOlder = await startHeld(w, "2", () => ask(w, FIRST));
+    const releaseLater = await startHeld(w, "4", () => ask(w, SECOND));
+    const older = printed(await releaseOlder());
+    const later = printed(await releaseLater());
+    expect(later).not.toBe(older);
+    expect(newerCopy(older)).toBe(later);
+    expect(newerCopy(later)).toBeNull();
+  }, LIMIT);
+
+  it("p21: only a copy of this repo's step from a call that started later refuses, also with no session id", async () => {
+    const w = await world();
+    const make = (repo: Repo, startedAt?: number) => workspace(w.clone, repo, 7, "Build", { _tag: "Default" }, undefined, startedAt);
+    const first = make(REPO, 1000);
+    const same = make(REPO, 1000);
+    expect(newerCopy(first)).toBe(same);
+    expect(() => make(REPO, 999)).toThrow(handedOn(same));
+    expect(stepFolders(REPO, 7)).toHaveLength(2);
+    // With no start time a call is never refused, and its copy refuses nobody.
+    const unmarked = make(REPO);
+    expect(newerCopy(make(REPO, 1000))).toBeNull();
+    expect(newerCopy(unmarked)).not.toBeNull();
+    // `a-b/c` and `a/b-c` share their folder names, not their steps.
+    make({ owner: "a-b", name: "c" }, 1000);
+    expect(newerCopy(make({ owner: "a", name: "b-c" }, 999))).toBeNull();
   }, LIMIT);
 });

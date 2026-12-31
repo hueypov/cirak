@@ -234,12 +234,20 @@ const refuseOlder = (parsed: unknown): void => {
     );
 };
 
-/** Every key of an account as it could be written, for the errors. */
-const accountLines = (name: string, provider: Provider): Readonly<Record<AccountKey, string>> => ({
-  provider: `provider = "${provider}"`,
-  t3: `t3 = "${provider === "claude" ? "claudeAgent" : provider}_${name}"`,
-  config_dir: `config_dir = "~/.${provider}-${name}"`,
-});
+/**
+ * Every key of an account as it could be written, for the errors. With no provider, the lines are for claude.
+ * Some names are T3 ids already, so `t3` takes them as they are: a prefix would make an id T3 does not have.
+ * `cursor` is one too, unless the account says it is a claude login.
+ */
+const accountLines = (name: string, provider: Provider | null): Readonly<Record<AccountKey, string>> => {
+  const program = provider ?? "claude";
+  const isT3Id = /^(claudeAgent$|claudeAgent_|codex_)/.test(name) || (name === "cursor" && provider !== "claude");
+  return {
+    provider: `provider = "${program}"`,
+    t3: `t3 = "${isT3Id ? name : `${program === "claude" ? "claudeAgent" : program}_${name}`}"`,
+    config_dir: `config_dir = "~/.${program}-${name}"`,
+  };
+};
 
 const modelExample = (step: AgentStep, key: "model" | "backup") => `Example: ${key} = "${defaults.agents[step][key]}"`;
 
@@ -363,7 +371,7 @@ const refuseModels = (
       const has: Readonly<Record<AccountKey, string | null>> = { provider: account.provider, t3: account.t3, config_dir: account.configDir };
       const missing = needsOf(step).filter((need) => has[need] === null);
       if (missing.length > 0) {
-        const lines = accountLines(name, account.provider ?? "claude");
+        const lines = accountLines(name, account.provider);
         throw new ConfigError(
           `${at} needs ${missing.join(" and ")} on its account. Add to [accounts.${name}] in ${userFile()}, for example: ${missing.map((need) => lines[need]).join(", ")}`,
         );
