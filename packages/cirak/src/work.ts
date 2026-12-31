@@ -649,8 +649,11 @@ const saveOurs = (t: Target, home: LaneHome, sha: string, save: typeof saveLane 
     yield* tryOr(() => save(t.root, home, sha));
   });
 
-/** The review, run lean: pack, gate, one reviewer (tea runs one; a focus is only an option there), its form as the lane's event. */
-const review = (t: Target, lane: Extract<Lane, { _tag: "Review" }>, issue: Ticket, { events, before }: Kept) =>
+/**
+ * The review, run lean: pack, gate, one reviewer (tea runs one; a focus is only an option there), its form as the lane's event.
+ * Exported so tests can run it without git.
+ */
+export const review = (t: Target, lane: Extract<Lane, { _tag: "Review" }>, issue: Ticket, { events, before }: Kept) =>
   Effect.gen(function* () {
     const store = yield* Store;
     const noise = noiseOf(t.issue, events, yield* store.ratings(t.repo).pipe(Effect.mapError((e) => e.why)), before);
@@ -1207,9 +1210,9 @@ const writeExam = (t: Target, lane: Extract<Lane, { _tag: "Exam" }>, issue: Tick
  * The rule changes' PR, checked and reviewed by code before the owner reads it (tea: stages/pipeline/exam-pull.ts,
  * `exam_review`): the checks at its head, red back to the writer; then one review against a line per change the plan
  * lists, judged by the rules on main. A finding sends them back to the writer with it. `guard` is asked between the two:
- * the checks can take long, and the review is paid.
+ * the checks can take long, and the review is paid. Exported so tests can run it without git.
  */
-const reviewExam = (t: Target, lane: Extract<Lane, { _tag: "ExamReview" }>, issue: Ticket, { events, before }: Kept, guard: Guard) =>
+export const reviewExam = (t: Target, lane: Extract<Lane, { _tag: "ExamReview" }>, issue: Ticket, { events, before }: Kept, guard: Guard) =>
   Effect.gen(function* () {
     const forge = yield* Forge;
     const pr = yield* forge.pr(t.repo, lane.pr).pipe(Effect.mapError((e) => e.why));
