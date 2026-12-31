@@ -452,7 +452,7 @@ export const checkPlan = (form: PlanForm, criteria: Criteria, repo: RepoView): R
   return problems;
 };
 
-/** The plan as the owner, the builder and the reviewer read it: its size and why, the Markdown, then which part does each done-when line. Pure. */
+/** The plan as the owner, the builder, the reviewer and every reader of the issue read it, so it never says "you": its size and why, the Markdown, then which part does each done-when line. Pure. */
 export const planTextOf = (form: PlanForm, criteria: Criteria): string => {
   const covers = criteria.map((c: Criterion) => {
     const by = form.covers.filter((cover) => cover.criterion === c.id).map((cover) => cover.by.trim());
@@ -467,15 +467,15 @@ export const planTextOf = (form: PlanForm, criteria: Criteria): string => {
     ? `\n\n**Properties**, each a test${form.size?.small ? "" : " written before the build"}\n\n${properties.map((p) => `- ${p.id} (${p.behavior}): when ${p.when}, ${p.result}. Why: ${p.why}`).join("\n")}`
     : "";
   const exam = form.exam.length
-    ? `\n\n**Rule changes**, landed first in a PR of their own, after your yes\n\n${form.exam.map((e) => `- \`${pathOf(e.path)}\`: ${e.change.trim()} (why: ${e.why.trim()})`).join("\n")}`
+    ? `\n\n**Rule changes**, landed first in a PR of their own, after the owner's yes\n\n${form.exam.map((e) => `- \`${pathOf(e.path)}\`: ${e.change.trim()} (why: ${e.why.trim()})`).join("\n")}`
     : "";
   const { record } = recordOf(form);
   const recorded = record
-    ? `\n\n**New decision record**, written in the same PR as the code; your yes covers it too\n\n- \`${record}\`. It takes the PR's number in place of 0000.`
+    ? `\n\n**New decision record**, written in the same PR as the code; the owner's yes covers it too\n\n- \`${record}\`. It takes the PR's number in place of 0000.`
     : "";
   const questions = (form.questions ?? []).filter((q) => q.ask.trim());
   const asked = questions.length
-    ? `\n\n**Open questions**, planned with the lean; your yes takes each lean\n\n${questions.map(questionLine).join("\n")}`
+    ? `\n\n**Open questions**, planned with the lean; the owner's yes takes each lean\n\n${questions.map(questionLine).join("\n")}`
     : "";
   const gaps = (form.gaps ?? []).map((g) => g.trim()).filter(Boolean);
   const gapped = gaps.length ? `\n\n**Gaps** the planner found\n\n${gaps.map((g) => `- ${g}`).join("\n")}` : "";

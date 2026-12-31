@@ -67,34 +67,35 @@ describe("rating the last review (#62 mutants)", () => {
 });
 
 describe("a passed review's comment with only rateable advice", () => {
-  it("lists every advice point under Advice, not blocking, with an invite to rate", () => {
+  it("lists every advice point under Advice, not blocking, numbered and with no word on rating", () => {
     const lane = { _tag: "Build", round: 0 } as unknown as Lane;
     const text = commentOf(passed(SHA, BASE, [adviceA, adviceB]), lane);
     expect(text).toContain("Advice, not blocking");
     expect(text).toContain(`1. ${adviceA}`);
     expect(text).toContain(`2. ${adviceB}`);
-    expect(text).toMatch(/is noise/);
+    expect(text).not.toMatch(/is noise|is right/);
   });
 });
 
-describe("a failed review's comment invites rating only for numbers rate accepts", () => {
+describe("a failed review's comment shows the numbers rate accepts", () => {
   const lane = { _tag: "Fix", round: 1 } as unknown as Lane;
   const failed = (findings: ReadonlyArray<string>, advice: ReadonlyArray<string>) =>
     ({ _tag: "ReviewFailed", sha: SHA, base: BASE, findings, advice, judged: J1 }) as unknown as Event;
 
-  it("names the bracketed findings and advice by number, counting advice after the findings", () => {
+  it("numbers the findings, then the advice after them, with no word on rating", () => {
     const text = commentOf(failed(["the parser drops a line", adviceA], [adviceB]), lane);
-    expect(text).toContain('Review failed at aaaaaaa (rate 2, 3 with "2 is noise" or "2 is right"):');
+    expect(text).toContain(`Review failed at aaaaaaa:\n1. the parser drops a line\n2. ${adviceA}`);
     expect(text).toContain(`3. ${adviceB}`);
+    expect(text).not.toMatch(/is noise|is right/);
   });
 
-  it("gives no invite when nothing is under a rubric check", () => {
+  it("has no word on rating when nothing is under a rubric check", () => {
     const text = commentOf(failed(["the parser drops a line"], []), lane);
     expect(text).toContain("Review failed at aaaaaaa:\n1. the parser drops a line");
     expect(text).not.toMatch(/is noise/);
   });
 
-  it("a rating of a number it names is accepted, and one it leaves out is refused", async () => {
+  it("a rating of a point under a rubric check is accepted by its number, and one of another point is refused", async () => {
     const events = [failed(["the parser drops a line", adviceA], [adviceB])];
     const store = (rated: Array<Rated>) =>
       ({
