@@ -178,6 +178,10 @@ the merge:
 The checks also run at the merge when the recorded pass does not cover the current checks, for example because a check
 was added after it.
 
+The merge reads the settings on the default branch again when it starts, and once more just before it merges. So a check
+that lands there while the lane is on its way to the merge runs first. If the settings there do not load, the lane stops
+without merging and names the file. Fix it on the default branch, then resume.
+
 Run one command in the project's folder. It opens a PR with the settings and workflow moves, prints its link, and
 leaves your folder alone. With `--here` it edits the files in the current folder instead, with no commit and no PR.
 The lane and `cirak check --pr N` use the settings committed on the default branch.

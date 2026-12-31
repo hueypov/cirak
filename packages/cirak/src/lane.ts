@@ -40,7 +40,7 @@
  * work that passed both. A lane whose PR is open (`pr` set) skips Publish on later rounds.
  *
  * Check first takes the default branch in (CaughtUp, or MainConflicts to a fix round); Ship goes back to Check when
- * GitHub will not merge because the default branch moved (MainMoved), and to a fix round when GitHub's CI fails on the
+ * the default branch moved, or its checks or install changed (MainMoved), and to a fix round when GitHub's CI fails on the
  * PR (CiFailed). Ship first gives a new decision record its PR's number (RecordNamed), which keeps the review and any yes.
  *
  * When the fix rounds are spent, or fixing stalls, the lane parks with a `Stop`: what is left, and whether the checks
@@ -267,7 +267,7 @@ export const Event = Schema.Union([
   Schema.TaggedStruct("CaughtUp", { sha: Sha }),
   /** Merging the default branch into the PR conflicts in these files. */
   Schema.TaggedStruct("MainConflicts", { files: Schema.NonEmptyArray(Text) }),
-  /** GitHub would not merge, and the default branch is not in the PR: catch up and check again. */
+  /** The default branch moved and is not in the PR, or it has new checks or a new install now: catch up and check again. */
   Schema.TaggedStruct("MainMoved", {}),
   /** `retried`, here and below: the checks that needed a second run. Left out when none did, and on older lanes. */
   Schema.TaggedStruct("ChecksPassed", {

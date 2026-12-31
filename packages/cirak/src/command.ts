@@ -42,7 +42,7 @@ import { checkHead, localAt } from "./local-checks.ts";
 import { checkPr, waitFor } from "./check.ts";
 import { callerOf, guard, handedOn, newerCopy } from "./guard.ts";
 import { stopLeftIn } from "./strays.ts";
-import { committed, type Place, workspace } from "./local.ts";
+import { committed, type Place, textAt, workspace } from "./local.ts";
 import { ConfigError, type GithubChecks, load, loadCommitted, targetOf } from "./config.ts";
 import { githubPath, readFacts } from "./facts.ts";
 import * as ForgeLive from "./forge.ts";
@@ -108,12 +108,12 @@ const target = (repo: Option.Option<string>, issue: number) =>
           new UsageError({ why: `this folder is ${repoText(canonical)}, not ${repo.value}: run cirak in that project's folder` }),
         );
     }
+    const settingsOf = (text: string | null) => loadCommitted(text, `${canonical.owner}/${canonical.name}@main:.cirak.toml`);
     const config = yield* Effect.try({
-      try: () =>
-        loadCommitted(committed(root, ".cirak.toml"), `${canonical.owner}/${canonical.name}@main:.cirak.toml`),
+      try: () => settingsOf(committed(root, ".cirak.toml")),
       catch: (e) => new UsageError({ why: e instanceof Error ? e.message : String(e) }),
     });
-    return { repo: canonical, issue, root, config } satisfies Work.Target;
+    return { repo: canonical, issue, root, config, settingsAt: (sha) => settingsOf(textAt(root, sha, ".cirak.toml")) } satisfies Work.Target;
   });
 
 // Warnings go to stderr: a caller reads stdout as JSON.

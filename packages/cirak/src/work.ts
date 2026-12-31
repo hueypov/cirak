@@ -79,7 +79,13 @@ export type Target = {
   readonly issue: number;
   /** The project's own folder, where the chat runs. */
   readonly root: string;
+  /** The settings on the default branch when the run started. The merge steps use `settingsAt` instead. */
   readonly config: Config;
+  /**
+   * The settings committed at a commit, loaded as `config` was; throws when they do not load. Without it, the merge steps
+   * keep `config`.
+   */
+  readonly settingsAt?: (sha: string) => Config;
 };
 
 const LABEL_PREFIX = "cirak:";
@@ -305,7 +311,7 @@ export const commentOf = (event: Event, lane: Lane): string => {
       case "MainConflicts":
         return `The default branch moved and conflicts with the work in:\n${event.files.map((f) => `- ${f}`).join("\n")}`;
       case "MainMoved":
-        return "GitHub would not merge: the default branch moved. Catching up and checking again.";
+        return "The default branch moved. Catching up and checking again.";
       case "ChecksPassed":
         return `Checks passed at ${short(event.sha)}.${event.retried ? ` ${retriedWords(event.retried)}.` : ""}`;
       case "CiFailed":
@@ -817,6 +823,29 @@ const passedClean = (events: ReadonlyArray<Event>, sha: string, config: Config):
       covers(e.covered, config),
   );
 
+/** The settings committed at `tip`, a commit just fetched, for a merge step; or the lane's stop when they do not load. */
+const settingsAt = (t: Target, tip: string) =>
+  tryOr(() => t.settingsAt?.(tip) ?? t.config).pipe(
+    Effect.map((config) => ({ config })),
+    Effect.catch((why) =>
+      Effect.succeed({
+        stop: { _tag: "Stuck", reason: `not merging, since the settings do not load: ${why}. Fix them on the default branch, then resume.` } satisfies Event,
+      }),
+    ),
+  );
+
+/**
+ * The last look before a merge: a watch can take minutes, so the default branch is fetched and its settings are read once
+ * more. `changed`: the checks or install set there now are not covered by `used`, which this merge step ran with. Any
+ * other change does not hold the merge back.
+ */
+const lastLook = (t: Target, used: Config) =>
+  Effect.gen(function* () {
+    if (t.settingsAt === undefined) return { changed: false };
+    const read = yield* settingsAt(t, yield* tryOr(() => fetchBase(t.root)));
+    return "stop" in read ? read : { changed: !covers(coveredBy(used), read.config) };
+  });
+
 /** `forge`, whose status post asks `guard` first and sends nothing when it refuses. */
 const guardedStatus = (forge: Forge["Service"], guard: Guard) =>
   Effect.gen(function* () {
@@ -833,12 +862,13 @@ const guardedStatus = (forge: Forge["Service"], guard: Guard) =>
 /**
  * Watches the local checks joined with the GitHub checks that count. With no `[checks] github`, a repo with workflows
  * counts the required ones, and a repo with none has only its local checks. The caller has just fetched the default
- * branch, and it has not moved since `sha` was checked. A clean pass the lane holds for `sha` is the local verdict
- * when it covers the checks and install set now; without one the checks run here, once per watch: only GitHub can make
- * progress while we wait. A check or install that is red here is tried on the default branch too: red there as well, the
- * PR cannot fix it, and the watch ends stuck without waiting on GitHub. A red GitHub check is not compared with main.
- * The checks can take long, so `guard` is asked again before their status is posted, right after (a post it refuses is
- * only a warning to `reportRun`, and here it refuses the command), and after the runs on the default branch.
+ * branch, it has not moved since `sha` was checked, and `t.config` holds the settings at that fetch. A clean pass the
+ * lane holds for `sha` is the local verdict when it covers the checks and install set now; without one the checks run
+ * here, once per watch: only GitHub can make progress while we wait. A check or install that is red here is tried on
+ * the default branch too: red there as well, the PR cannot fix it, and the watch ends stuck without waiting on GitHub.
+ * A red GitHub check is not compared with main. The checks can take long, so `guard` is asked again before their status
+ * is posted, right after (a post it refuses is only a warning to `reportRun`, and here it refuses the command), and
+ * after the runs on the default branch.
  */
 const watchCi = (t: Target, pr: number, sha: string, events: ReadonlyArray<Event>, guard: Guard) =>
   Effect.gen(function* () {
@@ -1044,13 +1074,17 @@ const runCode = (t: Target, kept: Kept, guard: Guard): Effect.Effect<CodeRan, un
         fetchBase(t.root);
         return { tip: baseTip(t.root), tested: testedOn(t.root, lane.sha) };
       });
+      const read = yield* settingsAt(t, main.tip);
+      if ("stop" in read) return yield* move(t, kept, read.stop);
       if (main.tested !== main.tip) return yield* move(t, kept, { _tag: "MainMoved" });
-      const ci = yield* watchCi(t, lane.pr, lane.sha, kept.events, guard);
+      // What this step decides uses the settings just read. `t` still moves the lane, by the rules of the run's start.
+      const now: Target = { ...t, config: read.config };
+      const ci = yield* watchCi(now, lane.pr, lane.sha, kept.events, guard);
       if (ci._tag === "Stuck") return yield* move(t, kept, ci);
       if (ci._tag === "Red") return yield* move(t, kept, { _tag: "CiFailed", sha: lane.sha, output: ci.output });
       if (ci._tag === "Pending")
         return { waiting: `CI is pending on #${lane.pr}${ci.names.length ? `: ${ci.names.join(", ")}` : ""}` };
-      const asked = yield* approvalAt(t, lane.pr, lane.sha, lane.approved, lane.brief.record).pipe(Effect.result);
+      const asked = yield* approvalAt(now, lane.pr, lane.sha, lane.approved, lane.brief.record).pipe(Effect.result);
       if (asked._tag === "Failure") return yield* move(t, kept, { _tag: "Stuck", reason: `could not tell whose yes the merge needs: ${asked.failure}` });
       const { exam, approval } = asked.success;
       if (approval._tag === "unknown")
@@ -1060,6 +1094,9 @@ const runCode = (t: Target, kept: Kept, guard: Guard): Effect.Effect<CodeRan, un
       if (first !== undefined && !lane.approved) return yield* move(t, kept, { _tag: "MergeAsked", reasons: [first, ...rest] });
       if (needs.length)
         return yield* move(t, kept, { _tag: "Stuck", reason: `you said yes, and the merge still needs ${needs.join("; ")}. Resume once it has it.` });
+      const last = yield* lastLook(t, now.config);
+      if ("stop" in last) return yield* move(t, kept, last.stop);
+      if (last.changed) return yield* move(t, kept, { _tag: "MainMoved" });
       const proof = readyToMerge({ pr: lane.pr, sha: lane.sha, criteria: lane.brief.criteria, judged: lane.judged, asIs: lane.asIs === true, head: pr.head, ci: ci._tag, ...main });
       if ("not" in proof)
         return yield* move(t, kept, { _tag: "Stuck", reason: `not merging PR #${lane.pr}: ${proof.not.join("; ")}. Resume with --recheck to check and review it again.` });
@@ -1070,10 +1107,10 @@ const runCode = (t: Target, kept: Kept, guard: Guard): Effect.Effect<CodeRan, un
         {
           key: `merge:${ready.pr}:${ready.sha}`,
           look: forge.pr(t.repo, ready.pr).pipe(
-            Effect.map((now) => (now.state === "merged" && now.head === ready.sha ? now.merged : null)),
+            Effect.map((seen) => (seen.state === "merged" && seen.head === ready.sha ? seen.merged : null)),
             Effect.mapError((e) => e.why),
           ),
-          send: forge.merge(t.repo, ready, t.config.ship.method).pipe(Effect.mapError((e) => e.why)),
+          send: forge.merge(t.repo, ready, now.config.ship.method).pipe(Effect.mapError((e) => e.why)),
           encode: String,
           decode: String,
         },
@@ -1280,9 +1317,11 @@ export const reviewExam = (t: Target, lane: Extract<Lane, { _tag: "ExamReview" }
  * of the rule files sends them back to their writer; else a merge commit keeps the files the owner said yes to. Then
  * the checks, GitHub's CI, and the merge, sent once. The checks are skipped only when they passed at this commit before
  * its review and that pass covers the checks and install set now. A red one goes back to the writer, unless it is red on
- * main too: then the lane stops. Null: GitHub's CI still runs.
+ * main too: then the lane stops. The settings are the ones on the default branch at this step's fetch, not at the run's
+ * start. When the last look finds other checks or another install there, the step starts over, which takes main in. Null:
+ * GitHub's CI still runs.
  */
-const mergeExam = (t: Target, lane: Extract<Lane, { _tag: "ExamMerge" }>, events: ReadonlyArray<Event>, guard: Guard) =>
+const mergeExam = (t: Target, lane: Extract<Lane, { _tag: "ExamMerge" }>, events: ReadonlyArray<Event>, guard: Guard): Effect.Effect<Event | null, NotOurs, Store | Forge> =>
   Effect.gen(function* () {
     const forge = yield* Forge;
     const pr = yield* forge.pr(t.repo, lane.pr).pipe(Effect.mapError((e) => e.why));
@@ -1294,6 +1333,10 @@ const mergeExam = (t: Target, lane: Extract<Lane, { _tag: "ExamMerge" }>, events
       fetchBase(t.root);
       return { tip: baseTip(t.root), tested: testedOn(t.root, lane.sha) };
     });
+    const read = yield* settingsAt(t, main.tip);
+    if ("stop" in read) return read.stop;
+    // Only for what this step decides: `t` still names the branch it pushes to.
+    const now: Target = { ...t, config: read.config };
     if (main.tested !== main.tip) {
       const moved = yield* tryOr(() => changedBetween(t.root, main.tested, main.tip).filter((f) => lane.files.includes(f)));
       if (moved.length) return { _tag: "ExamRedo", note: `main changed ${moved.join(", ")} since. Write each change again on main's version.` } satisfies Event;
@@ -1303,10 +1346,13 @@ const mergeExam = (t: Target, lane: Extract<Lane, { _tag: "ExamMerge" }>, events
       yield* untilHeadIs(t, lane.pr, merged);
       return { _tag: "ExamCaughtUp", sha: merged } satisfies Event;
     }
-    const ci = yield* guarded(watchCi(t, lane.pr, lane.sha, events, guard));
+    const ci = yield* guarded(watchCi(now, lane.pr, lane.sha, events, guard));
     if (ci._tag === "Stuck") return ci;
     if (ci._tag === "Red") return { _tag: "ExamRedo", note: `CI failed on the rule changes:\n${ci.output}` } satisfies Event;
     if (ci._tag === "Pending") return null;
+    const last = yield* lastLook(t, now.config);
+    if ("stop" in last) return last.stop;
+    if (last.changed) return yield* mergeExam(t, lane, events, guard);
     const proof = readyRules({ pr: lane.pr, sha: lane.sha, head: pr.head, ci: ci._tag, ...main });
     if ("not" in proof) return { _tag: "Stuck", reason: `not merging the rule changes' PR #${lane.pr}: ${proof.not.join("; ")}` } satisfies Event;
     const ready = proof.ready;
@@ -1316,10 +1362,10 @@ const mergeExam = (t: Target, lane: Extract<Lane, { _tag: "ExamMerge" }>, events
       {
         key: `merge:${ready.pr}:${ready.sha}`,
         look: forge.pr(t.repo, ready.pr).pipe(
-          Effect.map((now) => (now.state === "merged" && now.head === ready.sha ? now.merged : null)),
+          Effect.map((seen) => (seen.state === "merged" && seen.head === ready.sha ? seen.merged : null)),
           Effect.mapError((e) => e.why),
         ),
-        send: forge.merge(t.repo, ready, t.config.ship.method).pipe(Effect.mapError((e) => e.why)),
+        send: forge.merge(t.repo, ready, now.config.ship.method).pipe(Effect.mapError((e) => e.why)),
         encode: String,
         decode: String,
       },
