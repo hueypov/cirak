@@ -1,7 +1,5 @@
-import { mkdirSync } from "node:fs";
-import { join } from "node:path";
 import { Effect } from "effect";
-import { execute, type Retried, retriedOf, waitFor, withCopy } from "./check.ts";
+import { execute, type Retried, retriedOf, waitFor, withCleanCopy } from "./check.ts";
 import type { Config } from "./config.ts";
 import { Forge, type Repo } from "./forge.ts";
 import { fetchPr, headOf } from "./local.ts";
@@ -29,7 +27,7 @@ type Command = Config["checks"][number];
 type NoVerdict = { readonly why: string };
 
 /**
- * Hands `use` a way to run commands in a fresh copy at `head`, under a clean environment with a home of its own. The
+ * Hands `use` a way to run commands in a fresh copy at `head`, in the clean environment of check.ts. The
  * copy is not installed: install belongs to the verdict here, so it runs like the checks do.
  */
 const inCleanCopy = <A>(
@@ -39,11 +37,8 @@ const inCleanCopy = <A>(
   use: (run: (command: Command) => Promise<Result | NoVerdict>) => Promise<A>,
   stop?: AbortSignal,
 ): Promise<A | NoVerdict> =>
-  withCopy(root, head, { ...config, install: [] }, async (copy): Promise<A | NoVerdict> => {
+  withCleanCopy(root, head, { ...config, install: [] }, async ({ at: copy, env }): Promise<A | NoVerdict> => {
     if (headOf(copy) !== head) return { why: "Worktree is at a different commit before checks" };
-    const home = join(copy, "..", "home");
-    mkdirSync(home);
-    const env = { PATH: process.env.PATH, TMPDIR: process.env.TMPDIR, HOME: home, CI: "1", GIT_TERMINAL_PROMPT: "0" };
     return use(async ({ name, run }) => {
       const { ended } = await execute(copy, run, { env, seconds: config.within, most: null, kill: "SIGKILL" }, stop);
       if (ended._tag === "TimedOut") return { why: `${name} timed out after ${config.within}s` };
@@ -54,7 +49,10 @@ const inCleanCopy = <A>(
     });
   }, stop);
 
-/** Runs the install and every check at `head`. A check that fails runs once more in a fresh copy, as in check.ts. */
+/**
+ * Runs the install and every check at `head`: for `cirak check`, and at the merge of a commit the lane holds no clean
+ * pass for (`watchCi`). A check that fails runs once more in a fresh copy, as in check.ts.
+ */
 export const runLocal = async (root: string, pr: number, head: string, config: Config, stop?: AbortSignal): Promise<LocalRun> => {
   const retried: Array<string> = [];
   const noVerdict = (why: string): LocalRun => ({ ...missing(head, why), ...retriedOf(retried) });
@@ -93,6 +91,32 @@ export const runLocal = async (root: string, pr: number, head: string, config: C
   }
 };
 
+/** The run a clean pass before review stands for: every check green at `head`. */
+export const passedAt = (head: string, config: Config): LocalRun => ({
+  asked: head,
+  at: head,
+  results: config.checks.map(({ name }) => ({ name, state: "green" })),
+});
+
+/**
+ * Shows `run`'s verdict at `head` as the PR's `cirak/checks` status.
+ * why: unlike tea, show the owner the result on the PR. Delivery is optional and never supplies merge evidence.
+ */
+export const reportRun = (repo: Repo, head: string, run: LocalRun) =>
+  Effect.gen(function* () {
+    const forge = yield* Forge;
+    if (!forge.postStatus) return run;
+    const passed = localAt([run], head) === "green";
+    return yield* forge.postStatus(repo, head, {
+      context: "cirak/checks",
+      state: passed ? "success" : "failure",
+      description: passed ? "Local checks passed" : "Local checks failed",
+    }).pipe(Effect.match({
+      onFailure: (error): LocalRun => ({ ...run, statusWarning: `Could not post cirak/checks: ${error.why}` }),
+      onSuccess: () => run,
+    }));
+  });
+
 export const checkHead = (root: string, repo: Repo, pr: number, head: string, config: Config) =>
   Effect.gen(function* () {
     const forge = yield* Forge;
@@ -103,18 +127,5 @@ export const checkHead = (root: string, repo: Repo, pr: number, head: string, co
       onSuccess: (current) => current.head === head ? null : `PR #${pr} moved to ${current.head} during checks`,
     }));
     if (problem) return { ...missing(head, problem), ...retriedOf(run.retried) };
-
-    // why: unlike tea, show the owner the result on the PR. Delivery is optional and never supplies merge evidence.
-    if (forge.postStatus) {
-      const passed = localAt([run], head) === "green";
-      return yield* forge.postStatus(repo, head, {
-        context: "cirak/checks",
-        state: passed ? "success" : "failure",
-        description: passed ? "Local checks passed" : "Local checks failed",
-      }).pipe(Effect.match({
-        onFailure: (error): LocalRun => ({ ...run, statusWarning: `Could not post cirak/checks: ${error.why}` }),
-        onSuccess: () => run,
-      }));
-    }
-    return run;
+    return yield* reportRun(repo, head, run);
   });

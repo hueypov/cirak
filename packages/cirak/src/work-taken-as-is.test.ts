@@ -11,7 +11,7 @@ import { Lean } from "./lean.ts";
 import { type Kept, Store, testLayer } from "./store.ts";
 import { next, say, type Target } from "./work.ts";
 
-/** Git, the checks and CI as this test sets them. `main`: a commit that taking main in will make, or null. */
+/** Git, the checks and GitHub's own check as this test sets them. `main`: a commit that taking main in will make, or null. */
 const world = vi.hoisted(() => ({
   head: "",
   main: null as string | null,
@@ -57,15 +57,6 @@ vi.mock("./logs.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./logs.ts")>()),
   childSpends: () => [],
 }));
-vi.mock("./local-checks.ts", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./local-checks.ts")>()),
-  checkHead: (_root: string, _repo: unknown, _pr: number, sha: string) =>
-    Effect.succeed(
-      world.ci === "green"
-        ? { asked: sha, at: sha, results: [{ name: "parser", state: "green" }] }
-        : { asked: sha, at: null, results: [], why: "still running" },
-    ),
-}));
 
 const repo: Repo = { owner: "acme", name: "parser" };
 const issue = 96;
@@ -80,7 +71,26 @@ beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "cirak-as-is-"));
   Object.assign(world, { head: STOPPED, main: null, ci: "green", checked: [], reviewed: [] });
 });
-afterEach(() => rmSync(root, { recursive: true, force: true }));
+afterEach(() => {
+  vi.useRealTimers();
+  rmSync(root, { recursive: true, force: true });
+});
+
+/** Runs `work` on a fake clock: each time it only sleeps, the clock goes to the end of that sleep. */
+const onClock = async <A>(work: () => Promise<A>): Promise<A> => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  const start = Date.now();
+  let done = false;
+  const running = work();
+  running.then(() => { done = true; }, () => { done = true; });
+  while (!done) {
+    if (Date.now() - start > 60 * 60_000) throw new Error("the merge step did not end");
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    if (!done && vi.getTimerCount() > 0) await vi.advanceTimersToNextTimerAsync();
+  }
+  vi.useRealTimers();
+  return running;
+};
 
 const planned: ReadonlyArray<Event> = [
   { _tag: "Triaged", doneWhen: ["every line is kept", "blank lines are kept"] },
@@ -102,6 +112,7 @@ const harness = <X>(effect: Effect.Effect<X, unknown, Store | Forge | Lean>) => 
   const no = () => Effect.die("not used in this test");
   const forge = {
     canonical: no, issues: no, login: no, reviews: no, checkRuns: no,
+    githubChecks: () => Effect.sync(() => ({ complete: true, contexts: [{ kind: "check", name: "suite", required: true, state: world.ci }] })),
     defaultBranch: () => Effect.succeed("main"),
     prFor: () => Effect.succeed(null),
     openPr: () => Effect.succeed(PR),
@@ -178,12 +189,12 @@ it("p3: work taken as it is goes from passing checks to publish and merge with n
 });
 
 it("p4: a commit pushed after the work was taken as it is gets checked and reviewed, not merged on the old yes", async () => {
-  const target: Target = { repo, issue, root, config: local };
+  const target: Target = { repo, issue, root, config: { ...local, github: "every" } };
   const stop: ReadonlyArray<Event> = [...planned, { _tag: "Built", pr: PR }, checks, failed, { _tag: "Fixed" }, checks, failed];
 
-  // Pushed while the merge waits on CI.
+  // Pushed while the merge waits on a GitHub check.
   world.ci = "pending";
-  const waiting = await harness(
+  const waiting = await onClock(() => harness(
     Effect.gen(function* () {
       yield* taken(target, stop);
       const before = yield* next(target);
@@ -193,7 +204,7 @@ it("p4: a commit pushed after the work was taken as it is gets checked and revie
       world.ci = "green";
       yield* next(target);
     }),
-  );
+  ));
   expect(waiting.merges).toEqual([]);
   expect(world.checked).toContain(PUSHED);
   expect(world.reviewed).toContain(PUSHED);

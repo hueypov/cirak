@@ -27,7 +27,12 @@ Say **"full automation until 7pm"** in a chat to have the agreed issues run one 
 Without `checks.github`, the default branch decides. If it has a `.github/workflows` folder, the merge needs the
 local checks and the GitHub checks marked required for the PR, as with `required`. If it has none, the local checks
 alone decide, as with `none`. An optional GitHub check never holds the merge in either case.
-A head that no check passed is never merged. The usual pre-review checks still run.
+A head that no check passed is never merged.
+
+The local checks run once, before the review, in a clean environment (below). The merge trusts that pass while the
+commit is the same and the default branch has not moved. It runs them again only for a commit with no such pass in the
+lane: the one that gives a decision record its number, or one whose pass is from an older çırak.
+
 Run one command in the project's folder. It opens a PR with the settings and workflow moves, prints its link, and
 leaves your folder alone. With `--here` it edits the files in the current folder instead, with no commit and no PR.
 The lane and `cirak check --pr N` use the settings committed on the default branch.
@@ -48,12 +53,12 @@ Mutation and unmarked workflows stay active. With `--here`, if Git ignores the p
 file by name when staging the switch.
 
 On the Mac, install Git, sign in with GitHub CLI, and put the package manager and all check tools on PATH
-(in this repo, Node, pnpm and gitleaks). Run only trusted PRs. Install and checks execute on your Mac in
-a fresh detached checkout with a separate home and no inherited GitHub tokens. A failed install stops the run.
-Otherwise every named check runs in order. A check that fails, here or before the review, runs once more in a fresh
+(in this repo, Node, pnpm and gitleaks). Run only trusted PRs. In a lane, install and checks execute on
+your Mac in a fresh detached checkout with a separate home and no inherited GitHub tokens. A failed install stops the run.
+Otherwise every named check runs in order. A check that fails, before the review or at the merge, runs once more in a fresh
 checkout; if it passes there, it counts as passed. The issue comment on the checks, or `cirak next` on stderr, names each check
 that needed it. A check stopped at the time limit gets no second run. A moved head or unavailable runner leaves CI pending.
-Resume to retry. Each watch runs once and never dispatches a workflow.
+Resume to retry. A watch at the merge runs the checks at most once and never dispatches a workflow.
 
 For a hand-opened PR, run `cirak check --pr N`. The short `cirak/checks` status shows the result on
 GitHub. A posting error leaves the verified local result intact. In this repo keep hosted CI through
