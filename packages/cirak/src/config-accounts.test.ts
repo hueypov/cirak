@@ -74,6 +74,36 @@ describe("accounts", () => {
     );
   });
 
+  const t3Example = (name: string, provider: string | null): string => {
+    const account = provider === null ? "" : `provider = "${provider}"\n`;
+    const said = refusal(`[accounts.${name}]\n${account}[agents.build]\nmodel = "${name}:m"\n`);
+    const start = `${userFile()}: [agents.build] model "${name}:m" needs t3 on its account. Add to [accounts.${name}] in ${userFile()}, for example: `;
+    expect(said.startsWith(start)).toBe(true);
+    return said.slice(start.length);
+  };
+
+  it.each([null, "codex"])("shows cursor as its own T3 id when the provider is %s", (provider) => {
+    expect(t3Example("cursor", provider)).toBe('t3 = "cursor"');
+  });
+
+  it.each([
+    ["claudeAgent_second", null],
+    ["claudeAgent_second", "claude"],
+    ["claudeAgent", null],
+    ["codex_work", "codex"],
+  ])("shows %s, already a T3 id, as it is when the provider is %s", (name, provider) => {
+    expect(t3Example(name, provider)).toBe(`t3 = "${name}"`);
+  });
+
+  it.each([
+    ["second", null, "claudeAgent_second"],
+    ["second", "claude", "claudeAgent_second"],
+    ["work", "codex", "codex_work"],
+    ["cursor", "claude", "claudeAgent_cursor"],
+  ])("puts the login's T3 name before %s when the provider is %s", (name, provider, id) => {
+    expect(t3Example(name, provider)).toBe(`t3 = "${id}"`);
+  });
+
   it("does not take a built-in object key for an account", () => {
     expect(refusal('[agents.build]\nmodel = "constructor:x"\n')).toContain("names no account");
   });
