@@ -50,11 +50,28 @@ version brought:
 
 - **1**: checks `minimum`, and claims the issue on GitHub at a start.
 
+`cirak who` lists every open issue çırak works on in the repo: who is assigned, its step, its PR and when it last
+changed. It reads this from GitHub and changes nothing, so it also shows lanes started on other machines.
+
+When a plan waits for your yes and another open lane plans to change the same files, the message says so above the plan:
+
+> Warning: other open lanes plan to change the same files. This does not block the plan.
+> - #12 (@bora): `src/a.ts`, `src/b.ts`
+
+It is only a warning: you can approve the plan as always. Each plan's files are kept in a hidden last line of its plan
+comment on the issue, so lanes on other machines are compared too. `README.md`, `CHANGELOG.md` and lockfiles are left
+out, because nearly every change touches them. If GitHub cannot be read, or the check takes more than 10 seconds, the
+message says what could not be checked, and still shows the plan.
+
 Limits:
 
 - Two machines signed in as the same GitHub user are not told apart.
 - With no `minimum` set, a çırak from before version 1 can start without looking at the assignee.
 - The assignee is checked only at a start. Changing it by hand while a lane runs does not stop that lane.
+- An open lane with no plan yet, or whose plan came from an older çırak, has no file list. The warning says nothing
+  about it.
+- The file list is what a plan expects to change, not what the lane has changed.
+- The overlap is checked again only when the waiting plan is shown again.
 
 ## Settings
 

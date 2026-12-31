@@ -1,6 +1,6 @@
 ---
 name: cirak
-description: Hand an issue to çırak and carry it to a merged PR — triage, plan, build, check, review, fix, ship — with a cheap operator relaying each step to its own model. Use on "file this and work on it", "let's file this", "work on #N", "cirak #N", "operate #N", and on the owner's answers to a lane: "ok"/"approve" a plan or a merge, "changes: …", "merge it as it is", "cut the scope", "resume", "close #N". Also "cirak status #N".
+description: Hand an issue to çırak and carry it to a merged PR — triage, plan, build, check, review, fix, ship — with a cheap operator relaying each step to its own model. Use on "file this and work on it", "let's file this", "work on #N", "cirak #N", "operate #N", and on the owner's answers to a lane: "ok"/"approve" a plan or a merge, "changes: …", "merge it as it is", "cut the scope", "resume", "close #N". Also "cirak status #N", and "who is working on what?" or "what are the others doing?" in a shared repo.
 ---
 
 # cirak
@@ -78,7 +78,9 @@ Its answer is one line of JSON from `cirak next` (or `cirak failed: …`). Act o
   operator. The plan opens with its size and why: say that first. Small means no test writer and no mutation step: the
   builder writes the tests, then checks, one review, merge. If the owner wants the other size, their yes is
   `cirak approve --issue <N> --size full` (or `--size small`, refused for a plan with more than one task, a rule change
-  or more than 5 properties).
+  or more than 5 properties). When `ask` has a warning above the plan that other open lanes plan to change the same
+  files, or says that this could not be checked, always pass it on with the plan: each issue, who is assigned, the
+  shared files, or what could not be read and why. It is no reason to hold the lane.
 - **person, step AwaitExamOk** — the plan's rule changes are open as their own PR, and its checks and review passed. Give the owner its link and the
   changes (`ask`), and ask: "Merge these first?" On yes, `cirak approve --issue <N>`; on changes,
   `cirak changes --issue <N> --note "<the decision, restated>"`. When the owner rules a listed change out, drop it:
@@ -158,6 +160,10 @@ that is still running.
   `cirak rate --issue <N> --finding <K> --as noise` (or `--as fix`). Say in one line what it answered: the rule, its
   count, and whether it still blocks. A rule with more noise than fix, and at least 2 noise, only advises from then on.
 - "which rules block?": `cirak rules`, as a short table.
+- "who is working on what?" / "what are the others doing?": `cirak who`, as a short table: issue, title, who, step, PR,
+  last changed. Write "unassigned" where nobody is assigned. The step `needs-you` means the lane waits on its owner. It
+  reads GitHub, so it shows everyone's lanes in this repo, but no costs. `cirak status` and `cirak report` cover this
+  machine only.
 - "how is çırak doing?" / "report": `cirak report`. Sum it up in a few lines: lanes merged, closed and parked, the
   minutes each lane worked and waited on the owner (`workedMinutes`, `waitedMinutes`; null when there are no times), total
   and per-merge spend, the costliest step, fix rounds and stalls, the rules that found most, mutants that lived at

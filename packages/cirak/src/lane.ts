@@ -109,6 +109,8 @@ export const Event = Schema.Union([
    */
   Schema.TaggedStruct("Planned", {
     plan: Text,
+    /** Every file the plan changes, its rule files too, each once. Missing: a plan from before #152. */
+    files: Schema.optionalKey(Schema.NonEmptyArray(Text)),
     /** Missing: a plan from before issue #96, which takes the full process. */
     size: Schema.optionalKey(Size),
     /** The claims a test checks, `p1`…; missing when the plan says why it needs none. */

@@ -11,6 +11,7 @@ import { writtenFiles } from "./tests.ts";
 import { mutantsForm, mutantsPrompt, mutateIn, readAnswered, spansOf } from "./mutation.ts";
 import { mutantText, placeIn } from "./mutant.ts";
 import { diagnosticOf, fileProblems, findingProperties, includedBy, loadBroke, readRun, readWritten, resultsOf, saidOf, SURPRISE_WORDS, writerForm, writerPrompt } from "./testwriter.ts";
+import { CLOSED_BY_OWNER, comparable, fileListOf, type OtherLane, OVERLAP_LIMIT, overlapText, PLAN_READY, plannedFilesIn, uncheckedText } from "./overlap.ts";
 import { overviewOf } from "./overview.ts";
 import { addedLines } from "./exam.ts";
 import { checkHead, localAt, passedAt, reportRun } from "./local-checks.ts";
@@ -65,7 +66,7 @@ import { briefOf as reviewBriefOf, decisionsOf, gateReview, OWN_COMMENT, packRev
 import { foundOf, type Found, mergedOf, modeOf, noiseOf, NONE, type RatingWord, talliesOf } from "./ratings.ts";
 import { KINDS, rubricFor } from "./rubric.ts";
 import { type AgentStep, type Config, rulesOf, type Target as T3Target, targetOf } from "./config.ts";
-import { Forge, ForgeError, type Repo } from "./forge.ts";
+import { Forge, ForgeError, type OpenIssue, type OpenPr, type Repo } from "./forge.ts";
 import { agentEvents, buildsOf, cutProblem, type Event, examCutProblem, judgedIds, type Lane, type Left, moverOf, personEvents, smallProblems, type Step, unbuiltOf } from "./lane.ts";
 import { type Kept, Store, StoreError } from "./store.ts";
 
@@ -259,7 +260,7 @@ export const commentOf = (event: Event, lane: Lane): string => {
       case "Answered":
         return `The owner answered:\n\n> ${event.answer.replace(/\n/g, "\n> ")}\n\nTriaging again.`;
       case "Planned":
-        return `Plan ready. Say **ok** in your chat (or \`cirak approve\`) to build it.\n\n${event.plan}`;
+        return `${PLAN_READY} Say **ok** in your chat (or \`cirak approve\`) to build it.\n\n${event.plan}${event.files ? `\n\n${fileListOf(event.files)}` : ""}`;
       case "PlanApproved":
         return `Plan approved${event.size ? `, as ${event.size}` : ""}. ${lane._tag === "Tests" ? "Writing a test for each property first." : "Building."}`;
       case "ExamLanded":
@@ -374,7 +375,7 @@ export const commentOf = (event: Event, lane: Lane): string => {
       case "ScopeCut":
         return `The owner cut the scope: ${event.note}${event.drop?.length ? `\n\nDone-when lines dropped: ${event.drop.join(", ")}.` : ""}\n\nOne fix round for the rest.`;
       case "ClosedByOwner":
-        return `Closed by the owner: ${event.why}\n\nThis lane does no more work. Its branch and any PR it opened are left as they are.${
+        return `${CLOSED_BY_OWNER} ${event.why}\n\nThis lane does no more work. Its branch and any PR it opened are left as they are.${
           event.keepIssue ? " The issue stays open, so a new lane can start on it." : " The issue is closed as not planned; reopen it to start again."
         }`;
     }
@@ -1564,6 +1565,45 @@ const stepModel: Record<AgentLane["_tag"], AgentStep> = {
   Fix: "fix",
 };
 
+/** How many issues the overlap check reads at once. */
+const OVERLAP_READS = 5;
+
+/**
+ * What a waiting plan's message says about the other open lanes that plan to change its files; empty when there is
+ * nothing to say. It reads GitHub, never fails, and takes at most `OVERLAP_LIMIT`: a read not done by then counts as
+ * failed, and what was found before it is kept.
+ */
+const overlapOf = (t: Target, events: ReadonlyArray<Event>): Effect.Effect<string, never, Forge> =>
+  Effect.gen(function* () {
+    const planned = events.findLast((e) => e._tag === "Planned");
+    const mine = comparable(planned?.files ?? []);
+    if (mine.length === 0) return "";
+    const forge = yield* Forge;
+    if (!forge.openIssues) return uncheckedText("this forge cannot list a repo's open issues");
+    // One clock for every read, so the limit holds for the whole check.
+    const limit = yield* Effect.forkScoped(Effect.sleep(OVERLAP_LIMIT));
+    const tooLong = Fiber.join(limit).pipe(
+      Effect.andThen(Effect.fail(new ForgeError({ operation: "overlap", why: `the check took too long, so it stopped after ${OVERLAP_LIMIT / 1000} seconds` }))),
+    );
+    const inTime = <A>(read: Effect.Effect<A, ForgeError>) => Effect.raceFirst(tooLong, read);
+    const issues = yield* inTime(forge.openIssues(t.repo));
+    const others = yield* Effect.forEach(
+      openLanes(issues).filter(({ number }) => number !== t.issue),
+      ({ number, assignees }) =>
+        inTime(forge.issue(t.repo, number)).pipe(
+          Effect.match({
+            onSuccess: (info): OtherLane => ({ number, assignees, files: plannedFilesIn(info.comments ?? []) }),
+            onFailure: ({ why }): OtherLane => ({ number, assignees, unread: why }),
+          }),
+        ),
+      { concurrency: OVERLAP_READS },
+    );
+    return overlapText(mine, others);
+  }).pipe(
+    Effect.scoped,
+    Effect.catch(({ why }) => Effect.succeed(uncheckedText(why))),
+  );
+
 const answer = (t: Target, kept: Kept) =>
   Effect.gen(function* () {
     const forge = yield* Forge;
@@ -1585,14 +1625,16 @@ const answer = (t: Target, kept: Kept) =>
           ...followUpOf(lane, t.repo, t.issue, t.config, decisionsOf(kept.events), info, written),
         } satisfies Next;
       }
-      case "AwaitPlanOk":
+      case "AwaitPlanOk": {
+        const overlap = yield* overlapOf(t, kept.events);
         return {
           mover: "person",
           step: lane._tag,
           at,
-          ask: `Approve this plan?\n\n${lane.plan}`,
+          ask: ["Approve this plan?", ...(overlap ? [overlap] : []), lane.plan].join("\n\n"),
           say: ["approve", "approve --size <small or full> (change the size)", "changes --note <what to change>"],
         } satisfies Next;
+      }
       case "AwaitShipOk":
         return {
           mover: "person",
@@ -1914,6 +1956,65 @@ const gitOr = <A>(f: () => A) => Effect.try({ try: f, catch: (e) => new StoreErr
 
 /** The lane's branch on origin: Publish pushes the reviewed work here, and opens the PR from it. */
 export const branchOf = (t: Target): string => `${t.config.prefix}cirak-${t.issue}`;
+
+/** One open issue çırak works on, as GitHub shows it. */
+export type WhoRow = {
+  readonly number: number;
+  readonly title: string;
+  readonly assignees: ReadonlyArray<string>;
+  readonly unassigned: boolean;
+  /** The issue's label, without `cirak:`. */
+  readonly step: string;
+  readonly pr: { readonly number: number; readonly url: string } | null;
+  /** GitHub's "updated" time for the issue: anyone's comment moves it. */
+  readonly changed: string;
+};
+
+/** The labels, without the prefix, of a lane that has ended. */
+const ENDED_STEPS: ReadonlyArray<string> = ["done", "closed"];
+
+/** The open issues whose lane has not ended, each with its step: the issue's label, without `cirak:`. */
+const openLanes = (issues: ReadonlyArray<OpenIssue>): ReadonlyArray<OpenIssue & { readonly step: string }> =>
+  issues.flatMap((issue) => {
+    const step = issue.labels
+      .filter((label) => label.startsWith(LABEL_PREFIX))
+      .map((label) => label.slice(LABEL_PREFIX.length))
+      .find((name) => !ENDED_STEPS.includes(name));
+    return step === undefined ? [] : [{ ...issue, step }];
+  });
+
+/**
+ * Issue `n`'s own PR, else its rule changes' PR. Any text may come before `cirak-<n>` (see `branchOf` and
+ * `rulesBranchOf`): the prefix can come from each person's own settings. A fork's branch is ignored: anyone names those.
+ */
+const prOfIssue = (prs: ReadonlyArray<OpenPr>, n: number): WhoRow["pr"] => {
+  const from = (end: string) => prs.find((pr) => pr.own && pr.branch.endsWith(end));
+  const pr = from(`cirak-${n}`) ?? from(`cirak-${n}-rules`);
+  return pr ? { number: pr.number, url: pr.url } : null;
+};
+
+/** Every open issue whose lane has not ended, last changed first. Read from GitHub alone, so other machines' lanes show too. */
+export const who = (repo: Repo): Effect.Effect<ReadonlyArray<WhoRow>, ForgeError, Forge> =>
+  Effect.gen(function* () {
+    const forge = yield* Forge;
+    if (!forge.openIssues || !forge.openPrs)
+      return yield* new ForgeError({ operation: "who", why: "this forge cannot list a repo's open issues and PRs" });
+    const issues = yield* forge.openIssues(repo);
+    const prs = yield* forge.openPrs(repo);
+    return openLanes(issues)
+      .map(
+        ({ number, title, assignees, step, changed }): WhoRow => ({
+          number,
+          title,
+          assignees,
+          unassigned: assignees.length === 0,
+          step,
+          pr: prOfIssue(prs, number),
+          changed,
+        }),
+      )
+      .sort((a, b) => Date.parse(b.changed) - Date.parse(a.changed));
+  });
 
 /** Saves the copy's HEAD on the lane. Refused for a copy that is not the project's own worktree: its commits are elsewhere. */
 const saveFrom = (t: Target, at: string, pr: number | null) =>

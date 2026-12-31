@@ -509,6 +509,12 @@ const examOf = (form: PlanForm): { readonly exam?: readonly [ExamChange, ...Exam
   return first ? { exam: [first, ...rest] } : {};
 };
 
+/** Every file the plan changes, its rule files too: paths cleaned, each once. Pure. */
+const filesOf = (form: PlanForm): { readonly files?: readonly [string, ...string[]] } => {
+  const [first, ...rest] = new Set([...form.files, ...form.exam].map((f) => pathOf(f.path)));
+  return first === undefined ? {} : { files: [first, ...rest] };
+};
+
 /** The one new record the plan lists, as its draft path (checkPlan refuses a second). Pure. */
 const recordOf = (form: PlanForm): { readonly record?: string } => {
   const record = form.files.map((f) => pathOf(f.path)).find(isDraft);
@@ -549,6 +555,7 @@ export const eventOfPlan = (form: unknown, now: Criteria, ownerAsked: boolean, r
     event: {
       _tag: "Planned",
       plan: planTextOf(read, criteria),
+      ...filesOf(read),
       ...(read.size ? { size: { small: read.size.small, why: read.size.why.trim() } } : {}),
       ...testsOf(read),
       ...examOf(read),

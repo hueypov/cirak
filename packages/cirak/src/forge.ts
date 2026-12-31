@@ -20,6 +20,23 @@ export const repoText = (repo: Repo) => `${repo.owner}/${repo.name}`;
 /** One issue in a list: enough to tell if another is the same. */
 export type IssueLine = { readonly number: number; readonly title: string; readonly open: boolean };
 
+/** One open issue, with what tells who works on it. */
+export type OpenIssue = {
+  readonly number: number;
+  readonly title: string;
+  readonly labels: ReadonlyArray<string>;
+  readonly assignees: ReadonlyArray<string>;
+  /** GitHub's `updated_at`, as sent (ISO 8601). */
+  readonly changed: string;
+};
+export type OpenPr = {
+  readonly number: number;
+  readonly url: string;
+  readonly branch: string;
+  /** Whether the head branch is in this repo, not in a fork. */
+  readonly own: boolean;
+};
+
 export type IssueComment = {
   /** The author's login; null when GitHub no longer has the account. */
   readonly login: string | null;
@@ -84,9 +101,16 @@ export interface AssigneeForge {
   readonly unassign: (repo: Repo, n: number, logins: ReadonlyArray<string>) => Effect.Effect<void, ForgeError>;
 }
 
+/** The repo's open work, whoever does it. Each fails if any page fails: never a partial list. */
+export interface TeamForge {
+  /** Every open issue. Pull requests are left out. */
+  readonly openIssues: (repo: Repo) => Effect.Effect<ReadonlyArray<OpenIssue>, ForgeError>;
+  readonly openPrs: (repo: Repo) => Effect.Effect<ReadonlyArray<OpenPr>, ForgeError>;
+}
+
 export class Forge extends Context.Service<
   Forge,
-  Partial<LocalCiForge & RulesPrForge & AssigneeForge> & {
+  Partial<LocalCiForge & RulesPrForge & AssigneeForge & TeamForge> & {
     /** The repo's name as GitHub has it now, so a renamed or moved repo keeps one lane key. */
     readonly canonical: (repo: Repo) => Effect.Effect<Repo, ForgeError>;
     readonly defaultBranch: (repo: Repo) => Effect.Effect<string, ForgeError>;
@@ -131,6 +155,18 @@ const ListPulls = GitHub.route("GET /repos/{owner}/{repo}/pulls", {
   query: { head: Schema.String, state: Schema.Literal("open") },
   success: Schema.Array(Schema.Struct({ number: Schema.Int })),
 });
+const ListOpenPulls = GitHub.route("GET /repos/{owner}/{repo}/pulls", {
+  query: { state: Schema.Literal("open"), per_page: Schema.Int, page: Schema.Int },
+  success: Schema.Array(
+    Schema.Struct({
+      number: Schema.Int,
+      html_url: Schema.String,
+      // `repo` is null once the fork it came from is deleted.
+      head: Schema.Struct({ ref: Schema.String, repo: Schema.NullOr(Schema.Struct({ full_name: Schema.String })) }),
+      base: Schema.Struct({ repo: Schema.Struct({ full_name: Schema.String }) }),
+    }),
+  ),
+});
 const GetUser = GitHub.route("GET /user", { success: Schema.Struct({ login: Schema.String }) });
 const ListReviews = GitHub.route("GET /repos/{owner}/{repo}/pulls/{pull_number}/reviews", {
   query: { per_page: Schema.Int },
@@ -161,6 +197,19 @@ const ListIssues = GitHub.route("GET /repos/{owner}/{repo}/issues", {
       number: Schema.Int,
       title: Schema.String,
       state: Schema.String,
+      pull_request: Schema.optionalKey(Schema.Unknown),
+    }),
+  ),
+});
+const ListOpenIssues = GitHub.route("GET /repos/{owner}/{repo}/issues", {
+  query: { state: Schema.Literal("open"), per_page: Schema.Int, page: Schema.Int },
+  success: Schema.Array(
+    Schema.Struct({
+      number: Schema.Int,
+      title: Schema.String,
+      labels: Schema.Array(Schema.Struct({ name: Schema.String })),
+      assignees: Schema.Array(Schema.Struct({ login: Schema.String })),
+      updated_at: Schema.String,
       pull_request: Schema.optionalKey(Schema.Unknown),
     }),
   ),
@@ -320,6 +369,17 @@ const why = (error: GitHub.GitHubError | GitHub.RateLimited): ForgeError => {
 
 const params = (repo: Repo) => ({ owner: repo.owner, repo: repo.name });
 
+/** Every item of a list read 100 at a time, or the failure of the first page that fails. */
+const everyPage = <A>(read: (page: number) => Effect.Effect<ReadonlyArray<A>, ForgeError>) =>
+  Effect.gen(function* () {
+    const all: Array<A> = [];
+    for (let page = 1; ; page++) {
+      const got = yield* read(page);
+      all.push(...got);
+      if (got.length < 100) return all;
+    }
+  });
+
 const make = Effect.gen(function* () {
   const services = yield* Effect.context<GitHub.GitHub>();
   const run = <A>(call: Effect.Effect<A, GitHub.GitHubError | GitHub.RateLimited, GitHub.GitHub>) =>
@@ -400,6 +460,31 @@ const make = Effect.gen(function* () {
         }
         return found.slice(0, max);
       }),
+    openIssues: (repo) =>
+      everyPage((page) => run(GitHub.call(ListOpenIssues, { params: params(repo), query: { state: "open", per_page: 100, page } }))).pipe(
+        Effect.map((all) =>
+          all
+            .filter((i) => i.pull_request === undefined)
+            .map((i) => ({
+              number: i.number,
+              title: i.title,
+              labels: i.labels.map((l) => l.name),
+              assignees: i.assignees.map((a) => a.login),
+              changed: i.updated_at,
+            })),
+        ),
+      ),
+    openPrs: (repo) =>
+      everyPage((page) => run(GitHub.call(ListOpenPulls, { params: params(repo), query: { state: "open", per_page: 100, page } }))).pipe(
+        Effect.map((all) =>
+          all.map((p) => ({
+            number: p.number,
+            url: p.html_url,
+            branch: p.head.ref,
+            own: p.head.repo?.full_name === p.base.repo.full_name,
+          })),
+        ),
+      ),
     comment: (repo, n, body) =>
       run(GitHub.call(AddComment, { params: { ...params(repo), issue_number: n }, payload: { body } })).pipe(
         Effect.map((c) => ({ url: c.html_url })),
