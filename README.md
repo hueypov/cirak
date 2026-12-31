@@ -51,7 +51,9 @@ fails with one line: who has the issue, whether it is still open, closed or merg
 - If GitHub cannot say who is assigned, the command is refused and nothing is pushed or merged, `cirak close` included.
   Run it again later.
 
-When a lane waits for its person after a stop, its comment on the issue ends with the command that takes the issue over.
+When a lane stops or has a question, it asks only in its owner's chat and writes no comment about it on GitHub.
+Teammates see that a lane waits by the `cirak:needs-you` label on its issue, or in `cirak who`. To take such an issue
+over, start it: the refusal prints the exact command.
 
 This works only when everyone's çırak has it, so the repo's `.cirak.toml` can state the oldest version it accepts:
 

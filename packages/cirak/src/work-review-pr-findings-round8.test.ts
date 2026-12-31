@@ -78,7 +78,7 @@ const withPr: ReadonlyArray<Event> = [
 ];
 
 describe("review on the PR: round 8 findings", () => {
-  it("p3: a passed review with disputes on PR #12 leaves an issue line that says the owner is needed, details on the PR", async () => {
+  it("p3: a passed review with disputes on PR #12 leaves a linked issue line, and the questioned decision in neither comment", async () => {
     const dispute = "the owner chose a queue, but one call in order is enough";
     const event = { _tag: "ReviewPassed", sha: SHA, disputes: [dispute] } as unknown as Event;
     const { value, posted } = await run(
@@ -91,10 +91,12 @@ describe("review on the PR: round 8 findings", () => {
     const onPr = posted.filter((p) => p.n === 12);
     const onIssue = posted.filter((p) => p.n === ISSUE);
     expect(onPr).toHaveLength(1);
-    expect(onPr[0]!.body).toContain(dispute);
     expect(onIssue).toHaveLength(1);
     const linked = onIssue[0]!.body.split("\n").find((line) => line.includes(onPr[0]!.url));
-    expect(linked).toMatch(/needs you/i);
-    expect(linked).toMatch(/decision/i);
+    expect(linked).toMatch(/review passed/i);
+    for (const { body } of [...onPr, ...onIssue]) {
+      expect(body).not.toContain(dispute);
+      expect(body).not.toMatch(/needs you|decision/i);
+    }
   });
 });

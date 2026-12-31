@@ -168,7 +168,7 @@ describe("review results go on the PR", () => {
     expect(posted[0]!.body).toBe(value.full);
   });
 
-  it("p6: a passed review of the rule changes goes in full on exam PR #20, with one short line on the issue that links to it and asks for ok or changes", async () => {
+  it("p6: a passed review of the rule changes goes in full on exam PR #20, with one short line on the issue that links to it and asks for nothing", async () => {
     const reviewed: Event = { _tag: "ExamReviewed", sha: SHA };
     const { value, posted } = await run(moveOnce(examReview, reviewed));
     const onPr = posted.filter((p) => p.n === 20);
@@ -177,8 +177,7 @@ describe("review results go on the PR", () => {
     expect(onPr[0]!.body).toBe(value.full);
     expect(onIssue).toHaveLength(1);
     expect(onIssue[0]!.body).toContain(onPr[0]!.url);
-    expect(onIssue[0]!.body).toMatch(/\bok\b/i);
-    expect(onIssue[0]!.body).toMatch(/changes/i);
+    expect(onIssue[0]!.body).not.toMatch(/\bok\b|ask for/i);
   });
 
   it("p7: a failed review of the rule changes sent back with 2 findings lists both on exam PR #20, with one short line on the issue linking to it", async () => {

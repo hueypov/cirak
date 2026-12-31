@@ -122,7 +122,7 @@ describe("review on the PR: grades, rounds, parked and exam findings", () => {
     expect(lines).toContain("2. split the parser");
   });
 
-  it("a failed review that parks the lane asks the owner to choose in the PR comment", async () => {
+  it("a failed review that parks the lane keeps its finding in the PR comment, without the owner's choices", async () => {
     const config = configOf({ rounds: 0 });
     const { value, posted } = await run(
       Effect.gen(function* () {
@@ -133,9 +133,8 @@ describe("review on the PR: grades, rounds, parked and exam findings", () => {
     expect(value.lane._tag).toBe("Parked");
     const onPr = on(posted, 12);
     expect(onPr).toHaveLength(1);
-    expect(onPr[0]!.body).toContain("**merge as it is**");
-    expect(onPr[0]!.body).toContain("**cut the scope**");
-    expect(onPr[0]!.body).not.toContain("**resume**");
+    expect(onPr[0]!.body).toContain("1. the label is never set");
+    expect(onPr[0]!.body).not.toMatch(/merge as it is|cut the scope|resume/i);
   });
 
   it("the issue's short line for a failed review going into a fix round stays one line", async () => {

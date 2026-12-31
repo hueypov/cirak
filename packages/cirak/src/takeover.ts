@@ -64,12 +64,8 @@ export const stillOurs = (t: Issue): Effect.Effect<void, NotOurs, Forge> =>
   });
 
 /** Runs a write to GitHub that follows a kept event, unless someone else has the issue. An unreadable list does not stop it. */
-export const unlessTaken = <E, R>(t: Issue, write: (assigned: ReadonlyArray<string>) => Effect.Effect<void, E, R>) =>
+export const unlessTaken = <E, R>(t: Issue, write: () => Effect.Effect<void, E, R>) =>
   holdersOf(t).pipe(
-    Effect.orElseSucceed(() => ({ assigned: [], taken: false })),
-    Effect.flatMap(({ assigned, taken }) => (taken ? Effect.void : write(assigned))),
+    Effect.orElseSucceed(() => ({ taken: false })),
+    Effect.flatMap(({ taken }) => (taken ? Effect.void : write())),
   );
-
-/** The last line of a parked lane's comment, for teammates: how to take the issue over from the people assigned now. */
-export const takeOverLine = (issue: number, assigned: ReadonlyArray<string>) =>
-  `Someone else can take this issue over with \`cirak operator --issue ${issue}${assigned.length > 0 ? ` --take-issue ${assigned.join(",")}` : ""}\`.`;

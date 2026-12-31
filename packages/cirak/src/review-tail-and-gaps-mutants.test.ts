@@ -8,8 +8,8 @@ type Ln = Parameters<typeof commentOf>[1];
 const closed = { _tag: "Closed", reason: "x" } as unknown as Ln;
 const sha = "a".repeat(40);
 
-describe("a review's comment ends with what it questions and what was left unclear", () => {
-  it("a passed review lists each disputed decision, then each gap, one per line", () => {
+describe("a review's comment ends with what was left unclear", () => {
+  it("a passed review lists each gap, one per line, and leaves out the decisions it questions", () => {
     const event = {
       _tag: "ReviewPassed",
       sha,
@@ -19,7 +19,6 @@ describe("a review's comment ends with what it questions and what was left uncle
     } as unknown as Ev;
     expect(commentOf(event, closed)).toBe(
       "**çırak** · Review passed at aaaaaaa." +
-        "\n\nThe review questions a decision you made. Say in your chat which stands:\n- the lean on names\n- the split into two tasks" +
         "\n\nLeft unclear to the reviewer:\n- the notes say nothing on logs\n- no glossary",
     );
   });

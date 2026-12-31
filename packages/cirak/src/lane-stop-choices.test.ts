@@ -31,13 +31,12 @@ const parkedAt = (events: ReadonlyArray<Event>, by: Rules = rules): Extract<Lane
 };
 
 describe("the stop after the last fix round", () => {
-  it("names the tasks no builder has started, and says a point has no answer when the review gave none", () => {
+  it("knows the tasks no builder has started, and leaves them and the choices out of the comments", () => {
     const stop = parkedAt([...split, ...spent]);
     expect(unbuiltOf(stop)).toEqual([{ n: 2, title: "two" }, { n: 3, title: "three" }]);
     const comment = commentOf(failed, stop);
-    expect(comment).toContain('task 2 ("two"), task 3 ("three")');
-    expect(comment).toContain("1 not said, 2 not said");
-    expect(issueLineOf(failed, stop, 7, "url")).toContain("**cut the scope**");
+    expect(comment).toContain("1. f1\n2. f2");
+    for (const text of [comment, issueLineOf(failed, stop, 7, "url")]) expect(text).not.toMatch(/task 2|not said|cut the scope/);
   });
 
   it("keeps a plain resume, and no stop, for a conflict with main", () => {
