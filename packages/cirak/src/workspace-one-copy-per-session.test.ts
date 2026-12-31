@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Effect } from "effect";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { defaults, rulesOf } from "./config.ts";
+import { templateOf } from "./git-template.ts";
 import { newerCopy } from "./guard.ts";
 import type { Repo } from "./forge.ts";
 import type { Event } from "./lane.ts";
@@ -97,25 +98,46 @@ const TWO_TASKS: Event = {
   ],
 };
 
-/** A local origin for acme/web, one project clone, and one çırak home with issues 58 and 59 at Build. */
-const world = async (plan: Event = ONE_TASK): Promise<World> => {
-  // The real path: macOS names its temp folder through a link, and a child's working folder comes back without it.
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "cirak-one-copy-")));
-  made.push(dir);
-  const home = join(dir, "cirak-home");
-  for (const folder of [home, join(dir, "xdg"), join(dir, "user"), join(dir, "github.com", "acme")]) mkdirSync(folder, { recursive: true });
-  const origin = join(dir, "github.com", "acme", "web.git");
+const originIn = (dir: string) => join(dir, "github.com", "acme", "web.git");
+
+/** The file in each copy of the project that holds the default branch's commit. */
+const MAIN_COMMIT = "main-commit";
+
+// Where this file's time goes (issue #163): run alone, before and after in turns, three times each, on a busy machine
+// (load 25 to 73). The fastest run of each, for 24 worlds and 92 `cirak` processes:
+//   building the git project for each world: 80.6 s. Processes 86%, git setup 11% (8.6 s), ledger, cleanup and rest 3%.
+//   copying one ready project instead:       78.0 s. Processes 94%, git setup 2% (1.3 s), ledger, cleanup and rest 4%.
+// So the git project is shared. Whole runs differed by more than that gain, up to 128 s, but the git setup was
+// shorter in every run. The processes are what the tests check, so they stay.
+
+/** A local origin for acme/web, the folder it was filled from, and one project clone. */
+const project = templateOf((dir) => {
+  mkdirSync(join(dir, "github.com", "acme"), { recursive: true });
+  const origin = originIn(dir);
   const seed = join(dir, "seed");
   const clone = join(dir, "project");
   git(dir, "init", "-q", "--bare", "-b", "main", origin);
   git(dir, "init", "-q", "-b", "main", seed);
   writeFileSync(join(seed, "README.md"), "web\n");
   writeFileSync(join(seed, "tracked.txt"), "main\n");
-  const main = commitAll(seed, "main");
+  writeFileSync(join(dir, MAIN_COMMIT), commitAll(seed, "main"));
   git(seed, "push", "-q", origin, "main");
   git(dir, "clone", "-q", origin, clone);
   // By the time a lane is at Build, çırak has fetched the default branch many times.
   git(clone, "fetch", "-q", "--no-tags", "origin", "+HEAD:refs/cirak/base");
+});
+afterAll(() => project.drop());
+
+/** The test's own copy of the project, and one çırak home with issues 58 and 59 at Build. */
+const world = async (plan: Event = ONE_TASK): Promise<World> => {
+  // The real path: macOS names its temp folder through a link, and a child's working folder comes back without it.
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "cirak-one-copy-")));
+  made.push(dir);
+  const home = join(dir, "cirak-home");
+  project.copyTo(dir);
+  const clone = join(dir, "project");
+  const main = readFileSync(join(dir, MAIN_COMMIT), "utf8");
+  for (const folder of [home, join(dir, "xdg"), join(dir, "user")]) mkdirSync(folder);
   writeFileSync(join(dir, "github.mjs"), GITHUB);
   const report = join(dir, "report.json");
   writeFileSync(report, JSON.stringify({ summary: "Added the page.", deviations: [] }));
@@ -345,7 +367,7 @@ const API: Repo = { owner: "acme", name: "api" };
 const secondProject = async (w: World): Promise<string> => {
   const origin = join(w.dir, "github.com", "acme", "api.git");
   const clone = join(w.dir, "project-api");
-  git(w.dir, "clone", "-q", "--bare", join(w.dir, "github.com", "acme", "web.git"), origin);
+  git(w.dir, "clone", "-q", "--bare", originIn(w.dir), origin);
   git(w.dir, "clone", "-q", origin, clone);
   await advanceIn(API, 58, { _tag: "Triaged", doneWhen: ["the page is there"] }, ONE_TASK, { _tag: "PlanApproved" });
   return clone;
@@ -445,7 +467,7 @@ describe("the default branch has just moved (#153)", () => {
       const seed = join(w.dir, "seed");
       writeFileSync(join(seed, "tracked.txt"), "moved\n");
       const moved = commitAll(seed, "Move main");
-      git(seed, "push", "-q", join(w.dir, "github.com", "acme", "web.git"), "main");
+      git(seed, "push", "-q", originIn(w.dir), "main");
       const folders = (await fiveAtOnce(w, FIRST)).map(printed);
       expect(folders).toHaveLength(5);
       expect(copies(w)).toEqual([...new Set(folders)]);

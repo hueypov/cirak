@@ -99,7 +99,7 @@ const worktreesFrom = (at: string): ReadonlyArray<string> =>
     .map((line) => realpathSync(line.slice("worktree ".length)))
     .toSorted();
 
-describe("a git project copied from a template", () => {
+describe("a git project copied from a template", { timeout: 120_000 }, () => {
   it("p1: a commit, a push and a changed file in one copy reach neither another copy nor a later one", () => {
     const start: Array<ReturnType<typeof stateOf>> = [];
     const template = templateOf((dir) => {
