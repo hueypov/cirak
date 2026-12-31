@@ -203,7 +203,7 @@ describe("a send-back that leaves nothing to change", { timeout: 120_000 }, () =
 
           // The checks run for real on that commit. The review after them has no model, so what follows is not looked at.
           yield* h.then(next(t));
-          expect((yield* h.read()).events, step).toContainEqual({ _tag: "ChecksPassed", sha: head });
+          expect((yield* h.read()).events, step).toContainEqual({ _tag: "ChecksPassed", clean: true, sha: head });
         }),
       );
     }

@@ -74,11 +74,32 @@ export const tipOf = (root: string, home: LaneHome): string =>
 export const inProject = (root: string, sha: string): boolean => git(root, "cat-file", "-e", `${sha}^{commit}`).status === 0;
 
 /**
+ * Every push çırak makes: puts `sha` on origin's `branch`, never forced. It runs in the project's main folder, which git
+ * lists first, whichever worktree `root` is: an agent's copy pushes to an address that fails (`guard`), and shares its
+ * commits with the main folder. Answers how git ended; never throws.
+ */
+export const push = (root: string, branch: string, sha: string) => {
+  const listed = git(root, "worktree", "list", "--porcelain", "-z");
+  if (listed.status !== 0) return listed;
+  const main = listed.stdout.split("\0")[0]!.slice("worktree ".length);
+  return git(main, "push", "--quiet", "origin", `${sha}:refs/heads/${branch}`);
+};
+
+/**
+ * Puts `sha` on origin's `branch`. Never forced: a branch that moved elsewhere is refused. A failure keeps all of git's
+ * words, since the reason is rarely on the last line.
+ */
+export const pushTo = (root: string, branch: string, sha: string): void => {
+  const done = push(root, branch, sha);
+  if (done.status !== 0) throw new GitError(`git push failed: ${done.stderr?.trim() || done.stdout?.trim() || done.error?.message || "git stopped"}`);
+};
+
+/**
  * Moves the lane to `sha`, a commit in the project's git. Once published it pushes the branch first, never forced, so a
  * branch that moved elsewhere is refused and the ref stays where it was.
  */
 export const saveLane = (root: string, home: LaneHome, sha: string): void => {
-  if (home.published) must(root, "push", "--quiet", "origin", `${sha}:refs/heads/${home.branch}`);
+  if (home.published) pushTo(root, home.branch, sha);
   must(root, "update-ref", laneRef(home.issue), sha);
 };
 
@@ -89,12 +110,7 @@ export const saveLane = (root: string, home: LaneHome, sha: string): void => {
  */
 export const keepBrokenDraft = (root: string, home: LaneHome, sha: string): void => {
   must(root, "update-ref", laneRef(home.issue), sha);
-  if (home.published) git(root, "push", "--quiet", "origin", `${sha}:refs/heads/${home.branch}`);
-};
-
-/** Puts `sha` on origin's `branch`. Never forced: a branch that moved elsewhere is refused. */
-export const pushTo = (root: string, branch: string, sha: string): void => {
-  must(root, "push", "--quiet", "origin", `${sha}:refs/heads/${branch}`);
+  if (home.published) push(root, home.branch, sha);
 };
 
 /** Puts the lane on origin, at `sha`, from where its PR is opened. Never forced. */
@@ -423,8 +439,9 @@ export const NO_PUSH = "/cirak-agents-never-push--code-saves-your-commits--run-c
 
 /**
  * Agents never push: code saves their commits. Each agent copy gets its own push URL, one that fails, set in the
- * copy's own config (git's per-worktree config), so the project folder and code's own pushes are untouched. A guard,
- * not a wall: an agent that unsets it can still push, and review sees what reached the lane.
+ * copy's own config (git's per-worktree config), so the project folder keeps its address. It refuses every push run in
+ * the copy, code's too, which is why code pushes from the main folder (`push`). A guard, not a wall: an agent that
+ * unsets it can still push, and review sees what reached the lane.
  */
 const guard = (root: string, at: string): void => {
   must(root, "config", "extensions.worktreeConfig", "true");
