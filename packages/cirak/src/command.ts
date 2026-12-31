@@ -15,6 +15,7 @@
  *   cirak config                             the settings in force here, and the files they came from
  *   cirak workspace --issue N --step S       the worktree for one agent step; prints its path, and guards the calling agent there.
  *                                            One session keeps its copy: asking again prints the same path
+ *   (each command that moves a lane is refused once someone else has its issue on GitHub: ./takeover.ts)
  *   cirak built --issue N --report-file F    the builder is done: save its commits on the lane, keep Built
  *   cirak fixed --issue N --report-file F    the fixer is done: save it on the lane (push, once the PR is open), keep Fixed
  *   cirak operator --issue N                 claim the issue on GitHub, then the operator's T3 target and its fixed prompt (JSON)

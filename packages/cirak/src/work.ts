@@ -4,7 +4,8 @@
  */
 import { Cause, Effect, Fiber } from "effect";
 import { CODE_TTL, claimOf, holds, isOwn, lostWhy, WAIT_TTL } from "./lock.ts";
-import { once } from "./writes.ts";
+import { type Guard, guarded, once } from "./writes.ts";
+import { mustRead, namesOf, type NotOurs, sameLogin, stillOurs, takeOverLine, unlessTaken } from "./takeover.ts";
 import { type AgentLane, briefOf, followUpOf } from "./briefs.ts";
 import { checkAt, type Retried, retriedOf, testsAt, testsIn, waitFor, withCopy } from "./check.ts";
 import { writtenFiles } from "./tests.ts";
@@ -52,6 +53,7 @@ import {
   replays,
   testedOn,
   keepBrokenDraft,
+  keepHere,
   publishLane,
   pushTo,
   saveLane,
@@ -483,9 +485,18 @@ const labelNewest = (t: Target, event: Event) =>
     }
   }).pipe(Effect.catch((e) => Effect.logWarning(`kept ${event._tag}, but could not label the issue: ${e.why}`)));
 
+/** Keeps one event, and removes the step folders if it ended the lane. Writes nothing to GitHub. */
+const keep = (t: Target, kept: Kept, event: Event) =>
+  Effect.gen(function* () {
+    const next = yield* (yield* Store).append(t.repo, t.issue, kept, event, rulesOf(t.config));
+    yield* cleanUp(t, next.lane);
+    return next;
+  });
+
 /**
- * Keeps one event, removes the step folders if it ended the lane, then leaves its comment and the label. GitHub failing
- * to take those never undoes the event.
+ * Keeps one event (`keep`), then leaves its comment and the label. GitHub failing to take those never undoes the event.
+ * Once someone else has the issue the event is still kept, so finished work is not lost, but GitHub gets neither. A
+ * parked lane's comment on the issue ends with how a teammate takes the issue over.
  * If the PR comment fails, the full review text falls back onto the issue. One move awaits its own PR then
  * issue posts in order; concurrent moves share no queue, so cross-move issue order is best-effort. The label is not
  * this move's own: it follows the newest lane on the ledger, also when GitHub took no comment. `note`: what the comment
@@ -493,28 +504,35 @@ const labelNewest = (t: Target, event: Event) =>
  */
 export const move = (t: Target, kept: Kept, event: Event, note: string | null = null) =>
   Effect.gen(function* () {
-    const store = yield* Store;
+    const next = yield* keep(t, kept, event);
+    yield* unlessTaken(t, (assigned) => tell(t, kept.lane, next.lane, event, note, assigned));
+    return next;
+  });
+
+/** Leaves the comment and the label of `event`, which moved the lane from `before` to `after`. `assigned`: who has the issue. */
+const tell = (t: Target, before: Lane, after: Lane, event: Event, note: string | null, assigned: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
     const forge = yield* Forge;
-    const next = yield* store.append(t.repo, t.issue, kept, event, rulesOf(t.config));
-    yield* cleanUp(t, next.lane);
-    const full = `${commentOf(event, next.lane)}${note === null ? "" : `\n\n${note}`}`;
+    // A review's one line on the issue stays one line.
+    const onIssue = (text: string) =>
+      forge.comment(t.repo, t.issue, after._tag === "Parked" ? `${text}${text.includes("\n") ? "\n\n" : " "}${takeOverLine(t.issue, assigned)}` : text);
+    const full = `${commentOf(event, after)}${note === null ? "" : `\n\n${note}`}`;
     // Route from the lane the review ran on, before the transition hides its PR under fixing / from / then.
-    const pr = reviewPrOf(event, kept.lane);
+    const pr = reviewPrOf(event, before);
     yield* Effect.gen(function* () {
       if (pr === null) {
-        yield* forge.comment(t.repo, t.issue, full);
+        yield* onIssue(full);
       } else {
         const onPr = yield* forge.comment(t.repo, pr, full).pipe(Effect.result);
         if (onPr._tag === "Failure") {
           yield* Effect.logWarning(`kept ${event._tag}, but GitHub did not take the note: ${onPr.failure.why}`);
-          yield* forge.comment(t.repo, t.issue, full);
+          yield* onIssue(full);
         } else {
-          yield* forge.comment(t.repo, t.issue, issueLineOf(event, next.lane, pr, onPr.success.url));
+          yield* onIssue(issueLineOf(event, after, pr, onPr.success.url));
         }
       }
     }).pipe(Effect.catch((e) => Effect.logWarning(`kept ${event._tag}, but GitHub did not take the note: ${e.why}`)));
     yield* labelNewest(t, event);
-    return next;
   });
 
 /** Keeps what one lean run spent. Failing to keep it never stops the lane. */
@@ -621,6 +639,27 @@ const runLean = (
  */
 const tryOr = <A>(f: () => A) =>
   Effect.yieldNow.pipe(Effect.andThen(Effect.try({ try: f, catch: (e) => (e instanceof Error ? e.message : String(e)) })));
+
+/**
+ * What a step that pushes or merges leaves when it could not: the lane stops, with why. A taken issue (`NotOurs`) is no
+ * such stop: it passes through, so the command is refused and the lane stays at its step.
+ */
+const orStuck = (reason: (why: string) => string) =>
+  Effect.catch((e: string | NotOurs) => (typeof e === "string" ? Effect.succeed({ _tag: "Stuck", reason: reason(e) } satisfies Event) : Effect.fail(e)));
+
+/** Keeps `sha` on this machine when `check` finds the issue is not ours, so work that may not be pushed is not lost. */
+const orKeepHere = <R>(t: Target, sha: string, check: Effect.Effect<void, string | NotOurs, R>) =>
+  check.pipe(Effect.tapError((e) => (typeof e === "string" ? Effect.void : tryOr(() => keepHere(t.root, t.issue, sha)).pipe(Effect.ignore))));
+
+/**
+ * Saves `sha` on the lane. With a PR open that pushes it, so the issue must still be ours; if it is not, the commit is
+ * kept on this machine only.
+ */
+const saveOurs = (t: Target, home: LaneHome, sha: string, save: typeof saveLane = saveLane) =>
+  Effect.gen(function* () {
+    if (home.published) yield* orKeepHere(t, sha, stillOurs(t));
+    yield* tryOr(() => save(t.root, home, sha));
+  });
 
 /** The review, run lean: pack, gate, one reviewer (tea runs one; a focus is only an option there), its form as the lane's event. */
 const review = (t: Target, lane: Extract<Lane, { _tag: "Review" }>, issue: Ticket, { events, before }: Kept) =>
@@ -858,7 +897,7 @@ const approvalAt = (t: Target, pr: number, sha: string, mine: boolean, record: s
  * merge step: every merge goes through here, so no draft name reaches the default branch. After a stop between the push
  * and the save, `head` is already that commit, and only the event is missing. Null: no draft, or someone else pushed.
  */
-const nameDraft = (t: Target, lane: Extract<Lane, { _tag: "Ship" }>, head: string, guard: Effect.Effect<void, StoreError, Store>) =>
+const nameDraft = (t: Target, lane: Extract<Lane, { _tag: "Ship" }>, head: string, guard: Guard) =>
   Effect.gen(function* () {
     if (!(yield* tryOr(() => changedFiles(t.root, lane.sha))).some(isDraft)) return null;
     const cannot = (why: string) => ({ _tag: "Stuck", reason: `could not give the decision record its PR's number: ${why}` }) satisfies Event;
@@ -879,8 +918,8 @@ const nameDraft = (t: Target, lane: Extract<Lane, { _tag: "Ship" }>, head: strin
 /** What one code step left: the lane, or that it waits on GitHub and `next` must be run again. */
 type CodeRan = Kept | { readonly waiting: string };
 
-/** `guard`: refused once this operator no longer holds the lane; checked just before a write that leaves the machine. */
-const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, Store>): Effect.Effect<CodeRan, unknown, Store | Forge | Lean> =>
+/** `guard`: refused once this operator no longer holds the lane, or someone else has its issue; checked just before a write that leaves the machine. */
+const runCode = (t: Target, kept: Kept, guard: Guard): Effect.Effect<CodeRan, unknown, Store | Forge | Lean> =>
   Effect.gen(function* () {
     const forge = yield* Forge;
     const lane = kept.lane;
@@ -892,6 +931,8 @@ const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, S
         const tip = yield* tryOr(() => tipOf(t.root, homeOf(t, lane.pr))).pipe(Effect.orElseSucceed(() => null));
         if (tip !== null && tip !== lane.taken) return yield* move(t, kept, { _tag: "HeadMoved", sha: tip });
       }
+      // Taking main in pushes it, once the PR is open.
+      if (lane.pr !== null) yield* guard;
       const caught = yield* tryOr(() => catchUp(t.root, homeOf(t, lane.pr))).pipe(
         Effect.catch((why: string) => Effect.succeed({ _tag: "Failed", why } as const)),
       );
@@ -950,10 +991,11 @@ const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, S
       const wrote = yield* writeExam(t, lane, yield* forge.issue(t.repo, t.issue), decisionsOf(kept.events), guard);
       const next = yield* move(t, kept, wrote);
       // The PR may have been open before this version, with another list in its text.
-      if (wrote._tag === "ExamLanded" && forge.editPr)
-        yield* forge
-          .editPr(t.repo, wrote.pr, rulesPrBody(t, lane.changes))
-          .pipe(Effect.catch((e) => Effect.logWarning(`kept the rule changes, but could not rewrite PR #${wrote.pr}'s text: ${e.why}`)));
+      const { editPr } = forge;
+      if (wrote._tag === "ExamLanded" && editPr)
+        yield* unlessTaken(t, () => editPr(t.repo, wrote.pr, rulesPrBody(t, lane.changes))).pipe(
+          Effect.catch((e) => Effect.logWarning(`kept the rule changes, but could not rewrite PR #${wrote.pr}'s text: ${e.why}`)),
+        );
       return next;
     }
     if (lane._tag === "ExamReview") return yield* move(t, kept, yield* reviewExam(t, lane, yield* forge.issue(t.repo, t.issue), kept));
@@ -1017,12 +1059,12 @@ const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, S
           decode: String,
         },
         guard,
-      ).pipe(Effect.mapError((why) => new ForgeError({ operation: "merge", why })));
+      ).pipe(Effect.mapError((e) => (typeof e === "string" ? new ForgeError({ operation: "merge", why: e }) : e)));
       return yield* merging.pipe(
         Effect.flatMap((sha) => move(t, kept, { _tag: "Merged", sha })),
         // The PR's closing line is the builder's to write, and a builder can get it wrong: close the issue here too.
         Effect.tap(() =>
-          forge.closeIssue(t.repo, t.issue, "completed").pipe(Effect.catch((e) => Effect.logWarning(`merged, but could not close the issue: ${e.why}`))),
+          unlessTaken(t, () => forge.closeIssue(t.repo, t.issue, "completed")).pipe(Effect.catch((e) => Effect.logWarning(`merged, but could not close the issue: ${e.why}`))),
         ),
         Effect.catchTag("ForgeError", (e) =>
           Effect.gen(function* () {
@@ -1040,13 +1082,13 @@ const runCode = (t: Target, kept: Kept, guard: Effect.Effect<void, StoreError, S
  * program.ts:1343). Run again after a stop halfway, it finds them back and adds no second commit.
  */
 const restore = (t: Target, lane: Extract<Lane, { _tag: "PutBack" }>) =>
-  tryOr(() => {
+  Effect.gen(function* () {
     const home = homeOf(t, lane.then.pr);
-    const head = tipOf(t.root, home);
-    const sha = putBack(t.root, head, lane.from, lane.files, `Put the test writer's files back for #${t.issue}\n\nThe owner sent back the last round's change to them.`);
-    if (sha !== head) saveLane(t.root, home, sha);
+    const head = yield* tryOr(() => tipOf(t.root, home));
+    const sha = yield* tryOr(() => putBack(t.root, head, lane.from, lane.files, `Put the test writer's files back for #${t.issue}\n\nThe owner sent back the last round's change to them.`));
+    if (sha !== head) yield* saveOurs(t, home, sha);
     return { _tag: "FilesPutBack", sha } satisfies Event;
-  }).pipe(Effect.catch((why: string) => Effect.succeed({ _tag: "Stuck", reason: `could not put the test writer's files back: ${why}` } satisfies Event)));
+  }).pipe(orStuck((why) => `could not put the test writer's files back: ${why}`));
 
 /** Times a refused writer form is asked again: the box's wall is strict. */
 const WRITER_ASKS = 2;
@@ -1074,7 +1116,7 @@ const filesOf = (t: Target, sha: string, files: ReadonlyArray<string>) =>
  * main's tip as a second parent, so the branch only moves forward and always holds main. So is a new plan's first
  * version, on the branch an earlier plan left on origin. The files always start from main's.
  */
-const writeExam = (t: Target, lane: Extract<Lane, { _tag: "Exam" }>, issue: Ticket, decisions: ReturnType<typeof decisionsOf>, guard: Effect.Effect<void, StoreError, Store>) =>
+const writeExam = (t: Target, lane: Extract<Lane, { _tag: "Exam" }>, issue: Ticket, decisions: ReturnType<typeof decisionsOf>, guard: Guard) =>
   Effect.gen(function* () {
     const forge = yield* Forge;
     const tip = yield* tryOr(() => {
@@ -1098,7 +1140,7 @@ const writeExam = (t: Target, lane: Extract<Lane, { _tag: "Exam" }>, issue: Tick
       const before = redo === null ? fetchRules(t.root, t.issue, branch) : redo.sha;
       return commitFiles(t.root, tip, files, `Rule changes for #${t.issue}\n\n${changeLines(lane.changes)}`, before === null ? [tip] : [before, tip]);
     });
-    yield* guard.pipe(Effect.mapError((e) => e.why));
+    yield* orKeepHere(t, sha, guarded(guard));
     yield* tryOr(() => pushTo(t.root, branch, sha));
     const into = yield* forge.defaultBranch(t.repo).pipe(Effect.mapError((e) => e.why));
     const look = forge.prFor(t.repo, branch).pipe(Effect.mapError((e) => e.why));
@@ -1121,7 +1163,7 @@ const writeExam = (t: Target, lane: Extract<Lane, { _tag: "Exam" }>, issue: Tick
     yield* untilHeadIs(t, pr, sha);
     const [first, ...rest] = files.map((f) => f.path);
     return { _tag: "ExamLanded", pr, sha, files: [first!, ...rest] } satisfies Event;
-  }).pipe(Effect.catch((why: string) => Effect.succeed({ _tag: "Stuck", reason: `could not land the rule changes: ${why}` } satisfies Event)));
+  }).pipe(orStuck((why) => `could not land the rule changes: ${why}`));
 
 /**
  * The rule changes' merge, after the owner's yes (tea: `exam_merge`). Main is taken in first: a main that changed one
@@ -1195,7 +1237,7 @@ const reviewExam = (t: Target, lane: Extract<Lane, { _tag: "ExamReview" }>, issu
     }
   }).pipe(Effect.catch((why: string) => Effect.succeed({ _tag: "Stuck", reason: `could not review the rule changes: ${why}` } satisfies Event)));
 
-const mergeExam = (t: Target, lane: Extract<Lane, { _tag: "ExamMerge" }>, events: ReadonlyArray<Event>, guard: Effect.Effect<void, StoreError, Store>) =>
+const mergeExam = (t: Target, lane: Extract<Lane, { _tag: "ExamMerge" }>, events: ReadonlyArray<Event>, guard: Guard) =>
   Effect.gen(function* () {
     const forge = yield* Forge;
     const pr = yield* forge.pr(t.repo, lane.pr).pipe(Effect.mapError((e) => e.why));
@@ -1211,7 +1253,7 @@ const mergeExam = (t: Target, lane: Extract<Lane, { _tag: "ExamMerge" }>, events
       const moved = yield* tryOr(() => changedBetween(t.root, main.tested, main.tip).filter((f) => lane.files.includes(f)));
       if (moved.length) return { _tag: "ExamRedo", note: `main changed ${moved.join(", ")} since. Write each change again on main's version.` } satisfies Event;
       const merged = yield* tryOr(() => commitFiles(t.root, main.tip, filesOf(t, lane.sha, lane.files), `Take main into the rule changes for #${t.issue}`, [lane.sha, main.tip]));
-      yield* guard.pipe(Effect.mapError((e) => e.why));
+      yield* guarded(guard);
       yield* tryOr(() => pushTo(t.root, rulesBranchOf(t), merged));
       yield* untilHeadIs(t, lane.pr, merged);
       return { _tag: "ExamCaughtUp", sha: merged } satisfies Event;
@@ -1240,7 +1282,7 @@ const mergeExam = (t: Target, lane: Extract<Lane, { _tag: "ExamMerge" }>, events
     );
     yield* tryOr(() => fetchBase(t.root));
     return { _tag: "ExamMerged", sha } satisfies Event;
-  }).pipe(Effect.catch((why: string) => Effect.succeed({ _tag: "Stuck", reason: `could not merge the rule changes: ${why}` } satisfies Event)));
+  }).pipe(orStuck((why) => `could not merge the rule changes: ${why}`));
 
 
 /** Where the test writer may write at `sha`: `[tests] includes`, and the files there it covers, which exist. */
@@ -1390,11 +1432,11 @@ const testFindings = (t: Target, lane: Extract<Lane, { _tag: "TestFindings" }>, 
     const files = [...new Set([...rewrite, ...drafted.files.map((f) => f.path)])];
     const crashed = loadBroke(tested.report, files);
     if ("missing" in read || crashed.length > 0) {
-      yield* tryOr(() => keepBrokenDraft(t.root, home, sha));
+      yield* saveOurs(t, home, sha, keepBrokenDraft);
       const focus = [...new Set([...drafted.files.map((f) => f.path), ...crashed])];
       return { _tag: "TestsBroke", sha, files, output: diagnosticOf(tested.report, tested.output, focus) } satisfies Event;
     }
-    yield* tryOr(() => saveLane(t.root, home, sha));
+    yield* saveOurs(t, home, sha);
     const [first, ...rest] = read.found;
     return {
       _tag: "TestsWritten",
@@ -1403,7 +1445,7 @@ const testFindings = (t: Target, lane: Extract<Lane, { _tag: "TestFindings" }>, 
       checked: read.checked,
       ...(first ? { found: [first, ...rest] } : {}),
     } satisfies Event;
-  }).pipe(Effect.catch((why: string) => Effect.succeed({ _tag: "Stuck", reason: `could not write the tests for the findings: ${why}` } satisfies Event)));
+  }).pipe(orStuck((why) => `could not write the tests for the findings: ${why}`));
 
 /**
  * The mutants that live by an answer already given on this lane: each `noise`, and each `cannot` or missed one the owner let live.
@@ -1516,20 +1558,21 @@ const answerMutants = (t: Target, lane: Extract<Lane, { _tag: "AnswerMutants" }>
     if ("broken" in checked) return { _tag: "Stuck", reason: `could not check the writer's tests: ${checked.broken}` } satisfies Event;
     const [first, ...rest] = checked.missed;
     if (first !== undefined) return { _tag: "MutantsMissed", mutants: [first, ...rest] } satisfies Event;
-    yield* tryOr(() => saveLane(t.root, homeOf(t, lane.pr), sha));
+    yield* saveOurs(t, homeOf(t, lane.pr), sha);
     return answered(sha, d.files.map((f) => f.path));
-  }).pipe(Effect.catch((why: string) => Effect.succeed({ _tag: "Stuck", reason: `could not answer the mutants: ${why}` } satisfies Event)));
+  }).pipe(orStuck((why) => `could not answer the mutants: ${why}`));
 
 /**
  * Puts the reviewed lane on origin and opens its PR, with the builder's summary and every deviation. A PR already open
  * from the branch (a retried Publish) is taken, not opened twice.
  */
-const publish = (t: Target, kept: Kept, lane: Extract<Lane, { _tag: "Publish" }>, guard: Effect.Effect<void, StoreError, Store>) =>
+const publish = (t: Target, kept: Kept, lane: Extract<Lane, { _tag: "Publish" }>, guard: Guard) =>
   Effect.gen(function* () {
     const forge = yield* Forge;
     const home = homeOf(t, null);
     const head = yield* tryOr(() => tipOf(t.root, home));
     if (head !== lane.sha) return { _tag: "Stuck", reason: `the lane moved to ${short(head)} after its review at ${short(lane.sha)}. Resume with --recheck.` } satisfies Event;
+    yield* guarded(guard);
     yield* tryOr(() => publishLane(t.root, home, lane.sha));
     const built = kept.events.findLast((e) => e._tag === "Built");
     const summary = built?._tag === "Built" ? (built.summary ?? "") : "";
@@ -1558,11 +1601,7 @@ const publish = (t: Target, kept: Kept, lane: Extract<Lane, { _tag: "Publish" }>
     );
     yield* untilHeadIs(t, pr, lane.sha);
     return { _tag: "Published", pr } satisfies Event;
-  }).pipe(
-    Effect.catch((why: string) =>
-      Effect.succeed({ _tag: "Stuck", reason: `could not open the PR: ${why}. Fix it, then resume.` } satisfies Event),
-    ),
-  );
+  }).pipe(orStuck((why) => `could not open the PR: ${why}. Fix it, then resume.`));
 
 /** What `next` answers: the step an agent or a person must take, or that the lane is finished. */
 export type Next =
@@ -1808,14 +1847,9 @@ export const claim = (t: Target, id: string, takeOver: boolean, ttl = CODE_TTL) 
     return lease.fence;
   });
 
-/** GitHub logins are the same in any case. */
-const sameLogin = (a: string) => (b: string) => a.toLowerCase() === b.toLowerCase();
-
 /** Whether both lists name the same people, in any order. */
 const samePeople = (a: ReadonlyArray<string>, b: ReadonlyArray<string>) =>
   a.every((login) => b.some(sameLogin(login))) && b.every((login) => a.some(sameLogin(login)));
-
-const namesOf = (logins: ReadonlyArray<string>) => logins.map((login) => `@${login}`).join(" and ");
 
 /** What a start may take over. */
 type Take = {
@@ -2003,7 +2037,8 @@ const stillHolds = (t: Target, id: string, fence: number) =>
  * running it, which must hold the lane; null when the owner runs it by hand. While code runs, the lease lives `ttl`
  * milliseconds and is renewed every third of that, however long a step's commands take and also after a renewal failed;
  * when an agent or a person has the step, it is held for as long as they may take. Once another operator took the lane,
- * no step keeps its event, so none leaves a comment or a label.
+ * no step keeps its event, so none leaves a comment or a label. Who has the issue on GitHub is read before each step it
+ * runs or hands out: it fails once someone else does (`stillOurs`). A lane that has ended is not asked about.
  */
 export const next = (t: Target, operator: string | null = null, ttl = CODE_TTL) =>
   Effect.gen(function* () {
@@ -2012,9 +2047,11 @@ export const next = (t: Target, operator: string | null = null, ttl = CODE_TTL) 
     const fence = operator === null ? null : yield* claim(t, operator, false, ttl);
     const renewing = operator === null || fence === null ? null : yield* Effect.forkChild(keepRenewing(t, operator, fence, ttl));
     const own = operator === null || fence === null ? store : whileOwn(store, operator, fence);
-    const guard = operator === null || fence === null ? Effect.void : stillHolds(t, operator, fence);
+    const holding = operator === null || fence === null ? Effect.void : stillHolds(t, operator, fence);
+    const guard: Guard = holding.pipe(Effect.andThen(stillOurs(t)));
     let kept = yield* store.read(t.repo, t.issue, rulesOf(t.config));
     if (kept.events.length === 0) {
+      yield* stillOurs(t);
       yield* forge
         .setLabel(t.repo, t.issue, labelOf(kept.lane), LABEL_PREFIX)
         .pipe(Effect.catch((e) => Effect.logWarning(`could not label the issue: ${e.why}`)));
@@ -2030,8 +2067,8 @@ export const next = (t: Target, operator: string | null = null, ttl = CODE_TTL) 
       kept = ran;
     }
     if (renewing !== null) yield* Fiber.interrupt(renewing);
-    yield* guard;
     const mover = moverOf(kept.lane);
+    yield* mover === "agent" || mover === "person" ? guard : holding;
     if (mover === "nobody") yield* keepChildSpends(t);
     yield* cleanUp(t, kept.lane);
     if (operator !== null) yield* mover === "nobody" ? release(t, operator) : claim(t, operator, false, waiting === null ? WAIT_TTL : ttl);
@@ -2123,7 +2160,7 @@ const saveFrom = (t: Target, at: string, pr: number | null) =>
     const head = yield* gitOr(() => headOf(at));
     if (!(yield* gitOr(() => inProject(t.root, head))))
       return yield* refuse(`your copy's commit ${short(head)} is not in the project's git: work in the copy \`cirak workspace\` gives`);
-    yield* gitOr(() => saveLane(t.root, homeOf(t, pr), head));
+    yield* saveOurs(t, homeOf(t, pr), head).pipe(Effect.mapError((e) => (typeof e === "string" ? new StoreError({ why: e }) : e)));
   });
 
 /**
@@ -2170,7 +2207,10 @@ export const built = (t: Target, at: string, report: Report) =>
     return (yield* move(t, kept, { _tag: "Built", summary: report.summary, ...rest })).lane;
   });
 
-/** The fixer is done: code saves its copy on the lane (and pushes it, once the PR is open) and keeps Fixed. Refused if the copy is behind the lane. */
+/**
+ * The fixer is done: code saves its copy on the lane (and pushes it, once the PR is open) and keeps Fixed. Refused if the
+ * copy is behind the lane, or when it would push and someone else has the issue: the fix then stays in the copy.
+ */
 export const fixed = (t: Target, at: string, report: Report) =>
   Effect.gen(function* () {
     const store = yield* Store;
@@ -2341,7 +2381,11 @@ const letIssueGo = (t: Target) =>
     yield* forge.unassign(t.repo, t.issue, [yield* forge.login()]);
   }).pipe(Effect.catch((e) => Effect.logWarning(`closed the lane, but could not remove your assignment from the issue: ${e.why}`)));
 
-/** What a person says. `approve` and `changes` answer whatever the lane waits on. */
+/**
+ * What a person says. `approve` and `changes` answer whatever the lane waits on. Once someone else has the issue every
+ * answer is refused, except a close, which then writes nothing to GitHub. Both are refused when GitHub does not say who
+ * has it.
+ */
 export const say = (
   t: Target,
   words:
@@ -2363,6 +2407,9 @@ export const say = (
     // Closing is not an answer to what the lane waits on: the owner may close it at any step before the end.
     if (typeof words === "object" && "close" in words) {
       if (kept.lane._tag === "Done" || kept.lane._tag === "Closed") return yield* refuse(`the lane has already ended (${kept.lane._tag})`);
+      const { taken } = yield* mustRead(t, `close the lane on issue #${t.issue}`);
+      // The issue is someone else's now: the lane ends on this machine only, and can start again if the issue comes back.
+      if (taken) return (yield* keep(t, kept, { _tag: "ClosedByOwner", why: words.close, keepIssue: true })).lane;
       const closed = (yield* move(t, kept, { _tag: "ClosedByOwner", why: words.close, keepIssue: words.keepIssue })).lane;
       if (words.keepIssue) yield* letIssueGo(t);
       else {
@@ -2373,6 +2420,7 @@ export const say = (
       }
       return closed;
     }
+    yield* stillOurs(t);
     // Fixing is over: neither a resume nor a yes the checks do not back moves the lane.
     const stop = kept.lane._tag === "Parked" ? kept.lane.stop : undefined;
     if (stop && (words === "resume" || (words === "approve" && !stop.mergeable)))

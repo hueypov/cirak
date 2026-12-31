@@ -136,6 +136,14 @@ export const keepBrokenDraft = (root: string, home: LaneHome, sha: string): void
   if (home.published) push(root, home.branch, sha);
 };
 
+/**
+ * Keeps a commit that may not be pushed now, on the lane's local ref, so git does not drop it. The next read of a
+ * published lane (`tipOf`) moves the ref back to origin's branch.
+ */
+export const keepHere = (root: string, issue: number, sha: string): void => {
+  must(root, "update-ref", laneRef(issue), sha);
+};
+
 /** Puts the lane on origin, at `sha`, from where its PR is opened. Never forced. */
 export const publishLane = (root: string, home: LaneHome, sha: string): void => saveLane(root, { ...home, published: true }, sha);
 

@@ -10,15 +10,22 @@
  *            nothing is sent. Not found: it is sent now.
  *   neither  nothing was ever sent: the intent row first, then the send.
  *
- * Just before the send, `guard` checks the operator still holds the lane (lock.ts): one whose lease was taken sends
- * nothing.
+ * Just before the send, `guard` checks the operator still holds the lane (lock.ts) and nobody else has its issue
+ * (takeover.ts): otherwise nothing is sent. A taken issue comes back as its own error, `NotOurs`, not as a reason.
  *
  * Other writes need no gate: a step's comment and label go out after its event is kept, so no step sends them twice;
  * pushes of one commit, closing an issue and setting a label change nothing when done again.
  */
 import { Effect } from "effect";
-import type { Repo } from "./forge.ts";
+import type { Forge, Repo } from "./forge.ts";
 import { Store, type StoreError } from "./store.ts";
+import type { NotOurs } from "./takeover.ts";
+
+/** What must still hold just before a write that leaves this machine. */
+export type Guard<R = Store | Forge> = Effect.Effect<void, StoreError | NotOurs, R>;
+
+/** `guard` for a step whose failures are plain reasons: a lost lane becomes one, a taken issue stays `NotOurs`. */
+export const guarded = <R>(guard: Guard<R>) => guard.pipe(Effect.mapError((e) => (e._tag === "NotOurs" ? e : e.why)));
 
 /** One write: its key (letters, digits, `.`, `:`, `-`), how to find it out there, and how to send it. */
 export type Write<A> = {
@@ -30,7 +37,7 @@ export type Write<A> = {
 };
 
 /** A write sent once per key, whatever runs it again. */
-export const once = <A>(repo: Repo, issue: number, write: Write<A>, guard: Effect.Effect<void, StoreError, Store>) =>
+export const once = <A, R>(repo: Repo, issue: number, write: Write<A>, guard: Guard<R>) =>
   Effect.gen(function* () {
     const store = yield* Store;
     const rows = yield* store.writes(repo, issue).pipe(Effect.mapError((e) => e.why));
@@ -43,7 +50,7 @@ export const once = <A>(repo: Repo, issue: number, write: Write<A>, guard: Effec
         return found;
       }
     } else yield* store.wrote(repo, issue, { kind: "intent", key: write.key }).pipe(Effect.mapError((e) => e.why));
-    yield* guard.pipe(Effect.mapError((e) => e.why));
+    yield* guarded(guard);
     const answer = yield* write.send;
     yield* store.wrote(repo, issue, { kind: "done", key: write.key, answer: write.encode(answer) }).pipe(Effect.mapError((e) => e.why));
     return answer;
