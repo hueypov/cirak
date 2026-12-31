@@ -56,8 +56,9 @@ An issue that was merged once and is open again counts as open. For example:
   Run it again later.
 
 When a lane stops or has a question, it asks only in its owner's chat and writes no comment about it on GitHub.
-Teammates see that a lane waits by the `cirak:needs-you` label on its issue, or in `cirak who`. To take such an issue
-over, start it: the refusal prints the exact command.
+Teammates see that a lane waits by the `cirak:needs-you` label on its issue, or in `cirak who`. When someone else is
+assigned to such an issue, a start is refused and prints the exact command to take it over. When nobody is assigned,
+nothing is refused: the start claims the issue at once.
 
 This works only when everyone's çırak has it, so the repo's `.cirak.toml` can state the oldest version it accepts:
 
