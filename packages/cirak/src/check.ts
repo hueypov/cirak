@@ -7,6 +7,7 @@
  *
  * A check that fails at a PR's head is then run on the default branch's tip, under the same rule. If it fails there too,
  * the PR did not break it: the answer is `MainRed`, and the lane stops for a person instead of spending a fix round on it.
+ * A check that is red at the merge is tried there too (`firstRedOnMain`), and stops the lane in the same way.
  *
  * The lane's runs are clean (`checkAt`): the install and every check get an empty home and only a few variables, and a
  * command that moves its copy to another commit gives no result. The merge trusts such a pass at the same commit when it
@@ -266,6 +267,29 @@ const runAt = (root: string, commit: string, checks: ReadonlyArray<Check>, confi
 
 /** Runs one check at `sha`, a commit in the project's git, with the repo's install first. */
 export const runCheck = (root: string, sha: string, check: Check, config: Config, stop?: AbortSignal): Promise<Run> => runAt(root, sha, [check], config, "own", stop);
+
+/** The first check that is red on the default branch, or null, and the ones that needed a second run there. */
+export type OnMain = { readonly red: { readonly name: string; readonly output: string } | null } & Retried;
+
+/**
+ * Tries `checks`, which were red at the merge, on the default branch's tip, one at a time, in the clean environment and
+ * under the rules of `checkAt`. Stops at the first that is red there. A check that could not finish there is no answer,
+ * and neither is anything that goes wrong here: this never rejects.
+ */
+export const firstRedOnMain = async (root: string, checks: ReadonlyArray<Check>, config: Config, stop?: AbortSignal): Promise<OnMain> => {
+  const retried: Array<string> = [];
+  try {
+    const main = fetchBase(root);
+    for (const check of checks) {
+      const result = await runAt(root, main, [check], config, "clean", stop);
+      retried.push(...(result.retried ?? []));
+      if (result._tag === "Failed") return { red: { name: check.name, output: result.output }, ...retriedOf(retried) };
+    }
+  } catch {
+    // No answer from main: the red stays the PR's.
+  }
+  return { red: null, ...retriedOf(retried) };
+};
 
 /** For `cirak check` with no `[checks] github`: fetches PR `pr`'s head from `origin` and runs the checks there, in çırak's own environment. `sha` is the head the caller expects. */
 export const checkPr = async (root: string, pr: number, sha: string, config: Config, stop?: AbortSignal): Promise<CheckResult> => {
