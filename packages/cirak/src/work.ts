@@ -72,7 +72,7 @@ import { KINDS, rubricFor } from "./rubric.ts";
 import { accountOf, type AgentStep, type Config, rulesOf, type Target as T3Target, targetOf } from "./config.ts";
 import { Forge, ForgeError, type OpenIssue, type OpenPr, type Repo } from "./forge.ts";
 import { agentEvents, type Brief, buildsOf, type Covered, cutProblem, type Event, examCutProblem, judgedIds, type Lane, type LaneTask, type Left, moverOf, personEvents, smallProblems, type Step, unbuiltOf } from "./lane.ts";
-import { type Kept, Store, StoreError } from "./store.ts";
+import { addedTo, highestOf, type Kept, Store, StoreError } from "./store.ts";
 
 export type Target = {
   readonly repo: Repo;
@@ -507,13 +507,27 @@ const tell = (t: Target, before: Lane, after: Lane, event: Event, note: string |
     yield* labelNewest(t, event);
   });
 
-/** Keeps what one lean run spent. Failing to keep it never stops the lane. */
-const keepSpend = (t: Target, step: Step, model: string, session: string | null, done: Pick<LeanError, "usd" | "usage">) =>
+/**
+ * Keeps what one lean run spent. Failing to keep it never stops the lane. `resumed`: the run went on in a session, whose
+ * `highest` total so far (null: unknown) comes off the total it reports. With either unknown, so is the run's price.
+ */
+const keepSpend = (
+  t: Target,
+  step: Step,
+  model: string,
+  session: string | null,
+  done: Pick<LeanError, "usd" | "usage">,
+  resumed: { readonly highest: number | null } | null = null,
+) =>
   Effect.gen(function* () {
     const store = yield* Store;
     const u = done.usage ?? { input: 0, cacheWrite: 0, cacheRead: 0, output: 0 };
+    const price =
+      resumed === null
+        ? { usd: done.usd }
+        : { usd: resumed.highest === null || done.usd === null ? null : addedTo(resumed.highest, done.usd), own: true as const };
     yield* store
-      .spend(t.repo, t.issue, { step, model, session, usd: done.usd, ...u })
+      .spend(t.repo, t.issue, { step, model, session, ...price, ...u })
       .pipe(Effect.catch((e) => Effect.logWarning(`could not keep the spend: ${e.why}`)));
   });
 
@@ -526,8 +540,8 @@ const stuck = (reason: string): Ran<never> => ({ stuck: { _tag: "Stuck", reason 
 /**
  * One lean run, read by `readOf`: its model, then its backup if the run fails. A refused form is asked again, in the
  * same session, up to `asks` times: cheap, since the session is cached. If asking again fails, the backup starts afresh
- * with the full prompt, since a session belongs to one account. Every run's spend is kept. Answers what
- * `readOf` read, or the Stuck event that says why there is nothing.
+ * with the full prompt, since a session belongs to one account. Every run's spend is kept, a
+ * resumed one at only what it added. Answers what `readOf` read, or the Stuck event that says why there is nothing.
  */
 const leanRead = <A>(
   t: Target,
@@ -561,6 +575,7 @@ const leanRead = <A>(
       }
       yield* keepSpend(t, step, model, first.success.session, first.success);
       let session = first.success.session;
+      let highest = first.success.usd;
       let read = readAnswer(first.success.form);
       if ("stuck" in read) return read;
       for (let n = 0; n < asks && "refused" in read; n++) {
@@ -568,14 +583,15 @@ const leanRead = <A>(
           .run({ ...base, prompt: `Your form was refused: ${read.refused} Answer the form again.`, resume: session })
           .pipe(Effect.result);
         if (again._tag === "Failure") {
-          yield* keepSpend(t, step, model, session, again.failure);
+          yield* keepSpend(t, step, model, session, again.failure, { highest });
           const why = `form was refused (${read.refused}), and asking again failed: ${again.failure.why}`;
           if (again.failure.kind === "budget") return stuck(`the ${agent} ${why}`);
           fails.push(`${model}: the ${why}`);
           continue nextModel;
         }
         session = again.success.session;
-        yield* keepSpend(t, step, model, session, again.success);
+        yield* keepSpend(t, step, model, session, again.success, { highest });
+        highest = highestOf(highest, again.success.usd);
         read = readAnswer(again.success.form);
         if ("stuck" in read) return read;
       }

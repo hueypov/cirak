@@ -78,6 +78,11 @@ and ends the literal-`\n` problem for good.
   review $1). A run over budget stops, and the lane is Stuck.
 - Each lean run's tokens and price (from `claude -p`'s JSON) are kept on a `cost/<repo>/<issue>` stream beside the
   lane. `cirak status` shows them per step and in total. That is milestone 3's measurement, built in.
+- For a resumed run, `claude` reports the total of the whole session. Çırak keeps only the difference: that total minus
+  the highest total the session reported before. A total lower than that is kept as reported. When no earlier total is
+  known, the run has no price.
+- Prices recorded before this change (#193) stay as they are in the ledger. They are corrected when read, so
+  `cirak status` and the overview count each run once on old lanes too.
 - Build and Fix run in T3, so their cost is read from Claude Code's session logs (`~/.claude/projects/<folder>/*.jsonl`):
   the session whose first prompt is that step's brief, its usage summed and priced the same way.
 
