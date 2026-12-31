@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as MemoryLedger from "@kalfa/ledger/memory";
@@ -75,9 +75,10 @@ const saveCommit = (root: string, text: string): string => {
 /** The commit `ref` is at, or "" when there is no such ref. */
 const refAt = (root: string, ref: string): string => sh(root, "for-each-ref", "--format=%(objectname)", ref);
 
-/** GitHub, with the issue's assignees kept. */
+/** GitHub, with the issue's assignees and comments kept. */
 const github = () => {
   let assignees: Array<string> = [];
+  const comments: Array<string> = [];
   const forge = Forge.of({
     login: () => Effect.succeed(ME),
     canonical: (r: Repo) => Effect.succeed(r),
@@ -91,12 +92,14 @@ const github = () => {
       Effect.sync(() => {
         assignees = assignees.filter((a) => !logins.includes(a));
       }),
-    comment: () => Effect.succeed({ url: `${URL}#issuecomment-1` }),
+    comment: (_: Repo, __: number, body: string) =>
+      Effect.sync(() => ({ url: `${URL}#issuecomment-${comments.push(body)}` })),
     setLabel: () => Effect.void,
     closeIssue: () => Effect.void,
   } as unknown as Forge["Service"]);
   return {
     forge,
+    comments,
     /** From now on the issue is assigned to these people only. */
     assignTo: (...logins: ReadonlyArray<string>) => {
       assignees = [...logins];
@@ -382,5 +385,72 @@ describe("a lane closed with --keep-issue, started again on the same machine", {
     // The case holds: the closed lane's builder spend was kept before the restart.
     expect(first).toEqual(["session-one"]);
     expect([...both].sort()).toEqual(["session-one", "session-two"]);
+  });
+
+  it("names the ref that keeps the closed lane's commits in the comment on the issue (issue #178)", async () => {
+    const root = project();
+    const t = targetAt(root);
+    saveCommit(root, "export const post = () => 1;\n");
+    const hub = github();
+    await onMachine(
+      Effect.gen(function* () {
+        yield* keep(toBuild("posts once"));
+        yield* close(t, true);
+        yield* restart(t, "new-operator");
+      }),
+      hub,
+    );
+    const said = hub.comments.filter((c) => c.includes("started a new lane"));
+    expect(said).toHaveLength(1);
+    expect(said[0]).toContain(`\`refs/cirak/closed/${ISSUE}/1\``);
+  });
+
+  /** Closes a lane, runs `spoil`, then starts an operator. Answers the refusal, or null, and the lane's step after. */
+  const startAfter = (root: string, spoil: () => void) =>
+    onMachine(
+      Effect.gen(function* () {
+        const t = targetAt(root);
+        yield* keep(toBuild("posts once"));
+        yield* close(t, true);
+        spoil();
+        const got = yield* start(t, "new-operator", PLAIN).pipe(Effect.result);
+        return { refusal: got._tag === "Failure" ? got.failure.why : null, lane: (yield* readLane).lane._tag };
+      }),
+    );
+
+  it("refuses the start, and changes no ref, when the closed lane's commits cannot be copied (issue #178)", async () => {
+    const root = project();
+    const saved = saveCommit(root, "export const post = () => 1;\n");
+    const other = sh(root, "rev-parse", "main");
+    const { refusal, lane } = await startAfter(root, () => sh(root, "update-ref", `refs/cirak/closed/${ISSUE}/1`, other));
+    expect(refusal).toContain("could not keep the closed lane's commits");
+    expect(lane).toBe("Closed");
+    expect(refAt(root, `refs/cirak/lane/${ISSUE}`)).toBe(saved);
+    expect(refAt(root, `refs/cirak/closed/${ISSUE}/1`)).toBe(other);
+  });
+
+  it("refuses the start, names the ref and leaves it as it is, when the saved lane cannot be read (issue #178)", async () => {
+    const root = project();
+    const file = join(root, ".git", "refs", "cirak", "lane", String(ISSUE));
+    // A damaged file, an empty one, and one that names a commit the project does not have.
+    for (const content of ["not a commit\n", "", `${"1".repeat(40)}\n`]) {
+      saveCommit(root, "export const post = () => 1;\n");
+      const { refusal, lane } = await startAfter(root, () => writeFileSync(file, content));
+      const label = JSON.stringify(content);
+      expect(refusal, label).toMatch(new RegExp(`could not keep the closed lane's commits: .*refs/cirak/lane/${ISSUE}\\b`));
+      expect(lane, label).toBe("Closed");
+      expect(readFileSync(file, "utf8"), label).toBe(content);
+      rmSync(file);
+    }
+  });
+
+  it("starts when the lane saved nothing, also while another issue's saved lane is damaged (issue #178)", async () => {
+    const root = project();
+    const lanes = join(root, ".git", "refs", "cirak", "lane");
+    const got = await startAfter(root, () => {
+      mkdirSync(lanes, { recursive: true });
+      writeFileSync(join(lanes, `${ISSUE}0`), "not a commit\n");
+    });
+    expect(got).toEqual({ refusal: null, lane: "Triage" });
   });
 });

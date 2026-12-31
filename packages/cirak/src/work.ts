@@ -352,7 +352,7 @@ export const commentOf = (event: Event, lane: Lane): string => {
         return `The owner cut the scope: ${event.note}${event.drop?.length ? `\n\nDone-when lines dropped: ${event.drop.join(", ")}.` : ""}\n\nOne fix round for the rest.`;
       case "ClosedByOwner":
         return `${CLOSED_BY_OWNER} ${event.why}\n\nThis lane does no more work. Its branch and any PR it opened are left as they are.${
-          event.keepIssue ? " The issue stays open, so a new lane can start on it." : " The issue is closed as not planned; reopen it to start again."
+          event.keepIssue ? " The issue stays open, so a new lane can start on it." : " The issue is closed as not planned. The lane stays closed for good on the machine it ran on, also if the issue is reopened."
         }`;
       case "Restarted":
         return "The owner started a new lane on this issue. It begins at triage and takes nothing from the closed one.";
@@ -2012,25 +2012,25 @@ const claimIssue = (t: Target, take: Take) =>
 
 /**
  * Runs the local steps of a start that has claimed the issue for `me`. The assignment stays when they fail, so the
- * refusal says so, in one line. The reason comes last: it may end in a command to copy.
+ * refusal says so, in one line, after `failed`: what did and did not happen. The reason comes last: it may end in a
+ * command to copy.
  */
-const afterClaim = <A, R>(t: Target, me: string, local: Effect.Effect<A, StoreError | ForgeError, R>) =>
-  local.pipe(
-    Effect.catch((e) =>
-      refuse(`did not start a lane on issue #${t.issue}, and @${me} may still be assigned to it: ${e.why}`.replace(/\s+/g, " ")),
-    ),
-  );
+const afterClaim = <A, R>(me: string, failed: string, local: Effect.Effect<A, StoreError | ForgeError, R>) =>
+  local.pipe(Effect.catch((e) => refuse(`${failed}, and @${me} may still be assigned to it: ${e.why}`.replace(/\s+/g, " "))));
+
+const notStarted = (t: Target) => `did not start a lane on issue #${t.issue}`;
 
 /**
  * Starts a new lane, for the operator `id`, on an issue whose last lane was closed with `--keep-issue`. The closed
  * lane's events stay in the issue's history, and its saved commits move to a ref of their own. Refused before
  * `Restarted` is kept, the lane is still Closed. The lock comes last, and is taken also from the closed lane's operator,
- * which may still hold it: of two starts at once, the ledger refuses one before it can take the other's lock.
+ * which may still hold it: of two starts at once, the ledger refuses one before it can take the other's lock. When only
+ * the lock fails, the new lane is there, and the refusal says so.
  */
 const restart = (t: Target, id: string, kept: Kept, take: Take) =>
   Effect.gen(function* () {
     const me = yield* claimIssue(t, take);
-    const local = Effect.gen(function* () {
+    const begin = Effect.gen(function* () {
       const k = (yield* (yield* Store).history(t.repo, t.issue)).filter((e) => e._tag === "Restarted").length + 1;
       const saved = yield* gitOr(() => keepClosed(t.root, t.issue, k)).pipe(
         Effect.catch((e) => refuse(`could not keep the closed lane's commits: ${e.why}`)),
@@ -2040,9 +2040,9 @@ const restart = (t: Target, id: string, kept: Kept, take: Take) =>
         yield* gitOr(() => dropLane(t.root, t.issue, saved.sha)).pipe(
           Effect.catch((e) => Effect.logWarning(`started a new lane, but could not remove the closed lane's ref ${laneRef(t.issue)}: ${e.why}`)),
         );
-      yield* claim(t, id, true);
     });
-    yield* afterClaim(t, me, local);
+    yield* afterClaim(me, notStarted(t), begin);
+    yield* afterClaim(me, `started a new lane on issue #${t.issue}, at triage, but could not take its lock`, claim(t, id, true));
   });
 
 /**
@@ -2066,7 +2066,7 @@ export const start = (
     const me = !ended && (id !== null || events.length === 0) ? yield* claimIssue(t, take) : null;
     if (id === null) return;
     const lock = claim(t, id, take.operator);
-    yield* me === null ? lock : afterClaim(t, me, lock);
+    yield* me === null ? lock : afterClaim(me, notStarted(t), lock);
   });
 
 /** Lets the lane go, if `id` holds it. */
