@@ -146,7 +146,8 @@ that is still running.
 
 - "status #N": `cirak status --issue <N>`, then one line: the step, the last event, and `cost.usd` (what its runs
   spent so far, at list price). Count the entries in `cost.runs` whose `usd` is null, and give that number beside it.
-- "use <model> for #N's <step>": not built yet; say so, and point at `.cirak.toml` `[agents.<step>]`.
+- "use <model> for #N's <step>": not built yet; say so, and point at `[agents.<step>]` in the user file
+  (`~/.config/cirak/config.toml`), which wins. The same keys in `.cirak.toml` are only the fallback.
 - "<K> is noise" / "<K> is right" about a review finding (the numbers in the issue's last review comment):
   `cirak rate --issue <N> --finding <K> --as noise` (or `--as fix`). Say in one line what it answered: the rule, its
   count, and whether it still blocks. A rule with more noise than fix, and at least 2 noise, only advises from then on.

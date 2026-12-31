@@ -114,8 +114,8 @@ Each step has a main model and a backup. If the main one fails (limit hit, provi
 
 Change any step at any time:
 
-- **all repos:** the user-level file (`~/.config/cirak/config.toml`);
-- **one repo:** `.cirak.toml` in that repo, which wins over the user file;
+- **your own choice, in all repos:** the user-level file (`~/.config/cirak/config.toml`), which wins key by key;
+- **one repo's default:** `.cirak.toml` in that repo, for people whose user file does not set it;
 - **one issue:** say it in chat ("build this one with Sonnet"); `cirak` saves it on that issue only.
 
 A change applies from the next step on; a step already running finishes on its model.
