@@ -22,6 +22,8 @@
  *   cirak operator --issue N                 claim the issue on GitHub, then the operator's T3 target and its fixed prompt (JSON)
  *   cirak operator --issue N --take-issue L,L  the same, taking the issue over from the people named, by GitHub login.
  *                                            Refused unless the others assigned to it are exactly those
+ *   cirak operator --issue N --fresh | --continue B  the answer a new lane needs when the issue has a work branch on GitHub:
+ *                                            start fresh on a branch of its own, or continue from branch B
  *   cirak rate --issue N --finding K --as W  the owner's word on a finding of the last review: fix or noise
  *   cirak rules                              the rubric's rules, the owner's ratings, and which only advise
  *   cirak who                                who is working on what in this repo, read from GitHub alone (JSON)
@@ -390,7 +392,7 @@ const work = Command.make(
       const lane = kept.lane;
       if (lane._tag !== step)
         return yield* Effect.fail(new UsageError({ why: `the lane is at ${lane._tag}, not ${step}` }));
-      const home = { issue, branch: Work.branchOf(t) };
+      const home = { issue, branch: Work.branchOf(t, kept.events) };
       const place: Place =
         lane._tag === "Fix"
           ? { _tag: "Lane", home: { ...home, published: lane.pr !== null } }
@@ -432,12 +434,23 @@ const operator = Command.make(
       ),
       Flag.optional,
     ),
+    fresh: Flag.Boolean("fresh").pipe(
+      Flag.withDescription("the issue has a work branch on GitHub: leave it and its PR as they are, and start a new lane on a branch of its own"),
+      Flag.withDefault(false),
+    ),
+    continueFrom: Flag.String("continue").pipe(
+      Flag.withDescription("the issue has a work branch on GitHub: start a new lane that continues from this one"),
+      Flag.optional,
+    ),
   },
-  ({ repo, issue, takeOver, takeIssue }) =>
+  ({ repo, issue, takeOver, takeIssue, fresh, continueFrom }) =>
     Effect.gen(function* () {
+      if (fresh && Option.isSome(continueFrom))
+        return yield* Effect.fail(new UsageError({ why: "give --fresh or --continue <branch>, not both" }));
+      const work = Option.isSome(continueFrom) ? { continue: continueFrom.value } : fresh ? ("fresh" as const) : undefined;
       const t = yield* target(repo, issue);
       const id = randomUUID();
-      yield* Work.start(t, id, { operator: takeOver, issue: Option.getOrNull(takeIssue) });
+      yield* Work.start(t, id, { operator: takeOver, issue: Option.getOrNull(takeIssue), ...(work !== undefined && { work }) });
       yield* json({ target: targetOf(t.config.agents.operator.model, t.config.accounts), task: operatorBrief(t.repo, t.issue, id) });
     }).pipe(Effect.provide(live)),
 );

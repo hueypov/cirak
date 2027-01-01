@@ -494,6 +494,10 @@ const everyEvent: Record<EventTag, ReadonlyArray<Shot>> = {
     { before: toBuild, event: closedKept },
   ],
   Restarted: [{ before: [...toBuild, closedKept], event: { _tag: "Restarted" } }],
+  Started: [
+    { before: [], event: { _tag: "Started", branch: "cirak-8-2" } },
+    { before: [], event: { _tag: "Started", branch: "cirak-8", from: { sha: SHA, pr: 7 } } },
+  ],
 };
 
 describe("a comment is a record for every reader", () => {

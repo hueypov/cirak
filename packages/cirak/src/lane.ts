@@ -50,6 +50,9 @@
  *
  * Any step can end Parked (a person must look) or Closed (triage found nothing to do, or the owner closed it). A lane
  * the owner closed with the issue kept open can start over from Triage (Restarted); every other Closed is final.
+ *
+ * A start that had other lanes' branches to look at keeps the new lane's own branch first, at Triage (Started). A lane
+ * without it has the issue's first name (work.ts, `branchOf`).
  */
 import { Schema } from "effect";
 import { type Criteria, Criterion, CriterionId, criteriaOf, type Judged, nextOf, withFound } from "./criteria.ts";
@@ -369,6 +372,15 @@ export const Event = Schema.Union([
   Schema.TaggedStruct("ClosedByOwner", { why: Text, keepIssue: Schema.optionalKey(Schema.Boolean) }),
   /** The owner started a new lane on an issue whose last lane was closed with `keepIssue`. Only `start` (work.ts) keeps it. */
   Schema.TaggedStruct("Restarted", {}),
+  /**
+   * The lane's branch, chosen at its start because GitHub has branches of earlier lanes on the issue. Only `start`
+   * (work.ts) keeps it, before any other step. `from`: the commit the lane continues from, and that branch's open PR;
+   * missing: the lane starts fresh.
+   */
+  Schema.TaggedStruct("Started", {
+    branch: Text,
+    from: Schema.optionalKey(Schema.Struct({ sha: Sha, pr: Schema.NullOr(Pr) })),
+  }),
 ]);
 export type Event = typeof Event.Type;
 export type EventTag = Event["_tag"];
@@ -480,7 +492,8 @@ export type QA = { readonly question: string; readonly answer: string };
 
 export type Lane =
   /** `answers`: what the owner already answered for triage, oldest first. */
-  | { readonly _tag: "Triage"; readonly answers: ReadonlyArray<QA> }
+  /** `started`: its branch was chosen at the start (Started), which is taken only once. */
+  | { readonly _tag: "Triage"; readonly answers: ReadonlyArray<QA>; readonly started?: true }
   | { readonly _tag: "AwaitAnswer"; readonly question: string; readonly options: ReadonlyArray<string>; readonly answers: ReadonlyArray<QA> }
   | { readonly _tag: "Plan"; readonly criteria: Criteria; readonly nextCriterionId: number; readonly note: string | null }
   | {
@@ -927,6 +940,7 @@ const transition = (lane: Lane, event: Event, rules: Rules, legacyFoundIds: bool
 
   switch (lane._tag) {
     case "Triage":
+      if (event._tag === "Started") return lane.started || lane.answers.length > 0 ? refuse() : { ...lane, started: true };
       if (event._tag === "Triaged")
         return { _tag: "Plan", criteria: criteriaOf(event.doneWhen), nextCriterionId: event.doneWhen.length + 1, note: null };
       if (event._tag === "NotActionable") return { _tag: "Closed", reason: event.reason };
@@ -1254,7 +1268,7 @@ export const personEvents = {
   Parked: ["Resumed", "MutantsLive", "WentOn", "TakenAsIs", "ScopeCut"],
 } as const satisfies Partial<Record<Step, ReadonlyArray<EventTag>>>;
 
-const OWNERS: ReadonlySet<EventTag> = new Set<EventTag>([...Object.values(personEvents).flat(), "ClosedByOwner", "Restarted"]);
+const OWNERS: ReadonlySet<EventTag> = new Set<EventTag>([...Object.values(personEvents).flat(), "ClosedByOwner", "Restarted", "Started"]);
 
 /** Whether the owner gave this event, so the time before it was spent waiting on them. A review's own ExamRedo is not theirs. Pure. */
 export const isOwners = (event: Event): boolean => (event._tag === "ExamRedo" ? event.owner === true : OWNERS.has(event._tag));

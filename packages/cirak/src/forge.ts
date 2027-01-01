@@ -119,9 +119,17 @@ export interface TeamForge {
   readonly openPrs: (repo: Repo) => Effect.Effect<ReadonlyArray<OpenPr>, ForgeError>;
 }
 
+/** What a start reads to find earlier lanes' work, and what sharing asks first. */
+export interface BranchForge {
+  /** Every branch in the repo itself. Fails if any page fails. */
+  readonly branches: (repo: Repo) => Effect.Effect<ReadonlyArray<{ readonly name: string; readonly sha: string }>, ForgeError>;
+  /** Whether anyone can read the repo. A forge without it: treated as public. */
+  readonly isPublic: (repo: Repo) => Effect.Effect<boolean, ForgeError>;
+}
+
 export class Forge extends Context.Service<
   Forge,
-  Partial<LocalCiForge & RulesPrForge & AssigneeForge & TeamForge & IssueEndForge> & {
+  Partial<LocalCiForge & RulesPrForge & AssigneeForge & TeamForge & IssueEndForge & BranchForge> & {
     /** The repo's name as GitHub has it now, so a renamed or moved repo keeps one lane key. */
     readonly canonical: (repo: Repo) => Effect.Effect<Repo, ForgeError>;
     readonly defaultBranch: (repo: Repo) => Effect.Effect<string, ForgeError>;
@@ -157,6 +165,13 @@ export class Forge extends Context.Service<
 
 const GetRepo = GitHub.route("GET /repos/{owner}/{repo}", {
   success: Schema.Struct({ full_name: Schema.String, default_branch: Schema.String }),
+});
+const GetVisibility = GitHub.route("GET /repos/{owner}/{repo}", {
+  success: Schema.Struct({ private: Schema.Boolean }),
+});
+const ListBranches = GitHub.route("GET /repos/{owner}/{repo}/branches", {
+  query: { per_page: Schema.Int, page: Schema.Int },
+  success: Schema.Array(Schema.Struct({ name: Schema.String, commit: Schema.Struct({ sha: Schema.String }) })),
 });
 const CreatePull = GitHub.route("POST /repos/{owner}/{repo}/pulls", {
   payload: Schema.Struct({ title: Schema.String, head: Schema.String, base: Schema.String, body: Schema.String }),
@@ -435,6 +450,11 @@ const make = Effect.gen(function* () {
         }),
       ),
     defaultBranch: (repo) => run(GitHub.call(GetRepo, { params: params(repo) })).pipe(Effect.map((r) => r.default_branch)),
+    branches: (repo) =>
+      everyPage((page) => run(GitHub.call(ListBranches, { params: params(repo), query: { per_page: 100, page } }))).pipe(
+        Effect.map((all) => all.map((b) => ({ name: b.name, sha: b.commit.sha }))),
+      ),
+    isPublic: (repo) => run(GitHub.call(GetVisibility, { params: params(repo) })).pipe(Effect.map((r) => !r.private)),
     openPr: (repo, pr) =>
       run(GitHub.call(CreatePull, { params: params(repo), payload: pr })).pipe(Effect.map((created) => created.number)),
     login: () => run(GitHub.call(GetUser, {})).pipe(Effect.map((u) => u.login)),
