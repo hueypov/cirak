@@ -250,11 +250,12 @@ it('p11 parks every writer on its first or retried Stuck answer without further 
     for (const retry of [false, true]) {
       const result = await dispatch(job, retry);
       const label = `${job} ${retry ? 'retry' : 'first answer'}`;
+      const reason = `${job === 'Exam' ? 'the writer of rule changes' : 'the test writer'} stopped in ${job}: ${reasonFor(job)}`;
       expect(result.before.lane._tag, label).toBe(job);
       expect(result.calls, label).toHaveLength(retry ? 2 : 1);
       if (retry) expect(result.calls[1].resume, label).toBe('writer-session');
-      expect(result.after.events.slice(result.before.events.length), label).toEqual([{ _tag: 'Stuck', reason: reasonFor(job) }]);
-      expect(result.after.lane, label).toMatchObject({ _tag: 'Parked', reason: reasonFor(job), from: result.before.lane });
+      expect(result.after.events.slice(result.before.events.length), label).toEqual([{ _tag: 'Stuck', reason }]);
+      expect(result.after.lane, label).toMatchObject({ _tag: 'Parked', reason, from: result.before.lane });
       expect(result.turn, label).toMatchObject({ mover: 'person', step: 'Parked' });
       expect(result.afterWork, label).toEqual(result.beforeWork);
       for (const cwd of new Set(result.calls.map(c => c.cwd))) {
