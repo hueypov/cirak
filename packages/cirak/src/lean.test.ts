@@ -25,6 +25,11 @@ describe("claudeArgs", () => {
     expect(args).not.toContain("--resume");
   });
 
+  it("leaves the prompt off the command line, which Windows caps at 32,767 characters", () => {
+    const prompt = "x".repeat(40_000);
+    expect(claudeArgs({ ...ask, prompt }, "claude-opus-5-5").join(" ")).not.toContain(prompt);
+  });
+
   it("goes on in a session when asked again", () => {
     const args = claudeArgs({ ...ask, resume: "s-1" }, "claude-opus-5-5");
     expect(args[args.indexOf("--resume") + 1]).toBe("s-1");
