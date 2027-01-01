@@ -326,6 +326,18 @@ describe("a check that is red at the merge is tried on the default branch", { ti
     expect(done.merges).toEqual([]);
   });
 
+  it("an install that fails on both, and is changed on the default branch meanwhile, does not make main red (#202)", async () => {
+    const w = world();
+    const broken: Command = { label: "cmd-4", head: "fail", main: "fail" };
+    // The merge step reads the broken install when it starts, and the next one from then on.
+    const { config: old } = w.set([TEST], broken);
+    const now = w.set([TEST]);
+    let reads = 0;
+    const done = await drive(w, toExamReview(w.sha), { first: now, then: { ...now, settingsAt: () => (reads++ === 0 ? old : now.config) } });
+    expect(timesAt(done.since, broken, w.main)).toBeGreaterThanOrEqual(1);
+    expect(done.merges.map(({ pr, sha }) => ({ pr, sha }))).toEqual([{ pr: PR, sha: w.sha }]);
+  });
+
   it("p5: a new check that fails at the merge and passes on the default branch goes to a fix round that names it", async () => {
     const w = world();
     const done = await drive(w, toCheck, { first: w.set([TEST]), then: w.set([TEST, { ...LINT, head: "fail", main: "pass" }]) });

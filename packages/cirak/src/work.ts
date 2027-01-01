@@ -72,7 +72,7 @@ import { findingsOf, idsRaisedAs } from "./findings.ts";
 import { briefOf as reviewBriefOf, decisionsOf, gateReview, OWN_COMMENT, packReview, readSheet, reviewForm, reviewPrompt, ruleOf, type Ticket, verdictOf } from "./review.ts";
 import { foundOf, type Found, mergedOf, modeOf, noiseOf, NONE, type RatingWord, talliesOf } from "./ratings.ts";
 import { KINDS, rubricFor } from "./rubric.ts";
-import { accountOf, type AgentStep, type Config, rulesOf, type Target as T3Target, targetOf } from "./config.ts";
+import { accountOf, type AgentStep, type Config, ConfigError, type FixIn, rulesOf, type Target as T3Target, targetOf, userFile } from "./config.ts";
 import { Forge, ForgeError, type OpenIssue, type OpenPr, type Repo } from "./forge.ts";
 import { agentEvents, type Brief, buildsOf, type Covered, cutProblem, type Event, examCutProblem, judgedIds, type Lane, type LaneTask, type Left, moverOf, personEvents, smallProblems, type Step, unbuiltOf } from "./lane.ts";
 import { addedTo, highestOf, type Kept, Store, StoreError } from "./store.ts";
@@ -82,11 +82,14 @@ export type Target = {
   readonly issue: number;
   /** The project's own folder, where the chat runs. */
   readonly root: string;
-  /** The settings on the default branch when the run started. The merge steps use `settingsAt` instead. */
+  /**
+   * The settings on the default branch when the run started. The steps that check or merge work, and the review of the
+   * rule changes, read them again with `settingsAt`; every other step uses these.
+   */
   readonly config: Config;
   /**
-   * The settings committed at a commit, loaded as `config` was; throws when they do not load. Without it, the merge steps
-   * keep `config`.
+   * The settings committed at a commit, loaded as `config` was; throws when they do not load. Without it, every
+   * step keeps `config`.
    */
   readonly settingsAt?: (sha: string) => Config;
 };
@@ -267,7 +270,7 @@ export const commentOf = (event: Event, lane: Lane): string => {
           lane._tag === "Exam" ? "The writer writes the others again." : `No rule change is left. ${lane._tag === "Tests" ? "Writing a test for each property first." : "Building."}`
         }\n\n${dropListOf(event.drop)}`;
       case "ExamCaughtUp":
-        return `Took main into the rule changes at ${short(event.sha)}; the files the owner approved are unchanged.`;
+        return `Took main into the rule changes at ${short(event.sha)}; the rule files are unchanged.`;
       case "ExamMerged":
         return `Rule changes merged as ${short(event.sha)}. ${lane._tag === "Tests" ? "Writing a test for each property first." : "Building."}`;
       case "TestsWritten":
@@ -800,6 +803,8 @@ type Watched =
   | { readonly _tag: "Green" }
   | { readonly _tag: "Pending"; readonly names: ReadonlyArray<string> }
   | { readonly _tag: "Red"; readonly output: string }
+  /** What was red here and on the default branch is no longer set there that way, so the watch says nothing. */
+  | { readonly _tag: "Changed" }
   | { readonly _tag: "Stuck"; readonly reason: string };
 
 /** The stop for a check, or the install, that is red on the default branch too: before review and at the merge. */
@@ -841,16 +846,37 @@ const passedClean = (events: ReadonlyArray<Event>, sha: string, config: Config):
       covers(e.covered, config),
   );
 
-/** The settings committed at `tip`, a commit just fetched, for a merge step; or the lane's stop when they do not load. */
-const settingsAt = (t: Target, tip: string) =>
-  tryOr(() => t.settingsAt?.(tip) ?? t.config).pipe(
-    Effect.map((config) => ({ config })),
-    Effect.catch((why) =>
-      Effect.succeed({
-        stop: { _tag: "Stuck", reason: `not merging, since the settings do not load: ${why}. Fix them on the default branch, then resume.` } satisfies Event,
+/** What the stop over settings that do not load tells the person to do, by where the fix is. */
+const settingsAdvice = (fixIn: FixIn): string => {
+  switch (fixIn) {
+    case "repo":
+      return "Fix them on the default branch, then resume.";
+    case "user":
+      return `Fix ${userFile()} on this machine, then resume.`;
+    case "cirak":
+      return "Update çırak on this machine, then resume.";
+    case "account":
+      return `Add the account to ${userFile()} on this machine, or change the model on the default branch, then resume.`;
+  }
+};
+
+/**
+ * The settings committed at the default branch commit `tip` gives, for a step that checks or merges; or the lane's stop
+ * when they do not load. A target that cannot read them keeps its `config`, and `tip` is not asked.
+ */
+const settingsAt = (t: Target, tip: () => string) =>
+  Effect.gen(function* () {
+    const { settingsAt: load } = t;
+    if (load === undefined) return { config: t.config };
+    const sha = yield* tryOr(tip);
+    return yield* Effect.try({ try: () => ({ config: load(sha) }), catch: (e) => e }).pipe(
+      Effect.catch((e) => {
+        const why = (e instanceof Error ? e.message : String(e)).replace(/\.$/, "");
+        const advice = settingsAdvice(e instanceof ConfigError ? e.fixIn : "repo");
+        return Effect.succeed({ stop: { _tag: "Stuck", reason: `not merging, since the settings do not load: ${why}. ${advice}` } satisfies Event });
       }),
-    ),
-  );
+    );
+  });
 
 /**
  * The last look before a merge: a watch can take minutes, so the default branch is fetched and its settings are read once
@@ -859,10 +885,32 @@ const settingsAt = (t: Target, tip: string) =>
  */
 const lastLook = (t: Target, used: Config) =>
   Effect.gen(function* () {
-    if (t.settingsAt === undefined) return { changed: false };
-    const read = yield* settingsAt(t, yield* tryOr(() => fetchBase(t.root)));
+    const read = yield* settingsAt(t, () => fetchBase(t.root));
     return "stop" in read ? read : { changed: !covers(coveredBy(used), read.config) };
   });
+
+/**
+ * Whether the check `name`, red with the settings `used`, is still set in `config` with the same command, after the same
+ * install. For a red install, no check has its name, and the install command alone decides. Unlike `covers`, this sees a
+ * check that was dropped.
+ */
+const stillSet = (name: string, used: Config, config: Config): boolean =>
+  sameCommand(used.install, config.install) &&
+  used.checks
+    .filter((check) => check.name === name)
+    .every((check) => config.checks.some((now) => now.name === name && sameCommand(now.run, check.run)));
+
+/**
+ * The stop for `red`, which failed on the default branch too with the settings `used`. A commit that changes its command
+ * can land while it runs, so the settings at the tip are read once more. Null when they no longer set it that way: then
+ * it says nothing about the default branch, and the step is gone through again.
+ */
+const stopOnMainRed = (t: Target, used: Config, red: { readonly name: string; readonly output: string }) =>
+  Effect.gen(function* () {
+    const read = yield* settingsAt(t, () => fetchBase(t.root));
+    if ("stop" in read) return read.stop;
+    return stillSet(red.name, used, read.config) ? mainRed(red) : null;
+  }).pipe(orStuck((why) => `could not look at the default branch again after ${red.name} failed there: ${why}`));
 
 /** `forge`, whose status post asks `guard` first and sends nothing when it refuses. */
 const guardedStatus = (forge: Forge["Service"], guard: Guard) =>
@@ -883,7 +931,8 @@ const guardedStatus = (forge: Forge["Service"], guard: Guard) =>
  * branch, it has not moved since `sha` was checked, and `t.config` holds the settings at that fetch. A clean pass the
  * lane holds for `sha` is the local verdict when it covers the checks and install set now; without one the checks run
  * here, once per watch: only GitHub can make progress while we wait. A check or install that is red here is tried on
- * the default branch too: red there as well, the PR cannot fix it, and the watch ends stuck without waiting on GitHub.
+ * the default branch too: red there as well, the PR cannot fix it, and the watch ends stuck without waiting on GitHub,
+ * or `Changed` when the default branch no longer sets it that way.
  * A red GitHub check is not compared with main. The checks can take long, so `guard` is asked again before their status
  * is posted, right after (a post it refuses is only a warning to `reportRun`, and here it refuses the command), and
  * after the runs on the default branch.
@@ -903,7 +952,7 @@ const watchCi = (t: Target, pr: number, sha: string, events: ReadonlyArray<Event
     if (run.statusWarning) yield* Effect.logWarning(run.statusWarning);
     if (run.why) yield* Effect.logWarning(run.why);
     yield* warnRetried(retriedOf([...(run.retried ?? []), ...(onMain?.retried ?? [])]));
-    if (onMain?.red) return mainRed(onMain.red);
+    if (onMain?.red) return (yield* stopOnMainRed(t, t.config, onMain.red)) ?? ({ _tag: "Changed" } satisfies Watched);
     const started = Date.now();
     for (;;) {
       const evidence = mode === "none" || !forge.githubChecks ? null :
@@ -1020,15 +1069,22 @@ const runCode = (target: Target, kept: Kept, guard: Guard): Effect.Effect<CodeRa
           break;
       }
       const head = caught.head;
-      const result = yield* waitFor((stop) => checkAt(t.root, head, t.config, stop));
+      // The default branch just taken in, whatever another lane fetched since.
+      const read = yield* settingsAt(t, () => testedOn(t.root, head));
+      if ("stop" in read) return yield* move(t, kept, read.stop);
+      const { config } = read;
+      const result = yield* waitFor((stop) => checkAt(t.root, head, config, stop));
       switch (result._tag) {
         case "Green":
-          return yield* move(t, kept, { _tag: "ChecksPassed", sha: head, clean: true, covered: coveredBy(t.config), ...retriedOf(result.retried) });
+          return yield* move(t, kept, { _tag: "ChecksPassed", sha: head, clean: true, covered: coveredBy(config), ...retriedOf(result.retried) });
         case "Red":
           return yield* move(t, kept, { _tag: "ChecksFailed", sha: head, output: result.output, ...retriedOf(result.retried) });
-        case "MainRed":
+        case "MainRed": {
           yield* warnRetried(result);
-          return yield* move(t, kept, mainRed(result));
+          const stop = yield* stopOnMainRed(t, config, result);
+          // As it was: `next` comes back to this step, which takes the default branch in and reads its settings.
+          return stop === null ? kept : yield* move(t, kept, stop);
+        }
         case "Broken":
           yield* warnRetried(result);
           return yield* move(t, kept, { _tag: "Stuck", reason: result.why });
@@ -1089,17 +1145,15 @@ const runCode = (target: Target, kept: Kept, guard: Guard): Effect.Effect<CodeRa
       const named = pr.state === "open" ? yield* nameDraft(t, lane, pr.head, guard) : null;
       if (named !== null) return yield* move(t, kept, named);
       if (pr.head !== lane.sha) return yield* move(t, kept, { _tag: "HeadMoved", sha: pr.head });
-      const main = yield* tryOr(() => {
-        fetchBase(t.root);
-        return { tip: baseTip(t.root), tested: testedOn(t.root, lane.sha) };
-      });
-      const read = yield* settingsAt(t, main.tip);
+      const main = yield* mainFor(t, lane.sha);
+      const read = yield* settingsAt(t, () => main.tip);
       if ("stop" in read) return yield* move(t, kept, read.stop);
       if (main.tested !== main.tip) return yield* move(t, kept, { _tag: "MainMoved" });
       // What this step decides uses the settings just read. `t` still moves the lane, by the rules of the run's start.
       const now: Target = { ...t, config: read.config };
       const ci = yield* watchCi(now, lane.pr, lane.sha, kept.events, guard);
       if (ci._tag === "Stuck") return yield* move(t, kept, ci);
+      if (ci._tag === "Changed") return yield* move(t, kept, { _tag: "MainMoved" });
       if (ci._tag === "Red") return yield* move(t, kept, { _tag: "CiFailed", sha: lane.sha, output: ci.output });
       if (ci._tag === "Pending")
         return { waiting: `CI is pending on #${lane.pr}${ci.names.length ? `: ${ci.names.join(", ")}` : ""}` };
@@ -1263,11 +1317,40 @@ const writeExam = (t: OnBranch, lane: Extract<Lane, { _tag: "Exam" }>, issue: Ti
     return { _tag: "ExamLanded", pr, sha, files: [first!, ...rest] } satisfies Event;
   }).pipe(orStuck((why) => `could not land the rule changes: ${why}`));
 
+/** Fetches the default branch: its tip now, and the commit of it that `sha` was tested on. */
+const mainFor = (t: Target, sha: string) =>
+  tryOr(() => {
+    fetchBase(t.root);
+    return { tip: baseTip(t.root), tested: testedOn(t.root, sha) };
+  });
+
+/**
+ * Takes a default branch that moved on into the rule changes' PR. One that changed a rule file sends them back to their
+ * writer; else a merge commit keeps the rule files as they are.
+ */
+const takeMainIntoRules = (
+  t: OnBranch,
+  lane: Extract<Lane, { _tag: "ExamReview" | "ExamMerge" }>,
+  main: { readonly tip: string; readonly tested: string },
+  guard: Guard,
+): Effect.Effect<Event, string | NotOurs, Store | Forge> =>
+  Effect.gen(function* () {
+    const moved = yield* tryOr(() => changedBetween(t.root, main.tested, main.tip).filter((f) => lane.files.includes(f)));
+    if (moved.length) return { _tag: "ExamRedo", note: `main changed ${moved.join(", ")} since. Write each change again on main's version.` } satisfies Event;
+    const merged = yield* tryOr(() => commitFiles(t.root, main.tip, filesOf(t, lane.sha, lane.files), `Take main into the rule changes for #${t.issue}`, [lane.sha, main.tip]));
+    yield* guarded(guard);
+    yield* tryOr(() => pushTo(t.root, rulesBranchOf(t), merged));
+    yield* untilHeadIs(t, lane.pr, merged);
+    return { _tag: "ExamCaughtUp", sha: merged } satisfies Event;
+  });
+
 /**
  * The rule changes' PR, checked and reviewed by code before the owner reads it (tea: stages/pipeline/exam-pull.ts,
- * `exam_review`): the checks at its head, red back to the writer; then one review against a line per change the plan
- * lists, judged by the rules on main. A finding sends them back to the writer with it. `guard` is asked between the two:
- * the checks can take long, and the review is paid. Exported so tests can run it without git.
+ * `exam_review`): a default branch that moved on is taken in, so a fix there after a stop counts; then the checks at
+ * its head, red back to the writer; then one review against a line per change the plan lists, judged by the rules on
+ * main. A finding sends them back to the writer with it. `guard` is asked between the two: the checks can take long,
+ * and the review is paid. The checks, the pass and the brief use the settings on the default branch commit the rule
+ * changes stand on, not the run's start. Exported so tests can run it without git.
  */
 export const reviewExam = (t: Target, lane: Extract<Lane, { _tag: "ExamReview" }>, issue: Ticket, { events, before }: Kept, guard: Guard) =>
   Effect.gen(function* () {
@@ -1275,8 +1358,16 @@ export const reviewExam = (t: Target, lane: Extract<Lane, { _tag: "ExamReview" }
     const pr = yield* forge.pr(t.repo, lane.pr).pipe(Effect.mapError((e) => e.why));
     if (pr.state !== "open") return { _tag: "Stuck", reason: `the rule changes' PR #${lane.pr} is ${pr.state}` } satisfies Event;
     if (pr.head !== lane.sha)
-      return { _tag: "Stuck", reason: `the rule changes' PR #${lane.pr} is at ${short(pr.head)}, not ${short(lane.sha)} where the writer left it. Someone changed it; resume once it is back.` } satisfies Event;
-    const checked = yield* waitFor((stop) => checkAt(t.root, lane.sha, t.config, stop));
+      return { _tag: "Stuck", reason: `the rule changes' PR #${lane.pr} is at ${short(pr.head)}, not ${short(lane.sha)} where the lane left it. Someone changed it; resume once it is back.` } satisfies Event;
+    // A target that cannot read other settings has no git to take main from.
+    if (t.settingsAt !== undefined) {
+      const main = yield* mainFor(t, lane.sha);
+      if (main.tested !== main.tip) return yield* takeMainIntoRules(onBranch(t, events), lane, main, guard);
+    }
+    const read = yield* settingsAt(t, () => testedOn(t.root, lane.sha));
+    if ("stop" in read) return read.stop;
+    const { config } = read;
+    const checked = yield* waitFor((stop) => checkAt(t.root, lane.sha, config, stop));
     yield* warnRetried(checked);
     if (checked._tag === "Red") return { _tag: "ExamRedo", note: `the checks failed on the rule changes:\n${checked.output}` } satisfies Event;
     if (checked._tag === "MainRed") return mainRed(checked);
@@ -1293,7 +1384,7 @@ export const reviewExam = (t: Target, lane: Extract<Lane, { _tag: "ExamReview" }
         plan: lane.brief.plan,
         deviations: [],
         decisions: decisionsOf(events),
-        checks: t.config.checks.map((c) => c.name),
+        checks: config.checks.map((c) => c.name),
         noise,
       }),
     );
@@ -1317,7 +1408,7 @@ export const reviewExam = (t: Target, lane: Extract<Lane, { _tag: "ExamReview" }
           _tag: "ExamReviewed",
           sha: lane.sha,
           clean: true,
-          covered: coveredBy(t.config),
+          covered: coveredBy(config),
           ...(verdict.advice?.length ? { advice: verdict.advice } : {}),
         } satisfies Event;
       case "ReviewFailed":
@@ -1338,8 +1429,8 @@ export const reviewExam = (t: Target, lane: Extract<Lane, { _tag: "ExamReview" }
  * the checks, GitHub's CI, and the merge, sent once. The checks are skipped only when they passed at this commit before
  * its review and that pass covers the checks and install set now. A red one goes back to the writer, unless it is red on
  * main too: then the lane stops. The settings are the ones on the default branch at this step's fetch, not at the run's
- * start. When the last look finds other checks or another install there, the step starts over, which takes main in. Null:
- * GitHub's CI still runs.
+ * start. When the last look finds other checks or another install there, or a red one is no longer set there that way, the
+ * step starts over, which takes main in. Null: GitHub's CI still runs.
  */
 const mergeExam = (t: OnBranch, lane: Extract<Lane, { _tag: "ExamMerge" }>, events: ReadonlyArray<Event>, guard: Guard): Effect.Effect<Event | null, NotOurs, Store | Forge> =>
   Effect.gen(function* () {
@@ -1349,25 +1440,15 @@ const mergeExam = (t: OnBranch, lane: Extract<Lane, { _tag: "ExamMerge" }>, even
     if (pr.state === "closed") return { _tag: "Stuck", reason: `the rule changes' PR #${lane.pr} was closed` } satisfies Event;
     if (pr.head !== lane.sha)
       return { _tag: "Stuck", reason: `the rule changes' PR #${lane.pr} is at ${short(pr.head)}, not ${short(lane.sha)} that you said yes to. Someone changed it; resume once it is back.` } satisfies Event;
-    const main = yield* tryOr(() => {
-      fetchBase(t.root);
-      return { tip: baseTip(t.root), tested: testedOn(t.root, lane.sha) };
-    });
-    const read = yield* settingsAt(t, main.tip);
+    const main = yield* mainFor(t, lane.sha);
+    const read = yield* settingsAt(t, () => main.tip);
     if ("stop" in read) return read.stop;
     // Only for what this step decides: `t` still names the branch it pushes to.
     const now: Target = { ...t, config: read.config };
-    if (main.tested !== main.tip) {
-      const moved = yield* tryOr(() => changedBetween(t.root, main.tested, main.tip).filter((f) => lane.files.includes(f)));
-      if (moved.length) return { _tag: "ExamRedo", note: `main changed ${moved.join(", ")} since. Write each change again on main's version.` } satisfies Event;
-      const merged = yield* tryOr(() => commitFiles(t.root, main.tip, filesOf(t, lane.sha, lane.files), `Take main into the rule changes for #${t.issue}`, [lane.sha, main.tip]));
-      yield* guarded(guard);
-      yield* tryOr(() => pushTo(t.root, rulesBranchOf(t), merged));
-      yield* untilHeadIs(t, lane.pr, merged);
-      return { _tag: "ExamCaughtUp", sha: merged } satisfies Event;
-    }
+    if (main.tested !== main.tip) return yield* takeMainIntoRules(t, lane, main, guard);
     const ci = yield* guarded(watchCi(now, lane.pr, lane.sha, events, guard));
     if (ci._tag === "Stuck") return ci;
+    if (ci._tag === "Changed") return yield* mergeExam(t, lane, events, guard);
     if (ci._tag === "Red") return { _tag: "ExamRedo", note: `CI failed on the rule changes:\n${ci.output}` } satisfies Event;
     if (ci._tag === "Pending") return null;
     const last = yield* lastLook(t, now.config);

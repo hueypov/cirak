@@ -210,11 +210,22 @@ export const defaults: Config = {
   files: [],
 };
 
+/** Whose file it is: only a person's own may name accounts. */
+type Whose = "user" | "repo";
+
+/**
+ * Where settings that do not load are put right. `repo`: in the repo's file. `user`: in the person's own file. `cirak`:
+ * by updating this çırak. `account`: the repo's file uses an account this machine lacks, so in either file.
+ */
+export type FixIn = Whose | "cirak" | "account";
+
 /** Settings that do not load. Always one line, whatever the message or a key in it holds. */
 export class ConfigError extends Error {
   readonly _tag = "ConfigError";
-  constructor(message: string) {
+  readonly fixIn: FixIn;
+  constructor(message: string, fixIn: FixIn) {
     super(message.replace(/\s*[\r\n]+\s*/g, " "));
+    this.fixIn = fixIn;
   }
 }
 
@@ -231,6 +242,7 @@ const refuseOlder = (parsed: unknown): void => {
   if (minimum !== undefined && minimum > CIRAK_VERSION)
     throw new ConfigError(
       `needs çırak version ${minimum} or newer, and this one is ${CIRAK_VERSION}. Update it: run \`git pull\` and \`pnpm install\` in your çırak folder, then try again.`,
+      "cirak",
     );
 };
 
@@ -279,14 +291,12 @@ const misfit = (issue: SchemaIssue.Issue): string => {
   return `${path.length === 0 ? "" : `${keyText(path)}: `}${first?.message ?? "does not fit"}${exampleAt(path)}`;
 };
 
-/** Whose file it is: only a person's own may name accounts. */
-type Whose = "user" | "repo";
-
 const refuseShared = (parsed: Readonly<Record<string, unknown>>): void => {
   if (parsed.accounts === undefined) return;
   const [name] = Object.keys(parsed.accounts ?? {});
   throw new ConfigError(
     `[accounts${name === undefined ? "" : `.${name}`}] does not belong in a repo's file, since logins differ per machine. Move it to your own: ${userFile()}`,
+    "repo",
   );
 };
 
@@ -294,12 +304,13 @@ const refuseShared = (parsed: Readonly<Record<string, unknown>>): void => {
 const refuseAccounts = (accounts: NonNullable<File["accounts"]>): void => {
   for (const [name, account] of Object.entries(accounts)) {
     if ((PROVIDERS as ReadonlyArray<string>).includes(name))
-      throw new ConfigError(`[accounts.${name}]: \`${name}\` always means the login you already have. Pick another name. Example: [accounts.second]`);
+      throw new ConfigError(`[accounts.${name}]: \`${name}\` always means the login you already have. Pick another name. Example: [accounts.second]`, "user");
     if (!/^[a-zA-Z0-9_-]+$/.test(name))
-      throw new ConfigError(`[accounts.${JSON.stringify(name)}]: a name holds only letters, digits, - and _. Example: [accounts.second]`);
+      throw new ConfigError(`[accounts.${JSON.stringify(name)}]: a name holds only letters, digits, - and _. Example: [accounts.second]`, "user");
     if (account.config_dir !== undefined && account.provider === undefined)
       throw new ConfigError(
         `[accounts.${name}] config_dir needs a provider beside it, "claude" or "codex". Example: ${accountLines(name, "claude").provider}`,
+        "user",
       );
   }
 };
@@ -311,28 +322,28 @@ const decodeText = (text: string, label: string, whose: Whose): File => {
     refuseOlder(parsed);
     if (whose === "repo") refuseShared(parsed);
     const file = decodeFile(parsed, strict);
-    if (Result.isFailure(file)) throw new ConfigError(misfit(file.failure.issue));
+    if (Result.isFailure(file)) throw new ConfigError(misfit(file.failure.issue), whose);
     refuseAccounts(file.success.accounts ?? {});
     return file.success;
   } catch (error) {
     // A TOML error's first line says what is wrong; the rest draws the place over several lines.
     if (error instanceof TomlError)
-      throw new ConfigError(`${label}: ${error.message.split("\n")[0]} (line ${error.line}, column ${error.column})`);
-    throw new ConfigError(`${label}: ${error instanceof Error ? error.message : String(error)}`);
+      throw new ConfigError(`${label}: ${error.message.split("\n")[0]} (line ${error.line}, column ${error.column})`, whose);
+    throw new ConfigError(`${label}: ${error instanceof Error ? error.message : String(error)}`, error instanceof ConfigError ? error.fixIn : whose);
   }
 };
 
 /** The text of a file that is there. One that cannot be read (no permission, a folder at its path) is a settings error. */
-const readText = (path: string): string => {
+const readText = (path: string, whose: Whose): string => {
   try {
     return readFileSync(path, "utf8");
   } catch (error) {
-    throw new ConfigError(`${path}: ${error instanceof Error ? error.message : String(error)}`);
+    throw new ConfigError(`${path}: ${error instanceof Error ? error.message : String(error)}`, whose);
   }
 };
 
 const readFile = (path: string, whose: Whose): File | null =>
-  existsSync(path) ? decodeText(readText(path), path, whose) : null;
+  existsSync(path) ? decodeText(readText(path, whose), path, whose) : null;
 
 const accountsOf = (file: File | null): Accounts =>
   Object.fromEntries(
@@ -353,7 +364,7 @@ const needsOf = (step: AgentStep): ReadonlyArray<AccountKey> =>
 /** Refuses a model in force that its step cannot run on. `files`: the ones that set models, the winning one first. */
 const refuseModels = (
   { agents, accounts }: Config,
-  files: ReadonlyArray<{ readonly file: File | null; readonly path: string }>,
+  files: ReadonlyArray<{ readonly file: File | null; readonly path: string; readonly whose: Whose }>,
 ): void => {
   for (const step of AGENT_STEPS)
     for (const key of ["model", "backup"] as const) {
@@ -367,6 +378,7 @@ const refuseModels = (
       if (account === null)
         throw new ConfigError(
           `${at} names no account. Use claude:<model>, codex:<model>, or add [accounts.${name}] to ${userFile()}. ${modelExample(step, key)}`,
+          from.whose === "repo" ? "account" : "user",
         );
       const has: Readonly<Record<AccountKey, string | null>> = { provider: account.provider, t3: account.t3, config_dir: account.configDir };
       const missing = needsOf(step).filter((need) => has[need] === null);
@@ -374,6 +386,7 @@ const refuseModels = (
         const lines = accountLines(name, account.provider);
         throw new ConfigError(
           `${at} needs ${missing.join(" and ")} on its account. Add to [accounts.${name}] in ${userFile()}, for example: ${missing.map((need) => lines[need]).join(", ")}`,
+          "user",
         );
       }
     }
@@ -416,7 +429,7 @@ const settings = (repo: File | null, path: string): Config => {
     user === null ? defaults : { ...layer(defaults, user, userFile()), accounts: accountsOf(user), github: null };
   const shared = repo === null ? base : layer(base, repo, path);
   const config: Config = { ...shared, agents: layerAgents(shared.agents, user) };
-  refuseModels(config, [{ file: user, path: userFile() }, { file: repo, path }]);
+  refuseModels(config, [{ file: user, path: userFile(), whose: "user" }, { file: repo, path, whose: "repo" }]);
   return config;
 };
 

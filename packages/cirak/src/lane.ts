@@ -181,7 +181,7 @@ export const Event = Schema.Union([
   }),
   /** The owner drops these listed rule changes, with why: the writer writes only the rest again. */
   Schema.TaggedStruct("ExamCut", { note: Text, drop: Schema.NonEmptyArray(Text) }),
-  /** Code took main into the rule changes' PR, cleanly, as `sha`: the files the owner said yes to are unchanged. */
+  /** Code took main into the rule changes' PR, cleanly, as `sha`: the rule files are unchanged. Before their review, or after the owner's yes. */
   Schema.TaggedStruct("ExamCaughtUp", { sha: Sha }),
   /** The rule changes are on main. */
   Schema.TaggedStruct("ExamMerged", { sha: Sha }),
@@ -1010,6 +1010,7 @@ const transition = (lane: Lane, event: Event, rules: Rules, legacyFoundIds: bool
         : refuse();
     case "ExamReview":
       if (event._tag === "ExamReviewed" && event.sha === lane.sha) return { ...lane, _tag: "AwaitExamOk" };
+      if (event._tag === "ExamCaughtUp") return { ...lane, sha: event.sha };
       if (event._tag === "ExamRedo") return examAgain(lane, event.note);
       return refuse();
     case "AwaitExamOk":

@@ -45,6 +45,28 @@ describe("settings errors", () => {
     for (const [text, said] of cases) expect(refusal("", text)).toBe(`${LABEL}: ${said}`);
   });
 
+  it("say where the fix is (#202)", () => {
+    const fixIn = (user: string, repo: string | null = null) => {
+      try {
+        withUser(user, repo);
+      } catch (error) {
+        return (error as ConfigError).fixIn;
+      }
+      throw new Error("not refused");
+    };
+    const second = '[agents.review]\nmodel = "second:claude-opus-5-5"\n';
+    const lacksKeys = '[accounts.second]\nprovider = "claude"\n';
+    const newer = "[cirak]\nminimum = 999\n";
+    // The repo's file uses an account this machine lacks: either file can be changed.
+    expect(fixIn("", second)).toBe("account");
+    expect(fixIn(lacksKeys, second)).toBe("user");
+    expect(fixIn(second)).toBe("user");
+    expect(fixIn(`[accounts.claude]\nprovider = "claude"\n`)).toBe("user");
+    expect(fixIn("", lacksKeys)).toBe("repo");
+    expect(fixIn("", newer)).toBe("cirak");
+    expect(fixIn(newer)).toBe("cirak");
+  });
+
   it("stay on one line when a key holds a line break", () => {
     expect(refusal('[fix]\n"a\\nb" = 1\n')).toBe(`${userFile()}: [fix] a b: is not a key çırak knows`);
   });
