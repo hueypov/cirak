@@ -1706,7 +1706,7 @@ const answerMutants = (t: OnBranch, lane: Extract<Lane, { _tag: "AnswerMutants" 
 /**
  * Puts the reviewed lane on origin and opens its PR, with the builder's summary and every deviation. A PR already open
  * from the branch (a retried Publish, or the PR of the work this lane continues) is taken, not opened twice; the latter
- * gets the new text. When someone pushed to that branch meanwhile, the lane stops and says so, and nothing is pushed.
+ * gets the new text, if a build gave one. When someone pushed to that branch meanwhile, the lane stops and says so, and nothing is pushed.
  */
 const publish = (t: OnBranch, kept: Kept, lane: Extract<Lane, { _tag: "Publish" }>, guard: Guard) =>
   Effect.gen(function* () {
@@ -1751,7 +1751,8 @@ const publish = (t: OnBranch, kept: Kept, lane: Extract<Lane, { _tag: "Publish" 
       guard,
     );
     const { editPr } = forge;
-    if (lane.brief.continues && editPr)
+    // With nothing new built there is no summary, so the PR keeps the text that describes its work.
+    if (lane.brief.continues && summary !== "" && editPr)
       yield* unlessTaken(t, () => editPr(t.repo, pr, body)).pipe(Effect.catch((e) => Effect.logWarning(`pushed the work, but could not rewrite PR #${pr}'s text: ${e.why}`)));
     yield* untilHeadIs(t, pr, lane.sha);
     return { _tag: "Published", pr } satisfies Event;
