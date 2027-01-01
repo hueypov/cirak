@@ -396,7 +396,7 @@ const work = Command.make(
       const place: Place =
         lane._tag === "Fix"
           ? { _tag: "Lane", home: { ...home, published: lane.pr !== null } }
-          : lane._tag === "Build" && (lane.task > 0 || lane.brief.tests !== null)
+          : lane._tag === "Build" && (lane.task > 0 || lane.brief.tests !== null || lane.brief.continues !== undefined)
             ? { _tag: "Lane", home: { ...home, published: false } }
             : { _tag: "Default" };
       const caller = callerOf(process.env);

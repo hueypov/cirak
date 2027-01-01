@@ -57,6 +57,18 @@ const rulesRef = (issue: number) => `refs/cirak/rules/${issue}`;
 export const fetchRules = (root: string, issue: number, branch: string): string | null =>
   must(root, "ls-remote", "origin", `refs/heads/${branch}`) === "" ? null : fetchInto(root, `refs/heads/${branch}`, rulesRef(issue));
 
+const workRef = (issue: number) => `refs/cirak/from/${issue}`;
+
+/** The tip on origin of `branch`, whose work the issue's lane continues, kept at `refs/cirak/from/<issue>`. */
+export const fetchWork = (root: string, issue: number, branch: string): string => fetchInto(root, `refs/heads/${branch}`, workRef(issue));
+
+/**
+ * Where origin's `branch` has a commit that `sha` does not hold, so someone else pushed there: the ref that keeps its
+ * tip, just fetched. Null when `sha` holds all of it.
+ */
+export const pushedMeanwhile = (root: string, issue: number, branch: string, sha: string): string | null =>
+  git(root, "merge-base", "--is-ancestor", fetchWork(root, issue, branch), sha).status === 0 ? null : workRef(issue);
+
 /**
  * Where a lane's commits live. Until its PR is opened they are only on this machine, at `refs/cirak/lane/<issue>`:
  * checks and review run there, and nothing reaches GitHub. Once `published`, the branch on origin leads, since a person
@@ -161,8 +173,8 @@ export const keepBrokenDraft = (root: string, home: LaneHome, sha: string): void
 };
 
 /**
- * Keeps a commit that may not be pushed now, on the lane's local ref, so git does not drop it. The next read of a
- * published lane (`tipOf`) moves the ref back to origin's branch.
+ * Keeps a commit on the lane's local ref, so git does not drop it: one that may not be pushed now, or the one a new lane
+ * continues from. The next read of a published lane (`tipOf`) moves the ref back to origin's branch.
  */
 export const keepHere = (root: string, issue: number, sha: string): void => {
   must(root, "update-ref", laneRef(issue), sha);
@@ -348,6 +360,10 @@ export const headOf = (at: string): string => must(at, "rev-parse", "HEAD");
 /** How many commits `at`'s HEAD has that the default branch's tip does not. Fetches first. */
 export const aheadOfBase = (at: string): number => Number(must(at, "rev-list", "--count", `${fetchBase(at)}..HEAD`));
 
+/** Has `at`'s HEAD a commit, other than a merge, that neither `tip` nor the default branch as last fetched has. */
+export const addsWork = (at: string, tip: string): boolean =>
+  Number(must(at, "rev-list", "--count", "--no-merges", "HEAD", "--not", tip, "refs/cirak/base")) > 0;
+
 /** Is `older` in `at`'s HEAD's history. */
 export const contains = (at: string, older: string): boolean => git(at, "merge-base", "--is-ancestor", older, "HEAD").status === 0;
 
@@ -421,7 +437,7 @@ export type Place =
   | { readonly _tag: "Default" }
   /** The lane's head: where a split plan's later tasks, the fixers and the reviewers start. */
   | { readonly _tag: "Lane"; readonly home: LaneHome }
-  /** One commit the project has: where the rule changes' PR is reviewed. */
+  /** One commit the project has: where the rule changes' PR is reviewed, and where existing work is triaged and planned. */
   | { readonly _tag: "At"; readonly sha: string };
 
 const stemOf = (repo: Repo, issue: number) => `${repo.owner}-${repo.name}-${issue}-`;
@@ -551,6 +567,7 @@ export const sweep = (root: string, repo: Repo, issue: number, pr: number | null
   if (pr !== null) git(root, "update-ref", "-d", `refs/cirak/pr/${pr}`);
   if (saved === "drop") git(root, "update-ref", "-d", laneRef(issue));
   git(root, "update-ref", "-d", rulesRef(issue));
+  git(root, "update-ref", "-d", workRef(issue));
   const folders = stepFolders(repo, issue);
   stopLeftIn(folders);
   dropXcodeBuilds(folders);
