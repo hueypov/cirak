@@ -77,8 +77,21 @@ Before each step the lane also looks at what became of its base:
   merged PR, or the lane holds commits of it that its merged PR did not have. The lane stops, merges nothing, and says
   what happened. Bring the base back as the line says and resume, or close the lane.
 
+The merge step can wait for minutes on checks, so the lane looks at its base again after that wait and right before it
+merges. So does the merge of the plan's rule changes. If the base ended meanwhile, nothing is merged into it.
+
 A PR merges only if GitHub says it goes into the lane's own base, with or without `--base`. If someone pointed it at
 another branch, the lane stops and names both. Point it back on GitHub, then resume.
+
+GitHub cannot point a merged PR at another branch. So when a PR was already merged into the wrong branch, open a new PR
+by hand from the lane's branch into the right one, if the work is not there yet, and merge it. Then close the lane with
+`cirak close --keep-issue`, and close the issue once the work is on the default branch. For the PR with the rule changes,
+land them with a new PR from the `-rules` branch, close the lane the same way, and start it again.
+
+A lane you shared before it had a PR can be the base of another lane, whose PR then merges into the shared branch. The
+shared lane never overwrites that work: at its first push it stops and pushes nothing. It names the ref with the new
+commits and the ref with its own work, and gives the commands to merge them. Then `cirak resume --recheck --issue N` runs
+the checks and the review on both.
 
 The start is refused, and changes nothing, when GitHub has no such branch, when it is one of this issue's own branches,
 when its newest PR was closed without a merge, or when it is a çırak lane's branch whose PR is already merged. A base that

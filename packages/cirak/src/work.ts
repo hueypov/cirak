@@ -827,12 +827,30 @@ const pointBack = ({ base }: Landing): string => `Make it go into ${base ?? "the
 /** Where a merge goes, for a lane on another branch; nothing for the default one. */
 const intoWords = (base: Base): string => (base.branch === null ? "" : ` into ${baseName(base)}`);
 
+/**
+ * The stop for PR `n`, of the lane's work or of its rule changes, once it is merged into another branch than the lane's
+ * base; null for any other PR. GitHub cannot point a merged PR elsewhere and the lane cannot take another one, so the
+ * owner lands the commits with a new PR and closes the lane.
+ */
+const mergedElsewhere = (t: OnBranch, n: number, pr: PrInfo, holds: "work" | "rules") =>
+  Effect.gen(function* () {
+    if (pr.state !== "merged") return null;
+    const landing = yield* landingOf(t, pr);
+    const wrong = wrongBranch(landing);
+    if (wrong === null) return null;
+    const base = landing.base ?? "the default branch";
+    const close = `close this lane with \`cirak close --issue ${t.issue} --keep-issue --why "<why>"\``;
+    return holds === "work"
+      ? `PR #${n} is merged, but ${wrong}. If the work is not on ${base} yet, open a new PR from ${t.branch} into ${base} on GitHub and merge it. Then ${close}, and close the issue by hand once the work is on the default branch.`
+      : `the rule changes' PR #${n} is merged, but ${wrong}. If the rules are not on ${base} yet, land them with a new PR from ${rulesBranchOf(t)} into ${base} on GitHub. Then ${close}, and start it again with \`cirak operator --issue ${t.issue}${t.base.branch === null ? "" : ` --base ${t.base.branch}`}\`.`;
+  });
+
 /** A PR the lane has must still be open; a lane with none has nothing to ask GitHub. */
-const stillOpen = (t: Target, pr: number | null) =>
+const stillOpen = (t: OnBranch, pr: number | null) =>
   Effect.gen(function* () {
     if (pr === null) return null;
     const info = yield* (yield* Forge).pr(t.repo, pr);
-    return info.state === "open" ? null : `PR #${pr} is ${info.state}`;
+    return info.state === "open" ? null : ((yield* mergedElsewhere(t, pr, info, "work")) ?? `PR #${pr} is ${info.state}`);
   });
 
 /** After code pushes to a PR, GitHub takes a moment to show the new head. Waits up to 30 seconds for it. */
@@ -1225,6 +1243,8 @@ const runCode = (target: Target, kept: Kept, guard: Guard): Effect.Effect<CodeRa
     if (lane._tag === "Ship") {
       const pr = yield* forge.pr(t.repo, lane.pr);
       if (pr.state === "closed") return yield* move(t, kept, { _tag: "Stuck", reason: `PR #${lane.pr} was closed` });
+      const elsewhere = yield* mergedElsewhere(t, lane.pr, pr, "work");
+      if (elsewhere !== null) return yield* move(t, kept, { _tag: "Stuck", reason: elsewhere });
       const named = pr.state === "open" ? yield* nameDraft(t, lane, pr.head, guard) : null;
       if (named !== null) return yield* move(t, kept, named);
       if (pr.head !== lane.sha) return yield* move(t, kept, { _tag: "HeadMoved", sha: pr.head });
@@ -1235,6 +1255,9 @@ const runCode = (target: Target, kept: Kept, guard: Guard): Effect.Effect<CodeRa
       // What this step decides uses the settings just read. `t` still moves the lane, by the rules of the run's start.
       const now: OnBranch = { ...t, config: read.config };
       const ci = yield* watchCi(now, lane.pr, lane.sha, kept.events, guard);
+      // Before anything else reads the base: it can have ended, and be gone, since the watch began.
+      const ended = yield* endOfBase(t, guard);
+      if (ended !== null) return yield* move(t, kept, ended);
       if (ci._tag === "Stuck") return yield* move(t, kept, ci);
       if (ci._tag === "Changed") return yield* move(t, kept, { _tag: "MainMoved" });
       if (ci._tag === "Red") return yield* move(t, kept, { _tag: "CiFailed", sha: lane.sha, output: ci.output });
@@ -1255,6 +1278,12 @@ const runCode = (target: Target, kept: Kept, guard: Guard): Effect.Effect<CodeRa
       if (last.changed) return yield* move(t, kept, { _tag: "MainMoved" });
       // Read again: the watch can take minutes, and anyone can point the PR at another branch meanwhile.
       const seen = yield* forge.pr(t.repo, lane.pr);
+      // The base once more too, right before the merge. Before a PR that goes elsewhere stops the lane: GitHub itself
+      // points a PR at the default branch when its base branch is merged and deleted.
+      const endedNow = yield* endOfBase(t, guard);
+      if (endedNow !== null) return yield* move(t, kept, endedNow);
+      const mergedMeanwhile = yield* mergedElsewhere(t, lane.pr, seen, "work");
+      if (mergedMeanwhile !== null) return yield* move(t, kept, { _tag: "Stuck", reason: mergedMeanwhile });
       const landing = yield* landingOf(t, seen);
       const proof = readyToMerge({ pr: lane.pr, sha: lane.sha, criteria: lane.brief.criteria, judged: lane.judged, asIs: lane.asIs === true, head: seen.head, ci: ci._tag, ...main, ...landing });
       if ("not" in proof)
@@ -1482,7 +1511,10 @@ export const reviewExam = (target: Target, lane: Extract<Lane, { _tag: "ExamRevi
     const t = onBranch(target, events);
     const forge = yield* Forge;
     const pr = yield* forge.pr(t.repo, lane.pr).pipe(Effect.mapError((e) => e.why));
-    if (pr.state !== "open") return { _tag: "Stuck", reason: `the rule changes' PR #${lane.pr} is ${pr.state}` } satisfies Event;
+    if (pr.state !== "open") {
+      const elsewhere = yield* mergedElsewhere(t, lane.pr, pr, "rules").pipe(Effect.mapError((e) => e.why));
+      return { _tag: "Stuck", reason: elsewhere ?? `the rule changes' PR #${lane.pr} is ${pr.state}` } satisfies Event;
+    }
     // A target that cannot read other settings has no git: none to know its own merge by, or to take the base from.
     if (pr.head !== lane.sha)
       return t.settingsAt !== undefined && pr.head === (yield* unsavedMerge(t, lane))
@@ -1563,19 +1595,17 @@ export const reviewExam = (target: Target, lane: Extract<Lane, { _tag: "ExamRevi
  * the base too: then the lane stops. The settings are the ones on the base at this step's fetch, not at the run's
  * start. When the last look finds other checks or another install there, or a red one is no longer set there that way, the
  * step starts over, which takes the base in. A head that is çırak's own merge of the base, pushed by a run that stopped
- * before it saved the step, is saved now, with the same yes; any other head stops the lane. Null: GitHub's CI still runs.
+ * before it saved the step, is saved now, with the same yes; any other head stops the lane. A base that ended while the
+ * checks ran is answered as its event, and nothing is merged. Null: GitHub's CI still runs.
  */
 const mergeExam = (t: OnBranch, lane: Extract<Lane, { _tag: "ExamMerge" }>, events: ReadonlyArray<Event>, guard: Guard): Effect.Effect<Event | null, NotOurs, Store | Forge> =>
   Effect.gen(function* () {
     const forge = yield* Forge;
     const pr = yield* forge.pr(t.repo, lane.pr).pipe(Effect.mapError((e) => e.why));
-    if (pr.state === "merged" && pr.merged !== null) {
-      // Merged by hand, or by a run that stopped halfway. Rules merged elsewhere are not on the base.
-      const wrong = wrongBranch(yield* landingOf(t, pr).pipe(Effect.mapError((e) => e.why)));
-      return wrong === null
-        ? ({ _tag: "ExamMerged", sha: pr.merged } satisfies Event)
-        : ({ _tag: "Stuck", reason: `the rule changes' PR #${lane.pr} is merged, but ${wrong}` } satisfies Event);
-    }
+    // Merged by hand, or by a run that stopped halfway. Rules merged elsewhere are not on the base.
+    const elsewhere = yield* mergedElsewhere(t, lane.pr, pr, "rules").pipe(Effect.mapError((e) => e.why));
+    if (elsewhere !== null) return { _tag: "Stuck", reason: elsewhere } satisfies Event;
+    if (pr.state === "merged" && pr.merged !== null) return { _tag: "ExamMerged", sha: pr.merged } satisfies Event;
     if (pr.state === "closed") return { _tag: "Stuck", reason: `the rule changes' PR #${lane.pr} was closed` } satisfies Event;
     if (pr.head !== lane.sha)
       return pr.head === (yield* unsavedMerge(t, lane))
@@ -1588,6 +1618,9 @@ const mergeExam = (t: OnBranch, lane: Extract<Lane, { _tag: "ExamMerge" }>, even
     const now: OnBranch = { ...t, config: read.config };
     if (main.tested !== main.tip) return yield* takeMainIntoRules(t, lane, main, guard);
     const ci = yield* guarded(watchCi(now, lane.pr, lane.sha, events, guard));
+    // As at the work's own merge: here, and once more right before the merge is sent.
+    const ended = yield* guarded(endOfBase(t, guard));
+    if (ended !== null) return ended;
     if (ci._tag === "Stuck") return ci;
     if (ci._tag === "Changed") return yield* mergeExam(t, lane, events, guard);
     if (ci._tag === "Red") return { _tag: "ExamRedo", note: `CI failed on the rule changes:\n${ci.output}` } satisfies Event;
@@ -1597,6 +1630,10 @@ const mergeExam = (t: OnBranch, lane: Extract<Lane, { _tag: "ExamMerge" }>, even
     if (last.changed) return yield* mergeExam(t, lane, events, guard);
     // Read again, as at the work's own merge.
     const seen = yield* forge.pr(t.repo, lane.pr).pipe(Effect.mapError((e) => e.why));
+    const endedNow = yield* guarded(endOfBase(t, guard));
+    if (endedNow !== null) return endedNow;
+    const mergedMeanwhile = yield* mergedElsewhere(t, lane.pr, seen, "rules").pipe(Effect.mapError((e) => e.why));
+    if (mergedMeanwhile !== null) return { _tag: "Stuck", reason: mergedMeanwhile } satisfies Event;
     const landing = yield* landingOf(t, seen).pipe(Effect.mapError((e) => e.why));
     const proof = readyRules({ pr: lane.pr, sha: lane.sha, head: seen.head, ci: ci._tag, ...main, ...landing });
     if ("not" in proof) return { _tag: "Stuck", reason: `not merging the rule changes' PR #${lane.pr}: ${proof.not.join("; ")}${wrongBranch(landing) === null ? "" : `. ${pointBack(landing)}`}` } satisfies Event;
@@ -1932,7 +1969,8 @@ const answerMutants = (t: OnBranch, lane: Extract<Lane, { _tag: "AnswerMutants" 
 /**
  * Puts the reviewed lane on origin and opens its PR, with the builder's summary and every deviation. A PR already open
  * from the branch (a retried Publish, or the PR of the work this lane continues) is taken, not opened twice; the latter
- * gets the new text, if a build gave one. When someone pushed to that branch meanwhile, the lane stops and says so, and nothing is pushed.
+ * gets the new text, if a build gave one. When the branch has commits the lane lacks, such as another lane's merged PR on a
+ * shared lane, the lane stops and says how to merge them, and nothing is pushed.
  */
 const publish = (t: OnBranch, kept: Kept, lane: Extract<Lane, { _tag: "Publish" }>, guard: Guard) =>
   Effect.gen(function* () {
@@ -1943,11 +1981,18 @@ const publish = (t: OnBranch, kept: Kept, lane: Extract<Lane, { _tag: "Publish" 
     yield* guarded(guard);
     const pushed = yield* tryOr(() => publishLane(t.root, home, lane.sha)).pipe(Effect.result);
     if (pushed._tag === "Failure") {
-      const theirs = lane.brief.continues ? yield* tryOr(() => pushedMeanwhile(t.root, t.issue, home.branch, lane.sha)).pipe(Effect.orElseSucceed(() => null)) : null;
+      const theirs = yield* tryOr(() => pushedMeanwhile(t.root, t.issue, home.branch, lane.sha)).pipe(Effect.orElseSucceed(() => null));
       if (theirs === null) return yield* Effect.fail(pushed.failure);
       return {
         _tag: "Stuck",
-        reason: `someone pushed to ${home.branch} while this lane worked, and code never overwrites their commits. The lane's work is saved on this machine at ${laneRef(t.issue)}, and theirs is at ${theirs}. Merge theirs into the lane's ref, then resume with --recheck.`,
+        reason: `${home.branch} on GitHub has commits this lane does not have: someone pushed there, or another lane's PR was merged into it. Code never overwrites them. They are saved on this machine at ${theirs}, and the lane's own work is at ${laneRef(t.issue)}. Look at them, then merge them into the lane's ref, in a checkout of this repo with no changes of its own:
+
+git checkout --detach ${laneRef(t.issue)}
+git merge ${theirs}
+git update-ref ${laneRef(t.issue)} HEAD
+git checkout -
+
+If the merge conflicts, fix and commit it before you go on to the next command. Then run: cirak resume --recheck --issue ${t.issue}`,
       } satisfies Event;
     }
     const built = kept.events.findLast((e) => e._tag === "Built");
@@ -2631,20 +2676,30 @@ const pointAtMain = (t: OnBranch) =>
   });
 
 /**
- * Looks at the base of a lane on another branch, and moves the lane when that base has ended (`baseEnd`). A lane on the
- * default branch, ended or stopped asks GitHub nothing. The PRs are pointed first and the event is kept last, so a run
- * that stopped between the two does it again. A read that fails leaves the lane as it is, for the next run.
+ * What the end of the lane's base does to the lane (`baseEnd`), with its PRs already pointed at the default branch when it
+ * moves there; null while the base lives. A lane on the default branch asks GitHub nothing. The caller keeps the event
+ * last, so a run that stopped between the two does it again. Fails when GitHub cannot be read.
+ */
+const endOfBase = (t: OnBranch, guard: Guard) =>
+  Effect.gen(function* () {
+    if (t.base.branch === null) return null;
+    const event = yield* baseEnd(t, t.base.branch);
+    if (event === null) return null;
+    yield* guard;
+    if (event._tag === "BaseMoved") yield* pointAtMain(t);
+    return event;
+  });
+
+/**
+ * Looks at the base of a lane on another branch, and moves the lane when that base has ended (`endOfBase`). A lane that
+ * ended or stopped asks GitHub nothing. A read that fails leaves the lane as it is, for the next run.
  */
 const followBase = (target: Target, kept: Kept, guard: Guard) =>
   Effect.gen(function* () {
+    if (kept.lane._tag === "Done" || kept.lane._tag === "Closed" || kept.lane._tag === "Parked") return kept;
     const t = onBranch(target, kept.events);
-    const over = kept.lane._tag === "Done" || kept.lane._tag === "Closed" || kept.lane._tag === "Parked";
-    if (t.base.branch === null || over) return kept;
-    const event = yield* baseEnd(t, t.base.branch);
-    if (event === null) return kept;
-    yield* guard;
-    if (event._tag === "BaseMoved") yield* pointAtMain(t);
-    return yield* move(t, kept, event);
+    const event = yield* endOfBase(t, guard);
+    return event === null ? kept : yield* move(t, kept, event);
   });
 
 /**
@@ -2655,7 +2710,7 @@ const followBase = (target: Target, kept: Kept, guard: Guard) =>
  * no step keeps its event, so none leaves a comment or a label. Who has the issue on GitHub is read before each step it
  * runs or hands out, and again after the checks of a merge or of the rule changes' review: it fails once someone else
  * does (`stillOurs`). A lane that has ended is not asked about. Before each of those steps, a lane on another branch looks
- * at what became of it (`followBase`).
+ * at what became of it (`followBase`), and the two merges look again after their wait (`endOfBase`).
  */
 export const next = (t: Target, operator: string | null = null, ttl = CODE_TTL) =>
   Effect.gen(function* () {

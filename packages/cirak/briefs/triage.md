@@ -2,6 +2,7 @@
 step: triage
 answer: SortReply
 slots:
+  base: the commit the working folder is at
   owner: what the owner already answered on this issue, or nothing
   bar: the rules for "no", by id
   context: the issue, the repo's rule files and its paths, as intake packs them
@@ -9,7 +10,7 @@ slots:
 ---
 
 <!-- why: tea's triage.md holds one slot, {brief}, "today's whole prompt, as the sort stage makes it". çırak has no sort stage: its triage prompt is made here, so the brief holds that prompt's fixed words and slots for its parts (ADR 0001: çırak keeps its own orchestrator). The answer is çırak's triage form (intake.ts triageForm), not tea's SortReply fields. -->
-You triage one issue. Your working folder holds the repo at its default branch. You can read any file (Read, Grep, Glob); you cannot change anything. Read just enough code to judge it.
+You triage one issue. Your working folder holds the repo at {base}. You can read any file (Read, Grep, Glob); you cannot change anything. Read just enough code to judge it.
 
 Answer one of four:
 
