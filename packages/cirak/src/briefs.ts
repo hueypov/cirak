@@ -47,6 +47,10 @@ type BuildLane = PromptLane<"Build">;
 const OWN_TESTS =
   "This issue is small, so no test writer runs. Write the few tests the change needs yourself, with the plan's properties as the list: each must fail without your change. The reviewer judges them.";
 
+/** What each builder of a lane that continues existing work is told: no test writer ran before its builds. */
+const MISSING_TESTS =
+  "No test writer ran before this build, because the lane continues existing work. Write the tests that are missing for what you build yourself, with the plan's properties as the list: each `new` one must fail without its change. The reviewer judges them.";
+
 /** What a change to the test writer's files does (work.ts, `touchedIn`). */
 const KEEP_TESTS = "Do not change them: a change to one stops the lane for the owner, whether or not a deviation names it.";
 
@@ -57,6 +61,7 @@ const KEEP_TESTS = "Do not change them: a change to one stops the lane for the o
 const testsOf = (lane: BuildLane) => {
   const tests = lane.brief.tests;
   if (lane.brief.small) return `${OWN_TESTS}\n`;
+  if (lane.brief.continues) return `${MISSING_TESTS}\n${lane.brief.api ? `Build these names as written:\n\`\`\`ts\n${lane.brief.api}\n\`\`\`\n` : ""}`;
   const api = lane.brief.api ? `The tests import these names; build them as written:\n\`\`\`ts\n${lane.brief.api}\n\`\`\`\n` : "";
   if (tests === null) return api;
   if (lane.brief.properties.some((p) => p.task !== undefined)) {
@@ -74,10 +79,17 @@ const testsOf = (lane: BuildLane) => {
   return `Tests come first: the lane starts with the test writer's commit (${tests.files.join(", ")}), one test per property of the plan. The new ones fail now; make them pass. ${KEEP_TESTS}\n${api}`;
 };
 
+/**
+ * Where the first builder of a lane that continues starts, and the merge it does first: an old conflict found later would
+ * use up a fix round (work.ts, `built`).
+ */
+const continuedStart = (branch: string) =>
+  `Your copy has the commits of \`${branch}\`: unmerged work on this issue from another lane, which this lane continues. Nothing has checked or reviewed it here, so read it before you build on it, and fix what is wrong in it. First run \`git merge refs/cirak/base\`, code's copy of the default branch. Resolve any conflicts, keeping what both sides meant, and commit the merge on its own. \`cirak built\` refuses your work without it. If nothing is left to build after that, commit nothing more and report: the owner is asked.`;
+
 /** Where the builder's copy starts, and what of the plan it builds. */
 const taskOf = (lane: BuildLane) => {
   const count = buildsOf(lane.brief);
-  const start = lane.brief.tests !== null ? "Your copy is at the tests' commit, on top of the default branch." : "Your copy is at the default branch's tip.";
+  const start = lane.brief.continues ? continuedStart(lane.brief.continues.branch) : lane.brief.tests !== null ? "Your copy is at the tests' commit, on top of the default branch." : "Your copy is at the default branch's tip.";
   if (count === 1) return `${start} Implement the plan. ${testsOf(lane)}`;
   const task = lane.brief.tasks[lane.task]!;
   const at =
@@ -123,8 +135,8 @@ const buildBrief = (
     properties: lane.brief.properties.length ? fenced(JSON.stringify(lane.brief.properties, null, 1), "json") : "None.",
     criteria: listOf(lane.brief.criteria),
     // tea: listed(carry.exam), the test writer's files, of every round.
-    // On a small çırak issue no one else wrote any.
-    tests: lane.brief.small ? "None: this issue is small, so you write its tests." : listed(tests),
+    // On a small çırak issue no one else wrote any, nor before the first review of a lane that continues existing work.
+    tests: lane.brief.small ? "None: this issue is small, so you write its tests." : lane.brief.continues && tests.length === 0 ? "None: you write the tests that are missing." : listed(tests),
     // tea: the plan's interface fenced as ts, else "None.".
     interface: lane.brief.api === null ? "None." : fenced(lane.brief.api, "ts"),
     // tea: listed(pointers.map((p) => `${p.at}: ${p.why}`)) (program.ts:1377).

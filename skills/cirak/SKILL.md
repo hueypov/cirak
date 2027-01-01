@@ -1,6 +1,6 @@
 ---
 name: cirak
-description: Hand an issue to çırak and carry it to a merged PR — triage, plan, build, check, review, fix, ship — with a cheap operator relaying each step to its own model. Use on "file this and work on it", "let's file this", "work on #N", "cirak #N", "operate #N", and on the owner's answers to a lane: "ok"/"approve" a plan or a merge, "changes: …", "merge it as it is", "cut the scope", "resume", "close #N". Also "cirak status #N", and "who is working on what?" or "what are the others doing?" in a shared repo.
+description: Hand an issue to çırak and carry it to a merged PR — triage, plan, build, check, review, fix, ship — with a cheap operator relaying each step to its own model. Use on "file this and work on it", "let's file this", "work on #N", "cirak #N", "operate #N", on "share the work on #N", and on the owner's answers to a lane: "ok"/"approve" a plan or a merge, "changes: …", "merge it as it is", "cut the scope", "resume", "close #N". Also "cirak status #N", and "who is working on what?" or "what are the others doing?" in a shared repo.
 ---
 
 # cirak
@@ -17,9 +17,9 @@ reach the lane only when that task starts. After the checks pass, code mutates
 the added lines (Stryker); every mutant that lives goes back to the test writer. A failed review goes to the test
 writer first too: one test per finding, which must fail. A build or fix that changes any file the test writer wrote keeps its work and
 stops for the owner. A small issue skips
-the test writer both times, and the mutants. The work stays on this machine until checks and review pass; only then does
-code push it and open the PR. Before the checks, code merges the default branch into the work; a conflict becomes a fix
-round.
+the test writer both times, and the mutants. The work stays on this machine until checks and review pass; only then does code push it and open the PR. The one
+exception is `cirak share`, which only the owner asks for. Before the checks, code merges the default branch into the
+work; a conflict becomes a fix round.
 
 ## Before anything
 
@@ -67,6 +67,18 @@ lane on this machine: keep it then. The command replaces those people and leaves
 whom. If that is refused because someone else is assigned now, show the owner the new line and ask again: the earlier
 yes does not count for other people. Do not add `--take-over` yourself to take an issue from another person: alone it only
 replaces a dead operator on this machine.
+
+The command is also refused when a new lane would begin and the issue already has a work branch on GitHub: after a
+take-over, after `--keep-issue`, or on a plain start. Nothing has changed and nothing has run yet. Show the owner the
+branches and PRs the line names, and ask: continue from that work, or start fresh?
+
+- Continue (`--continue <branch>`): the lane begins at that branch's last commit, plans again with that work in view, runs
+  its own checks and review, and uses the open PR when there is one.
+- Start fresh (`--fresh`): the old branch and PR stay as they are, and the lane works on a branch of its own, such as
+  `cirak-<N>-2`.
+
+Then run the command the line printed for their answer, unchanged and with every flag it holds. Never choose for the
+owner. Nobody has to delete the old branch or close the old PR.
 
 Keep the operator's `threadId`. It is the one operator for #N: after the owner answers, you wake it with "continue"
 instead of starting a new one (below).
@@ -146,11 +158,10 @@ question and holds nothing up. Act on `mover`:
   a fresh lane on the same issue later, add `--keep-issue`: the issue stays open, and the owner's own assignment is
   removed, so someone else can start on it. Without it, the lane stays closed for good on this machine.
 - **Starting again after `--keep-issue`** — run `cirak operator --issue <N>` as in "Start the operator", and start a new
-  operator child: the closed lane's operator is not used again. The new lane begins at triage and takes nothing from the
-  closed one, whose saved commits move to `refs/cirak/closed/<N>/<k>` (1 for the first closed lane). `cirak next` run by
-  hand does not restart a lane. If the closed lane had already opened its PR, first tell the owner to delete that PR's
-  branch on GitHub, which also closes the PR. Otherwise the new lane builds and reviews, then stops when it opens its
-  own PR, because the push to the old branch is refused.
+  operator child: the closed lane's operator is not used again. The new lane begins at triage. The closed
+  one's saved commits move to `refs/cirak/closed/<N>/<k>` (1 for the first closed lane). `cirak next` run by hand does
+  not restart a lane. If the closed lane's branch is on GitHub, because it opened a PR or was shared, the start asks
+  whether to continue from it or start fresh, as in "Start the operator".
 - **nobody** — report the result in one line (merged, or closed and why) with the issue link.
 - **cirak failed, and the line says the issue "now belongs to" someone else** — a teammate took the issue over. The same
   line can come from a command you run, such as `resume` or `approve`. Tell the owner in one friendly line who has it and
@@ -178,6 +189,12 @@ that is still running.
   spent so far, at list price). Count the entries in `cost.runs` whose `usd` is null, and give that number beside it.
 - "use <model> for #N's <step>": not built yet; say so, and point at `[agents.<step>]` in the user file
   (`~/.config/cirak/config.toml`), which wins. The same keys in `.cirak.toml` are only the fallback.
+- "share the work on #N" / "let <teammate> continue from my work": `cirak share --issue <N>`. It puts the lane's saved
+  commits on its branch on GitHub, with no PR, so a teammate who takes the issue over can continue from them. Run it only
+  when the owner asks for it, never on your own, since the commits are not reviewed.
+  In a public repo it pushes nothing at first and prints a warning with a second command: show the owner the warning, and
+  run that command (`--public`) only on their explicit yes to it. When it is refused, show the line and stop: no gitleaks
+  check, a secret found, first tests not settled, or someone else has the issue. So share before handing the issue over.
 - "<K> is noise" / "<K> is right" about a review point (the numbers are in the last review comment with points:
   on the PR, or on the issue when there is no PR):
   `cirak rate --issue <N> --finding <K> --as noise` (or `--as fix`). Say in one line what it answered: the rule, its

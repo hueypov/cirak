@@ -60,6 +60,8 @@ export type ReviewPack = {
   readonly rubrics: ReadonlyArray<Rubric>;
   /** The issue is small: no test writer ran, so the builder's own tests are the reviewer's to judge. */
   readonly small?: boolean;
+  /** The lane continues existing work: no test writer ran before its builds, so the missing tests are the builders'. */
+  readonly continued?: boolean;
   /** This lane's points the owner rated noise, as their text. */
   readonly noise: ReadonlyArray<string>;
   /** The lane's findings so far (`findingsOf`); the prompt lists the ones to check again (`toCheckAgain`). Missing: none. */
@@ -197,6 +199,10 @@ export const ownerWords = (ticket?: Ticket, decisions: ReadonlyArray<Decision> =
 const SMALL =
   "This issue is small, so no test writer ran: the builder wrote the tests. Judge them yourself. Look for a test of each Property in the plan, and check that it would fail if its code broke. What blocks does not change: a weak or missing test is advice, unless the point is also one of the three kinds.";
 
+/** What the reviewer of a lane that continues existing work is told about it. */
+const CONTINUED =
+  "This lane continues work that was already on the branch, and the diff holds it all. Trust none of it more than the rest. No test writer ran before the build: the builder wrote the missing tests. Judge them yourself. Look for a test of each Property in the plan, and check that it would fail if its code broke.";
+
 /**
  * The findings this review checks again: open, not rated noise, not a dispute (the owner's to settle), and with a kind
  * and origin this review's form takes. Pure.
@@ -234,7 +240,7 @@ export const reviewPrompt = (pack: ReviewPack): string => {
     body: ticketWords(pack.issue),
     criteria: listOf(pack.criteria),
     // tea: "The checks below ran at this head."
-    checked: `The checks below ran at this head.${pack.small ? ` ${SMALL}` : ""}`,
+    checked: `The checks below ran at this head.${pack.small ? ` ${SMALL}` : ""}${pack.continued ? ` ${CONTINUED}` : ""}`,
     files: pack.files.map((f) => `- ${f.path} (+${f.added} -${f.removed}, ${f.kind})`).join("\n"),
     // çırak's words for none, which also asks the reviewer to check the diff against the plan.
     deviations: pack.deviations.length ? fenced(pack.deviations.map((d) => `- ${d}`).join("\n")) : "Nowhere, it says. Still check the diff against the plan.",

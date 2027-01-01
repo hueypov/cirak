@@ -25,6 +25,7 @@ import { isDraft, numberedAs } from "./record.ts";
 import { Lean, type LeanAsk, type LeanError, READ_TOOLS } from "./lean.ts";
 import { childSpends } from "./logs.ts";
 import {
+  addsWork,
   aheadOfBase,
   catchUp,
   changedFiles,
@@ -45,6 +46,7 @@ import {
   laneRef,
   fetchBase,
   fetchRules,
+  fetchWork,
   nameRecord,
   onBase,
   prHasMain,
@@ -55,6 +57,7 @@ import {
   keepBrokenDraft,
   keepHere,
   publishLane,
+  pushedMeanwhile,
   pushTo,
   saveLane,
   stepFolders,
@@ -87,6 +90,9 @@ export type Target = {
    */
   readonly settingsAt?: (sha: string) => Config;
 };
+
+/** A target with its lane's own branch, which only the lane's events tell (`branchOf`): what every read or write of that branch takes. */
+type OnBranch = Target & { readonly branch: string };
 
 const LABEL_PREFIX = "cirak:";
 const labelOf = (lane: Lane): string => {
@@ -151,6 +157,9 @@ const prOn = (lane: Lane): number | null => {
   if (lane._tag === "Parked") return prOn(lane.from);
   return null;
 };
+
+/** The PR that was open from the branch this lane continues, before its own work is on it; null when there is none. */
+const continuedPr = (lane: Lane): number | null => ("brief" in lane ? (lane.brief.continues?.pr ?? null) : null);
 
 /**
  * Criterion words inside a grade bullet: nest continuation lines so a criterion's own `1.` / `2.`
@@ -303,9 +312,9 @@ export const commentOf = (event: Event, lane: Lane): string => {
         return `Task ${"task" in at && at.task !== null ? at.task + 1 : "?"} built and saved on the lane.${event.touched ? "" : " Checking and reviewing it before the next task."}${leftPlan(event)}`;
       }
       case "Built":
-        return `${event.pr ? `Built: #${event.pr}.` : event.touched ? "Built and saved on the lane." : "Built. Checking and reviewing it on this machine; the PR opens once both pass."}${leftPlan(event)}`;
+        return `${event.pr ? `Built: #${event.pr}.` : event.touched ? "Built and saved on the lane." : `Built. Checking and reviewing it on this machine; ${continuedPr(lane) === null ? "the PR opens" : `it goes on #${continuedPr(lane)}`} once both pass.`}${leftPlan(event)}`;
       case "Published":
-        return `${"asIs" in lane && lane.asIs ? "Checks passed on the work the owner took as it is" : "Checks and review passed"}: opened #${event.pr}.`;
+        return `${"asIs" in lane && lane.asIs ? "Checks passed on the work the owner took as it is" : "Checks and review passed"}: ${continuedPr(lane) === event.pr ? "pushed to" : "opened"} #${event.pr}.`;
       case "CaughtUp":
         return `Merged the default branch into the work (no conflicts) at ${short(event.sha)}. Checking again.`;
       case "MainConflicts":
@@ -361,7 +370,11 @@ export const commentOf = (event: Event, lane: Lane): string => {
           event.keepIssue ? " The issue stays open, so a new lane can start on it." : " The issue is closed as not planned. The lane stays closed for good on the machine it ran on, also if the issue is reopened."
         }`;
       case "Restarted":
-        return "The owner started a new lane on this issue. It begins at triage and takes nothing from the closed one.";
+        return "The owner started a new lane on this issue. It begins at triage, with none of the closed one's steps.";
+      case "Started":
+        return event.from
+          ? `This lane continues from \`${event.branch}\` at ${short(event.from.sha)}${event.from.pr === null ? "" : `, with its PR #${event.from.pr}`}.`
+          : `This lane starts fresh, on its own branch \`${event.branch}\`. The branches and PRs of earlier lanes are left as they are.`;
     }
   })();
   if (line === "") return "";
@@ -668,7 +681,7 @@ export const review = (t: Target, lane: Extract<Lane, { _tag: "Review" }>, issue
     const pack = yield* tryOr(() =>
       packReview(t.root, {
         issue: { ...issue, number: t.issue },
-        change: `${lane.pr === null ? `the branch ${branchOf(t)} (no PR yet)` : `PR #${lane.pr}`}${
+        change: `${lane.pr === null ? `the branch ${branchOf(t, events)} (${continuedPr(lane) === null ? "no PR yet" : `its PR #${continuedPr(lane)} does not have this commit yet`})` : `PR #${lane.pr}`}${
           lane.task === null ? "" : `, task ${lane.task + 1} of ${lane.brief.tasks.length} ("${lane.brief.tasks[lane.task]!.title}"), against that task's done-when lines only`
         }`,
         head: lane.sha,
@@ -676,6 +689,7 @@ export const review = (t: Target, lane: Extract<Lane, { _tag: "Review" }>, issue
         plan: lane.brief.plan,
         deviations: [...lane.brief.deviations, ...(lane.brief.notes ?? [])],
         small: lane.brief.small === true,
+        continued: lane.brief.continues !== undefined,
         decisions: decisionsOf(events),
         checks: t.config.checks.map((c) => c.name),
         noise,
@@ -685,7 +699,7 @@ export const review = (t: Target, lane: Extract<Lane, { _tag: "Review" }>, issue
     const stop = gateReview(pack);
     if (stop !== null) return { _tag: "Stuck", reason: stop } satisfies Event;
     const brief = reviewBriefOf(pack);
-    const cwd = yield* tryOr(() => workspace(t.root, t.repo, t.issue, "Review", { _tag: "Lane", home: homeOf(t, lane.pr) }));
+    const cwd = yield* tryOr(() => workspace(t.root, t.repo, t.issue, "Review", { _tag: "Lane", home: homeOf(onBranch(t, events), lane.pr) }));
     const ran = yield* leanRead(
       t,
       "Review",
@@ -704,13 +718,16 @@ const REVIEW_ASKS = 2;
 /** Times a refused plan is asked again: its checks are strict, and each ask is a cached turn. */
 const PLAN_ASKS = 2;
 
-/** Triage or plan, run lean at the default branch's tip. */
+/** Triage or plan, run lean at the default branch's tip, or at the last commit of the work the lane continues. */
 const intake = (t: Target, lane: Extract<Lane, { _tag: "Triage" | "Plan" }>, issue: Ticket) =>
   Effect.gen(function* () {
     const forge = yield* Forge;
     const others = lane._tag === "Triage" ? yield* forge.issues(t.repo, MAX_OTHERS).pipe(Effect.mapError((e) => e.why)) : [];
-    const pack = yield* tryOr(() => packIntake(t.root, { ...issue, number: t.issue }, others));
-    const cwd = yield* tryOr(() => workspace(t.root, t.repo, t.issue, lane._tag, { _tag: "Default" }));
+    const from = lane.continues;
+    // The lane has no commits of its own before its plan is built, so this also puts right a start that could not save these.
+    if (from) yield* tryOr(() => keepHere(t.root, t.issue, from.sha));
+    const pack = yield* tryOr(() => packIntake(t.root, { ...issue, number: t.issue }, others, from));
+    const cwd = yield* tryOr(() => workspace(t.root, t.repo, t.issue, lane._tag, from ? { _tag: "At", sha: from.sha } : { _tag: "Default" }));
     return lane._tag === "Triage"
       ? yield* runLean(t, "Triage", "triage", { cwd, tools: READ_TOOLS, prompt: triagePrompt(pack, lane.answers), form: triageForm }, (form) =>
           eventOfTriage(form, pack.others),
@@ -723,6 +740,7 @@ const intake = (t: Target, lane: Extract<Lane, { _tag: "Triage" | "Plan" }>, iss
           (form) => eventOfPlan(form, lane.criteria, lane.note !== null, {
             exists: (path) => onBase(t.root, path),
             isRule: isRuleOf(t.config.exam),
+            ...(from && { continues: { branch: from.branch, has: (path: string) => textAt(t.root, from.sha, path) !== null } }),
           }, lane.nextCriterionId),
           PLAN_ASKS,
         );
@@ -750,7 +768,7 @@ const carryOf = (t: Target, events: ReadonlyArray<Event>, lane: Extract<Lane, { 
 };
 
 /** Where the lane's commits are: on this machine until its PR is opened. */
-const homeOf = (t: Target, pr: number | null): LaneHome => ({ issue: t.issue, branch: branchOf(t), published: pr !== null });
+const homeOf = (t: OnBranch, pr: number | null): LaneHome => ({ issue: t.issue, branch: t.branch, published: pr !== null });
 
 /** A PR the lane has must still be open; a lane with none has nothing to ask GitHub. */
 const stillOpen = (t: Target, pr: number | null) =>
@@ -948,7 +966,7 @@ const approvalAt = (t: Target, pr: number, sha: string, mine: boolean, record: s
  * merge step: every merge goes through here, so no draft name reaches the default branch. After a stop between the push
  * and the save, `head` is already that commit, and only the event is missing. Null: no draft, or someone else pushed.
  */
-const nameDraft = (t: Target, lane: Extract<Lane, { _tag: "Ship" }>, head: string, guard: Guard) =>
+const nameDraft = (t: OnBranch, lane: Extract<Lane, { _tag: "Ship" }>, head: string, guard: Guard) =>
   Effect.gen(function* () {
     if (!(yield* tryOr(() => changedFiles(t.root, lane.sha))).some(isDraft)) return null;
     const cannot = (why: string) => ({ _tag: "Stuck", reason: `could not give the decision record its PR's number: ${why}` }) satisfies Event;
@@ -970,8 +988,9 @@ const nameDraft = (t: Target, lane: Extract<Lane, { _tag: "Ship" }>, head: strin
 type CodeRan = Kept | { readonly waiting: string };
 
 /** `guard`: refused once this operator no longer holds the lane, or someone else has its issue; checked just before a write that leaves the machine. */
-const runCode = (t: Target, kept: Kept, guard: Guard): Effect.Effect<CodeRan, unknown, Store | Forge | Lean> =>
+const runCode = (target: Target, kept: Kept, guard: Guard): Effect.Effect<CodeRan, unknown, Store | Forge | Lean> =>
   Effect.gen(function* () {
+    const t = onBranch(target, kept.events);
     const forge = yield* Forge;
     const lane = kept.lane;
     if (lane._tag === "Check") {
@@ -1137,7 +1156,7 @@ const runCode = (t: Target, kept: Kept, guard: Guard): Effect.Effect<CodeRan, un
  * Puts the test writer's files back as they were before the stopped round, in one commit on top of its work (tea:
  * program.ts:1343). Run again after a stop halfway, it finds them back and adds no second commit.
  */
-const restore = (t: Target, lane: Extract<Lane, { _tag: "PutBack" }>) =>
+const restore = (t: OnBranch, lane: Extract<Lane, { _tag: "PutBack" }>) =>
   Effect.gen(function* () {
     const home = homeOf(t, lane.then.pr);
     const head = yield* tryOr(() => tipOf(t.root, home));
@@ -1151,7 +1170,7 @@ const restore = (t: Target, lane: Extract<Lane, { _tag: "PutBack" }>) =>
  * after a stop halfway, it finds them there and adds no second commit. Another file at a held path, from the default
  * branch or a round the owner accepted, is never replaced: it stays, and the event names it.
  */
-const giveTests = (t: Target, lane: Extract<Lane, { _tag: "GiveTests" }>) =>
+const giveTests = (t: OnBranch, lane: Extract<Lane, { _tag: "GiveTests" }>) =>
   Effect.gen(function* () {
     const home = homeOf(t, null);
     const { from, files: held } = lane.held;
@@ -1172,7 +1191,7 @@ const giveTests = (t: Target, lane: Extract<Lane, { _tag: "GiveTests" }>) =>
 const WRITER_ASKS = 2;
 
 /** The branch the rule changes' PR is opened from. */
-const rulesBranchOf = (t: Target): string => `${t.config.prefix}cirak-${t.issue}-rules`;
+const rulesBranchOf = (t: OnBranch): string => `${t.branch}-rules`;
 
 /** The rule changes, one line each with its why. */
 const changeLines = (changes: ReadonlyArray<ExamChange>): string => changes.map((c) => `- ${c.path}: ${c.change} (why: ${c.why})`).join("\n");
@@ -1194,7 +1213,7 @@ const filesOf = (t: Target, sha: string, files: ReadonlyArray<string>) =>
  * main's tip as a second parent, so the branch only moves forward and always holds main. So is a new plan's first
  * version, on the branch an earlier plan left on origin. The files always start from main's.
  */
-const writeExam = (t: Target, lane: Extract<Lane, { _tag: "Exam" }>, issue: Ticket, decisions: ReturnType<typeof decisionsOf>, guard: Guard) =>
+const writeExam = (t: OnBranch, lane: Extract<Lane, { _tag: "Exam" }>, issue: Ticket, decisions: ReturnType<typeof decisionsOf>, guard: Guard) =>
   Effect.gen(function* () {
     const forge = yield* Forge;
     const tip = yield* tryOr(() => {
@@ -1218,7 +1237,8 @@ const writeExam = (t: Target, lane: Extract<Lane, { _tag: "Exam" }>, issue: Tick
       const before = redo === null ? fetchRules(t.root, t.issue, branch) : redo.sha;
       return commitFiles(t.root, tip, files, `Rule changes for #${t.issue}\n\n${changeLines(lane.changes)}`, before === null ? [tip] : [before, tip]);
     });
-    yield* orKeepHere(t, sha, guarded(guard));
+    // The lane's ref already holds the work a lane continues, which its first build needs; the writer can write these again.
+    yield* lane.brief.continues ? guarded(guard) : orKeepHere(t, sha, guarded(guard));
     yield* tryOr(() => pushTo(t.root, branch, sha));
     const into = yield* forge.defaultBranch(t.repo).pipe(Effect.mapError((e) => e.why));
     const look = forge.prFor(t.repo, branch).pipe(Effect.mapError((e) => e.why));
@@ -1321,7 +1341,7 @@ export const reviewExam = (t: Target, lane: Extract<Lane, { _tag: "ExamReview" }
  * start. When the last look finds other checks or another install there, the step starts over, which takes main in. Null:
  * GitHub's CI still runs.
  */
-const mergeExam = (t: Target, lane: Extract<Lane, { _tag: "ExamMerge" }>, events: ReadonlyArray<Event>, guard: Guard): Effect.Effect<Event | null, NotOurs, Store | Forge> =>
+const mergeExam = (t: OnBranch, lane: Extract<Lane, { _tag: "ExamMerge" }>, events: ReadonlyArray<Event>, guard: Guard): Effect.Effect<Event | null, NotOurs, Store | Forge> =>
   Effect.gen(function* () {
     const forge = yield* Forge;
     const pr = yield* forge.pr(t.repo, lane.pr).pipe(Effect.mapError((e) => e.why));
@@ -1409,7 +1429,7 @@ const heldOf = (brief: Brief, files: ReadonlyArray<string>, tests: Drafted["test
  * the owner. The commit is saved on the lane, and the build starts from it. In a split plan the later tasks' files are
  * taken off again in a second commit on top, so the first one stays in the lane's history with every test.
  */
-const writeTests = (t: Target, lane: Extract<Lane, { _tag: "Tests" }>, issue: Ticket, events: ReadonlyArray<Event>) =>
+const writeTests = (t: OnBranch, lane: Extract<Lane, { _tag: "Tests" }>, issue: Ticket, events: ReadonlyArray<Event>) =>
   Effect.gen(function* () {
     const base = yield* tryOr(() => {
       fetchBase(t.root);
@@ -1500,7 +1520,7 @@ const writeTests = (t: Target, lane: Extract<Lane, { _tag: "Tests" }>, issue: Ti
  * A surprise asks the owner. The commit goes on the lane, and the fix starts from it. A redo writes on top of the last
  * tests, and may write their files again.
  */
-const testFindings = (t: Target, lane: Extract<Lane, { _tag: "TestFindings" }>, issue: Ticket, events: ReadonlyArray<Event>) =>
+const testFindings = (t: OnBranch, lane: Extract<Lane, { _tag: "TestFindings" }>, issue: Ticket, events: ReadonlyArray<Event>) =>
   Effect.gen(function* () {
     const fixing = lane.fixing;
     const home = homeOf(t, fixing.pr);
@@ -1624,7 +1644,7 @@ const mutateAt = (t: Target, lane: Extract<Lane, { _tag: "Mutate" }>, events: Re
  * Code commits the tests on the lane's head and checks each kills its mutant: green on the code as it is, and its
  * mutant no longer lives when Stryker runs it again.
  */
-const answerMutants = (t: Target, lane: Extract<Lane, { _tag: "AnswerMutants" }>, issue: Ticket, events: ReadonlyArray<Event>) =>
+const answerMutants = (t: OnBranch, lane: Extract<Lane, { _tag: "AnswerMutants" }>, issue: Ticket, events: ReadonlyArray<Event>) =>
   Effect.gen(function* () {
     const box = yield* tryOr(() => boxAt(t, lane.sha, lane.brief.tasks));
     const cwd = yield* tryOr(() => workspace(t.root, t.repo, t.issue, "AnswerMutants", { _tag: "Lane", home: homeOf(t, lane.pr) }));
@@ -1685,18 +1705,28 @@ const answerMutants = (t: Target, lane: Extract<Lane, { _tag: "AnswerMutants" }>
 
 /**
  * Puts the reviewed lane on origin and opens its PR, with the builder's summary and every deviation. A PR already open
- * from the branch (a retried Publish) is taken, not opened twice.
+ * from the branch (a retried Publish, or the PR of the work this lane continues) is taken, not opened twice; the latter
+ * gets the new text, if a build gave one. When someone pushed to that branch meanwhile, the lane stops and says so, and nothing is pushed.
  */
-const publish = (t: Target, kept: Kept, lane: Extract<Lane, { _tag: "Publish" }>, guard: Guard) =>
+const publish = (t: OnBranch, kept: Kept, lane: Extract<Lane, { _tag: "Publish" }>, guard: Guard) =>
   Effect.gen(function* () {
     const forge = yield* Forge;
     const home = homeOf(t, null);
     const head = yield* tryOr(() => tipOf(t.root, home));
     if (head !== lane.sha) return { _tag: "Stuck", reason: `the lane moved to ${short(head)} after its review at ${short(lane.sha)}. Resume with --recheck.` } satisfies Event;
     yield* guarded(guard);
-    yield* tryOr(() => publishLane(t.root, home, lane.sha));
+    const pushed = yield* tryOr(() => publishLane(t.root, home, lane.sha)).pipe(Effect.result);
+    if (pushed._tag === "Failure") {
+      const theirs = lane.brief.continues ? yield* tryOr(() => pushedMeanwhile(t.root, t.issue, home.branch, lane.sha)).pipe(Effect.orElseSucceed(() => null)) : null;
+      if (theirs === null) return yield* Effect.fail(pushed.failure);
+      return {
+        _tag: "Stuck",
+        reason: `someone pushed to ${home.branch} while this lane worked, and code never overwrites their commits. The lane's work is saved on this machine at ${laneRef(t.issue)}, and theirs is at ${theirs}. Merge theirs into the lane's ref, then resume with --recheck.`,
+      } satisfies Event;
+    }
     const built = kept.events.findLast((e) => e._tag === "Built");
     const summary = built?._tag === "Built" ? (built.summary ?? "") : "";
+    const body = prBodyOf({ summary, deviations: lane.brief.deviations, notes: lane.brief.notes ?? [] }, t.issue);
     const issue = yield* forge.issue(t.repo, t.issue).pipe(Effect.mapError((e) => e.why));
     const into = yield* forge.defaultBranch(t.repo).pipe(Effect.mapError((e) => e.why));
     const look = forge.prFor(t.repo, home.branch).pipe(Effect.mapError((e) => e.why));
@@ -1711,7 +1741,7 @@ const publish = (t: Target, kept: Kept, lane: Extract<Lane, { _tag: "Publish" }>
             found !== null
               ? Effect.succeed(found)
               : forge
-                  .openPr(t.repo, { title: issue.title, head: home.branch, base: into, body: prBodyOf({ summary, deviations: lane.brief.deviations, notes: lane.brief.notes ?? [] }, t.issue) })
+                  .openPr(t.repo, { title: issue.title, head: home.branch, base: into, body })
                   .pipe(Effect.mapError((e) => e.why)),
           ),
         ),
@@ -1720,6 +1750,10 @@ const publish = (t: Target, kept: Kept, lane: Extract<Lane, { _tag: "Publish" }>
       },
       guard,
     );
+    const { editPr } = forge;
+    // With nothing new built there is no summary, so the PR keeps the text that describes its work.
+    if (lane.brief.continues && summary !== "" && editPr)
+      yield* unlessTaken(t, () => editPr(t.repo, pr, body)).pipe(Effect.catch((e) => Effect.logWarning(`pushed the work, but could not rewrite PR #${pr}'s text: ${e.why}`)));
     yield* untilHeadIs(t, pr, lane.sha);
     return { _tag: "Published", pr } satisfies Event;
   }).pipe(orStuck((why) => `could not open the PR: ${why}. Fix it, then resume.`));
@@ -1993,27 +2027,95 @@ export const claim = (t: Target, id: string, takeOver: boolean, ttl = CODE_TTL) 
 const samePeople = (a: ReadonlyArray<string>, b: ReadonlyArray<string>) =>
   a.every((login) => b.some(sameLogin(login))) && b.every((login) => a.some(sameLogin(login)));
 
-/** What a start may take over. */
+/** What a start may take over, and what it does with work already on GitHub. */
 type Take = {
   /** `--take-over`: the lane, from an operator on this machine that is gone. */
   readonly operator: boolean;
   /** `--take-issue`: the logins to take the issue from, without "@". null: no take-over. */
   readonly issue: ReadonlyArray<string> | null;
+  /** `--fresh`, or the branch of `--continue`: only for a new lane. Missing: not chosen yet. */
+  readonly work?: "fresh" | { readonly continue: string };
 };
+
+/** The `cirak operator` command that starts issue `n`'s lane with `take`, to copy into a shell. Pure. */
+const operatorCommand = (n: number, { operator, issue, work }: Take): string =>
+  [
+    `cirak operator --issue ${n}`,
+    ...(operator ? ["--take-over"] : []),
+    ...(issue?.length ? [`--take-issue ${issue.join(",")}`] : []),
+    ...(work === undefined ? [] : work === "fresh" ? ["--fresh"] : [`--continue ${shellWord(work.continue)}`]),
+  ].join(" ");
+
+/** `text` as one shell word. A branch name may hold characters the shell would run. Pure. */
+const shellWord = (text: string): string => (/^[\w./-]+$/.test(text) ? text : `'${text.replaceAll("'", "'\\''")}'`);
+
+/** Refuses a start in one line: GitHub's reason may hold line breaks. */
+const noStart = (t: Target, why: string) => refuse(`${notStarted(t)}: ${why}`.replace(/\s+/g, " "));
+
+/** What a new lane's start chose: what `Started` keeps, or null when there was nothing to choose. */
+type Chosen = Omit<Extract<Event, { _tag: "Started" }>, "_tag"> | null;
+
+/**
+ * The branch a new lane gets, or null for the issue's first name (`branchOf`), when GitHub has no branch of an earlier
+ * lane on the issue. Changes nothing but the fetch of the branch to continue from. Refused when GitHub cannot list the
+ * branches, when there is a work branch and `take.work` does not say what to do with it (the refusal names each one with
+ * its open PR, and gives the commands), and when the branch to continue from is not one of them.
+ */
+const chooseBranch = (t: Target, take: Take): Effect.Effect<Chosen, StoreError, Forge> =>
+  Effect.gen(function* () {
+    const forge = yield* Forge;
+    const orStop = <A>(doing: string, call: Effect.Effect<A, ForgeError>) =>
+      call.pipe(Effect.catch((e) => noStart(t, `could not ${doing}: ${e.why}`)));
+    const all = forge.branches ? yield* orStop("list the repo's branches", forge.branches(t.repo)) : [];
+    const earlier = all.flatMap(({ name }) => {
+      const is = laneBranch(name, t.issue);
+      return is === null ? [] : [{ name, ...is }];
+    });
+    const work = earlier.filter((b) => !b.rules);
+    if (typeof take.work === "object") {
+      const branch = take.work.continue;
+      if (!work.some(({ name }) => name === branch))
+        return yield* noStart(
+          t,
+          `${branch} is not a branch on GitHub with work on this issue. ${
+            work.length > 0
+              ? `The ones to continue from: ${work.map(({ name }) => name).join(", ")}`
+              : `There is none, so start without --continue: ${operatorCommand(t.issue, { operator: take.operator, issue: take.issue })}`
+          }`,
+        );
+      const pr = yield* orStop(`read the open PR of ${branch}`, forge.prFor(t.repo, branch));
+      // The commit fetched, not the one listed: a push may have come between.
+      const sha = yield* gitOr(() => fetchWork(t.root, t.issue, branch)).pipe(Effect.catch((e) => noStart(t, e.why)));
+      return { branch, from: { sha, pr } };
+    }
+    if (earlier.length === 0) return null;
+    if (work.length > 0 && take.work === undefined) {
+      const named = yield* Effect.forEach(work, ({ name }) =>
+        orStop(`read the open PR of ${name}`, forge.prFor(t.repo, name)).pipe(Effect.map((pr) => `${name} (${pr === null ? "no open PR" : `open PR #${pr}`})`)),
+      );
+      const goOn = work.map(({ name }) => `To continue from ${name}: \`${operatorCommand(t.issue, { ...take, work: { continue: name } })}\`.`);
+      return yield* noStart(
+        t,
+        `it already has work on GitHub: ${named.join(", ")}. The owner chooses. ${goOn.join(" ")} To start fresh and leave that work as it is: \`${operatorCommand(t.issue, { ...take, work: "fresh" })}\``,
+      );
+    }
+    return { branch: `${branchOf(t)}-${Math.max(...earlier.map((b) => b.lane)) + 1}` };
+  });
 
 /**
  * Claims the issue on GitHub for the signed-in user, by its assignee, so two people never run one issue. Succeeds only
  * once a read shows that user as the only assignee; every other end is a refusal in one line, which says so when the
  * user's own new assignment may be left on the issue. `take.issue`: the people the owner takes it from. Refused, with
  * nothing changed, unless the others assigned are exactly those. They are removed only after the comment that says so
- * is posted. Answers that user's login: a local step that fails after this says who may still be assigned (`afterClaim`).
+ * is posted. `choose` runs once the right people are named and before anything is written, so its refusal changes nothing.
+ * Answers what it chose, and that user's login: a local step that fails after this says who may still be assigned
+ * (`afterClaim`).
  */
-const claimIssue = (t: Target, take: Take) =>
+const claimIssue = <A>(t: Target, take: Take, choose: Effect.Effect<A, StoreError, Forge>) =>
   Effect.gen(function* () {
     const forge = yield* Forge;
     const { assignees, assign, unassign } = forge;
-    // GitHub's reason may hold line breaks; a refusal is one line.
-    const stop = (why: string) => refuse(`did not start a lane on issue #${t.issue}: ${why}`.replace(/\s+/g, " "));
+    const stop = (why: string) => noStart(t, why);
     if (!assignees || !assign || !unassign) return yield* stop("this GitHub service cannot read or change assignees");
     const orStop = <A>(doing: string, call: Effect.Effect<A, ForgeError>) =>
       call.pipe(Effect.catch((e) => stop(`could not ${doing}: ${e.why}`)));
@@ -2025,15 +2127,17 @@ const claimIssue = (t: Target, take: Take) =>
     const others = before.filter((login) => !isMe(login));
     if (!samePeople(others, take.issue ?? [])) {
       // `--take-over` is kept, or its lock would refuse the printed command.
-      const again = `cirak operator --issue ${t.issue}${take.operator ? " --take-over" : ""}`;
+      const again = (issue: Take["issue"]) => operatorCommand(t.issue, { ...take, issue });
       const named = take.issue === null ? "" : `, not to exactly ${namesOf(take.issue)}`;
       return yield* stop(
         others.length === 0
-          ? `nobody else is assigned to it on GitHub any more. Start without --take-issue: ${again}`
-          : `it is assigned to ${namesOf(others)} on GitHub${named}. Only if the owner wants to take it from them: ${again} --take-issue ${others.join(",")}`,
+          ? `nobody else is assigned to it on GitHub any more. Start without --take-issue: ${again(null)}`
+          : `it is assigned to ${namesOf(others)} on GitHub${named}. Only if the owner wants to take it from them: ${again(others)}`,
       );
     }
-    if (mine && others.length === 0) return me;
+    const chosen = yield* choose;
+    const claimed = { me, chosen };
+    if (mine && others.length === 0) return claimed;
 
     const maybeLeft = `@${me} may still be assigned to it`;
     /** Refuses, after it removes the assignment this start added; one that was there before stays. */
@@ -2060,7 +2164,7 @@ const claimIssue = (t: Target, take: Take) =>
     if (late.length > 0) return yield* undo(`${namesOf(late)} was assigned at the same time. Look at who has it, then start again`);
     if (!after.some(isMe))
       return yield* undo(`GitHub did not accept the assignment to @${me}, most likely because that account has no write access to the repo`);
-    if (others.length === 0) return me;
+    if (others.length === 0) return claimed;
 
     yield* forge
       .comment(t.repo, t.issue, `${OWN_COMMENT}@${me} took this issue over from ${namesOf(others)}.`)
@@ -2072,7 +2176,7 @@ const claimIssue = (t: Target, take: Take) =>
     const last = yield* orStay("read the assignees back after the take-over", assignees(t.repo, t.issue));
     if (last.length !== 1 || !last.every(isMe))
       return yield* stop(`after the take-over it is assigned to ${last.length === 0 ? "nobody" : namesOf(last)}, not to @${me} alone`);
-    return me;
+    return claimed;
   });
 
 /**
@@ -2084,30 +2188,43 @@ const afterClaim = <A, R>(me: string, failed: string, local: Effect.Effect<A, St
   local.pipe(Effect.catch((e) => refuse(`${failed}, and @${me} may still be assigned to it: ${e.why}`.replace(/\s+/g, " "))));
 
 const notStarted = (t: Target) => `did not start a lane on issue #${t.issue}`;
+const startedBut = (t: Target, but: string) => `started a new lane on issue #${t.issue}, at triage, but ${but}`;
+
+/** Keeps what the start chose as the new lane's first event, then puts the commits it continues from on the lane's ref. */
+const keepChosen = (t: Target, me: string, kept: Kept, chosen: NonNullable<Chosen>, failed: string) =>
+  Effect.gen(function* () {
+    yield* afterClaim(me, failed, move(t, kept, { _tag: "Started", ...chosen }));
+    // Only after the event: of two starts at once, the one the ledger refused must not move the other's ref.
+    const { from } = chosen;
+    if (from) yield* afterClaim(me, startedBut(t, "could not save the commits it continues from"), gitOr(() => keepHere(t.root, t.issue, from.sha)));
+  });
 
 /**
  * Starts a new lane, for the operator `id`, on an issue whose last lane was closed with `--keep-issue`. The closed
  * lane's events stay in the issue's history, and its saved commits move to a ref of their own. Refused before
  * `Restarted` is kept, the lane is still Closed. The lock comes last, and is taken also from the closed lane's operator,
  * which may still hold it: of two starts at once, the ledger refuses one before it can take the other's lock. When only
- * the lock fails, the new lane is there, and the refusal says so.
+ * the lock fails, the new lane is there, and the refusal says so. The lane's own branch is kept after `Restarted`, which
+ * ends the events before it; when that fails, the next start asks again.
  */
 const restart = (t: Target, id: string, kept: Kept, take: Take) =>
   Effect.gen(function* () {
-    const me = yield* claimIssue(t, take);
+    const { me, chosen } = yield* claimIssue(t, take, chooseBranch(t, take));
     const begin = Effect.gen(function* () {
       const k = (yield* (yield* Store).history(t.repo, t.issue)).filter((e) => e._tag === "Restarted").length + 1;
       const saved = yield* gitOr(() => keepClosed(t.root, t.issue, k)).pipe(
         Effect.catch((e) => refuse(`could not keep the closed lane's commits: ${e.why}`)),
       );
-      yield* move(t, kept, { _tag: "Restarted" }, saved && `The closed lane's commits are kept at \`${saved.ref}\`, on the machine it ran on.`);
+      const begun = yield* move(t, kept, { _tag: "Restarted" }, saved && `The closed lane's commits are kept at \`${saved.ref}\`, on the machine it ran on.`);
       if (saved)
         yield* gitOr(() => dropLane(t.root, t.issue, saved.sha)).pipe(
           Effect.catch((e) => Effect.logWarning(`started a new lane, but could not remove the closed lane's ref ${laneRef(t.issue)}: ${e.why}`)),
         );
+      return begun;
     });
-    yield* afterClaim(me, notStarted(t), begin);
-    yield* afterClaim(me, `started a new lane on issue #${t.issue}, at triage, but could not take its lock`, claim(t, id, true));
+    const begun = yield* afterClaim(me, notStarted(t), begin);
+    if (chosen !== null) yield* keepChosen(t, me, begun, chosen, startedBut(t, "could not keep its branch"));
+    yield* afterClaim(me, startedBut(t, "could not take its lock"), claim(t, id, true));
   });
 
 /**
@@ -2115,7 +2232,8 @@ const restart = (t: Target, id: string, kept: Kept, take: Take) =>
  * the lock as it was. The lock is looked at before that, so a lane another operator holds changes nothing on GitHub.
  * `id` null: started by hand. Then only the issue is claimed, and only when the lane has no steps yet. A lane closed
  * with `--keep-issue` starts over, but only for an operator (`restart`). Any other lane that has ended stays so and
- * claims no issue: its assignee is history. A refusal's `why` is the one line shown.
+ * claims no issue: its assignee is history. A new lane first settles its branch (`chooseBranch`), and keeps it before the
+ * lock is taken, so of two starts at once the ledger refuses one. A refusal's `why` is the one line shown.
  */
 export const start = (
   t: Target,
@@ -2127,11 +2245,18 @@ export const start = (
     const { lane, events } = kept;
     if (id !== null && lane._tag === "Closed" && lane.keepIssue) return yield* restart(t, id, kept, take);
     const ended = lane._tag === "Done" || lane._tag === "Closed";
+    const begins = events.length === 0;
+    if (!begins && take.work !== undefined) {
+      const { work: _, ...rest } = take;
+      return yield* noStart(t, `it already has one here, at ${lane._tag}, and --fresh and --continue are only for a new lane. Run it without them: ${operatorCommand(t.issue, rest)}`);
+    }
     if (id !== null) yield* claimable(t, id, take.operator);
-    const me = !ended && (id !== null || events.length === 0) ? yield* claimIssue(t, take) : null;
+    const claimed = !ended && (id !== null || begins) ? yield* claimIssue(t, take, begins ? chooseBranch(t, take) : Effect.succeed(null)) : null;
+    const chosen = claimed?.chosen ?? null;
+    if (claimed !== null && chosen !== null) yield* keepChosen(t, claimed.me, kept, chosen, notStarted(t));
     if (id === null) return;
     const lock = claim(t, id, take.operator);
-    yield* me === null ? lock : afterClaim(me, notStarted(t), lock);
+    yield* claimed === null ? lock : afterClaim(claimed.me, chosen === null ? notStarted(t) : startedBut(t, "could not take its lock"), lock);
   });
 
 /** Lets the lane go, if `id` holds it. */
@@ -2253,8 +2378,26 @@ export const record = (t: Target, step: string, event: Event) =>
 
 const gitOr = <A>(f: () => A) => Effect.try({ try: f, catch: (e) => new StoreError({ why: e instanceof Error ? e.message : String(e) }) });
 
-/** The lane's branch on origin: Publish pushes the reviewed work here, and opens the PR from it. */
-export const branchOf = (t: Target): string => `${t.config.prefix}cirak-${t.issue}`;
+/**
+ * The lane's branch on origin: Publish pushes the reviewed work here, and opens the PR from it. `events`: the lane's own.
+ * It is the one its start kept (Started), else the issue's first name.
+ */
+export const branchOf = (t: Target, events: ReadonlyArray<Event> = []): string => {
+  const started = events.find((e) => e._tag === "Started");
+  return started?._tag === "Started" ? started.branch : `${t.config.prefix}cirak-${t.issue}`;
+};
+
+const onBranch = (t: Target, events: ReadonlyArray<Event>): OnBranch => ({ ...t, branch: branchOf(t, events) });
+
+/**
+ * Which of issue `n`'s lanes the branch `name` is from, or null when it is not one of the issue's: `cirak-<n>` is lane 1,
+ * and `cirak-<n>-<k>` is lane k. `rules`: the branch of its rule changes (`rulesBranchOf`), which holds no work. Any text
+ * may come before, since the prefix can come from each person's own settings. Pure.
+ */
+const laneBranch = (name: string, n: number): { readonly lane: number; readonly rules: boolean } | null => {
+  const [, issue, lane, rules] = /cirak-(\d+)(?:-(\d+))?(-rules)?$/.exec(name) ?? [];
+  return issue === String(n) ? { lane: Number(lane ?? 1), rules: rules !== undefined } : null;
+};
 
 /** One open issue çırak works on, as GitHub shows it. */
 export type WhoRow = {
@@ -2283,12 +2426,16 @@ const openLanes = (issues: ReadonlyArray<OpenIssue>): ReadonlyArray<OpenIssue & 
   });
 
 /**
- * Issue `n`'s own PR, else its rule changes' PR. Any text may come before `cirak-<n>` (see `branchOf` and
- * `rulesBranchOf`): the prefix can come from each person's own settings. A fork's branch is ignored: anyone names those.
+ * The PR of issue `n`'s newest lane that has one: its own, else its rule changes' (`laneBranch`). A fork's branch is
+ * ignored: anyone names those.
  */
 const prOfIssue = (prs: ReadonlyArray<OpenPr>, n: number): WhoRow["pr"] => {
-  const from = (end: string) => prs.find((pr) => pr.own && pr.branch.endsWith(end));
-  const pr = from(`cirak-${n}`) ?? from(`cirak-${n}-rules`);
+  const [pr] = prs
+    .flatMap((pr) => {
+      const is = pr.own ? laneBranch(pr.branch, n) : null;
+      return is === null ? [] : [{ ...pr, ...is }];
+    })
+    .sort((a, b) => b.lane - a.lane || Number(a.rules) - Number(b.rules));
   return pr ? { number: pr.number, url: pr.url } : null;
 };
 
@@ -2319,7 +2466,7 @@ export const who = (repo: Repo): Effect.Effect<ReadonlyArray<WhoRow>, ForgeError
  * Saves the copy's HEAD on the lane, for the agent that made it. Refused for a copy that is not the project's own
  * worktree: its commits are elsewhere.
  */
-const saveFrom = (t: Target, at: string, pr: number | null) =>
+const saveFrom = (t: OnBranch, at: string, pr: number | null) =>
   Effect.gen(function* () {
     const head = yield* gitOr(() => headOf(at));
     if (!(yield* gitOr(() => inProject(t.root, head))))
@@ -2337,12 +2484,15 @@ const touchedIn = (at: string, from: string, events: ReadonlyArray<Event>) =>
     return first === undefined ? {} : { touched: { files: [first, ...rest] as const, from } };
   });
 
+const MERGE_MAIN = "the default branch is not merged in yet: run `git merge refs/cirak/base`, resolve, commit, then again";
+
 /**
  * A builder is done: code saves its copy's commits on the lane, on this machine. After a split plan's last task, or a
  * plan built as one, it keeps Built with the report's summary, for the PR that Publish opens once checks and review
  * pass; after an earlier task it keeps TaskBuilt, and the next task's builder starts from the lane. `at` is the
  * builder's copy. With nothing new committed, the first task asks the owner (BuiltNothing); a later one counts as built
- * by the tasks before it, and its checks and review still judge it.
+ * by the tasks before it, and its checks and review still judge it. The first task of a lane that continues existing work
+ * is refused until the default branch is merged in; that merge alone is nothing new, but it is saved.
  */
 export const built = (t: Target, at: string, report: Report) =>
   Effect.gen(function* () {
@@ -2359,15 +2509,22 @@ export const built = (t: Target, at: string, report: Report) =>
       return move(t, kept, event).pipe(Effect.map((after) => after.lane));
     };
     let touched: Effect.Success<ReturnType<typeof touchedIn>> = {};
-    if (lane.task === 0 && lane.brief.tests === null) {
+    if (lane.task === 0 && lane.brief.tests === null && !lane.brief.continues) {
       // No test writer ran, so there is no file of its to change.
       if ((yield* gitOr(() => aheadOfBase(at))) === 0) return yield* refuse("nothing is committed on top of the default branch");
     } else {
-      const tip = yield* gitOr(() => tipOf(t.root, homeOf(t, null)));
-      const what = lane.task === 0 ? "the tests' commit" : "the lane's latest commits";
+      const tip = yield* gitOr(() => tipOf(t.root, homeOf(onBranch(t, kept.events), null)));
+      const first = lane.task === 0 ? lane.brief.continues : undefined;
+      const what = lane.task > 0 ? "the lane's latest commits" : first ? `the commits of ${first.branch}` : "the tests' commit";
       if (!(yield* gitOr(() => contains(at, tip)))) return yield* refuse(`your copy does not have ${what} (${short(tip)}): start from \`cirak workspace\``);
+      if (first) {
+        yield* gitOr(() => fetchBase(at));
+        if (!(yield* gitOr(() => hasFetchedMain(at)))) return yield* refuse(MERGE_MAIN);
+      }
+      const head = yield* gitOr(() => headOf(at));
       // Nothing new on top: what the task asks is already built.
-      if ((yield* gitOr(() => headOf(at))) === tip) {
+      if (head === tip || (first && !(yield* gitOr(() => addsWork(at, tip))))) {
+        if (head !== tip) yield* saveFrom(onBranch(t, kept.events), at, null);
         const says = report.summary || `nothing is committed on top of ${what}`;
         // The first task: nothing was built at all, so the lane asks the owner whether to go on (tea's no_change).
         if (lane.task === 0) return (yield* move(t, kept, { _tag: "BuiltNothing", says })).lane;
@@ -2376,7 +2533,7 @@ export const built = (t: Target, at: string, report: Report) =>
       }
       touched = yield* touchedIn(at, tip, kept.events);
     }
-    yield* saveFrom(t, at, null);
+    yield* saveFrom(onBranch(t, kept.events), at, null);
     return yield* keepBuilt(report, touched);
   });
 
@@ -2393,7 +2550,7 @@ export const fixed = (t: Target, at: string, report: Report) =>
     if (lane._tag !== "Fix") return yield* refuse(`the lane is at ${lane._tag}, not Fix`);
     const dirty = yield* gitOr(() => uncommitted(at));
     if (dirty.length > 0) return yield* refuse(`commit your changes first:\n${dirty.join("\n")}`);
-    const tip = yield* gitOr(() => tipOf(t.root, homeOf(t, lane.pr)));
+    const tip = yield* gitOr(() => tipOf(t.root, homeOf(onBranch(t, kept.events), lane.pr)));
     const head = yield* gitOr(() => headOf(at));
     // After the owner cut the scope, or code put the test writer's files back, what is left may already be done.
     const mayBeDone = lane.cut === true || lane.problem.from === "owner";
@@ -2403,9 +2560,9 @@ export const fixed = (t: Target, at: string, report: Report) =>
         `your copy does not have the lane's head ${short(tip)}: run \`git rebase ${laneRef(t.issue)}\`, then again`,
       );
     if (lane.problem.from === "main" && !(yield* gitOr(() => hasFetchedMain(at))))
-      return yield* refuse("the default branch is not merged in yet: run `git merge refs/cirak/base`, resolve, commit, then again");
+      return yield* refuse(MERGE_MAIN);
     const touched = yield* touchedIn(at, tip, kept.events);
-    yield* saveFrom(t, at, lane.pr);
+    yield* saveFrom(onBranch(t, kept.events), at, lane.pr);
     return (yield* move(t, kept, { _tag: "Fixed", summary: report.summary, ...said(report), ...touched })).lane;
   });
 

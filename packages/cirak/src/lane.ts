@@ -50,6 +50,10 @@
  *
  * Any step can end Parked (a person must look) or Closed (triage found nothing to do, or the owner closed it). A lane
  * the owner closed with the issue kept open can start over from Triage (Restarted); every other Closed is final.
+ *
+ * A start that had other lanes' branches to look at keeps the new lane's own branch first, at Triage (Started). A lane
+ * without it has the issue's first name (work.ts, `branchOf`). One that continues from a branch's commits (`continues`)
+ * has no test writer before its first build, which starts from them: the builder adds the missing tests.
  */
 import { Schema } from "effect";
 import { type Criteria, Criterion, CriterionId, criteriaOf, type Judged, nextOf, withFound } from "./criteria.ts";
@@ -369,9 +373,21 @@ export const Event = Schema.Union([
   Schema.TaggedStruct("ClosedByOwner", { why: Text, keepIssue: Schema.optionalKey(Schema.Boolean) }),
   /** The owner started a new lane on an issue whose last lane was closed with `keepIssue`. Only `start` (work.ts) keeps it. */
   Schema.TaggedStruct("Restarted", {}),
+  /**
+   * The lane's branch, chosen at its start because GitHub has branches of earlier lanes on the issue. Only `start`
+   * (work.ts) keeps it, before any other step. `from`: the commit the lane continues from, and that branch's open PR;
+   * missing: the lane starts fresh.
+   */
+  Schema.TaggedStruct("Started", {
+    branch: Text,
+    from: Schema.optionalKey(Schema.Struct({ sha: Sha, pr: Schema.NullOr(Pr) })),
+  }),
 ]);
 export type Event = typeof Event.Type;
 export type EventTag = Event["_tag"];
+
+/** The unmerged work a lane continues: the branch, its last commit at the start, and the PR that was open from it. */
+export type Continued = { readonly branch: string; readonly sha: string; readonly pr: number | null };
 
 /**
  * What a lane carries once triage and the plan are done. `deviations`: where the builders and fixers left the plan,
@@ -404,6 +420,8 @@ export type Brief = {
   readonly tests: { readonly sha: string; readonly files: ReadonlyArray<string> } | null;
   /** The issue is small: no test writer and no mutation step; the builder and fixer write the tests. */
   readonly small?: true;
+  /** The work the lane continues, which its first build starts from. Missing: it starts from the default branch. */
+  readonly continues?: Continued;
 };
 
 /** Times the rule changes may go back to their writer before a person looks. */
@@ -480,9 +498,10 @@ export type QA = { readonly question: string; readonly answer: string };
 
 export type Lane =
   /** `answers`: what the owner already answered for triage, oldest first. */
-  | { readonly _tag: "Triage"; readonly answers: ReadonlyArray<QA> }
-  | { readonly _tag: "AwaitAnswer"; readonly question: string; readonly options: ReadonlyArray<string>; readonly answers: ReadonlyArray<QA> }
-  | { readonly _tag: "Plan"; readonly criteria: Criteria; readonly nextCriterionId: number; readonly note: string | null }
+  /** `started`: its branch was chosen at the start (Started), which is taken only once. `continues`, here and on to the plan's yes: as on the brief. */
+  | { readonly _tag: "Triage"; readonly answers: ReadonlyArray<QA>; readonly started?: true; readonly continues?: Continued }
+  | { readonly _tag: "AwaitAnswer"; readonly question: string; readonly options: ReadonlyArray<string>; readonly answers: ReadonlyArray<QA>; readonly continues?: Continued }
+  | { readonly _tag: "Plan"; readonly criteria: Criteria; readonly nextCriterionId: number; readonly note: string | null; readonly continues?: Continued }
   | {
       readonly _tag: "AwaitPlanOk";
       readonly nextCriterionId: number;
@@ -496,6 +515,7 @@ export type Lane =
       readonly pointers: ReadonlyArray<Pointer>;
       readonly jobs: ReadonlyArray<Job>;
       readonly size?: Size;
+      readonly continues?: Continued;
     }
   /** The rule changes, written by a lean writer and landed in their own PR. `redo`: their PR, sent back with why. */
   | ({ readonly _tag: "Exam"; readonly redo: { readonly note: string; readonly pr: number; readonly sha: string } | null } & Examining)
@@ -606,9 +626,9 @@ type Touching = { readonly files: ReadonlyArray<string>; readonly from: string; 
 /** What a lane carries through the rule changes: the brief, the changes, and how many times they went back. */
 type Examining = { readonly brief: Brief; readonly changes: ReadonlyArray<ExamChange>; readonly tries: number };
 
-/** After the plan's yes, or once the rule changes are on main: the tests first, or the build. */
+/** After the plan's yes, or once the rule changes are on main: the tests first, or the build. Work a lane continues is built on at once. */
 const toWork = (brief: Brief, rules: Rules): Lane =>
-  rules.testsFirst && !brief.small && brief.properties.length > 0 ? { _tag: "Tests", brief, redo: null } : { _tag: "Build", brief, task: 0 };
+  rules.testsFirst && !brief.small && !brief.continues && brief.properties.length > 0 ? { _tag: "Tests", brief, redo: null } : { _tag: "Build", brief, task: 0 };
 
 type HeldTests = NonNullable<Extract<Event, { _tag: "TestsWritten" }>["held"]>;
 
@@ -927,14 +947,18 @@ const transition = (lane: Lane, event: Event, rules: Rules, legacyFoundIds: bool
 
   switch (lane._tag) {
     case "Triage":
+      if (event._tag === "Started")
+        return lane.started || lane.answers.length > 0
+          ? refuse()
+          : { ...lane, started: true, ...(event.from && { continues: { branch: event.branch, sha: event.from.sha, pr: event.from.pr } }) };
       if (event._tag === "Triaged")
-        return { _tag: "Plan", criteria: criteriaOf(event.doneWhen), nextCriterionId: event.doneWhen.length + 1, note: null };
+        return { _tag: "Plan", criteria: criteriaOf(event.doneWhen), nextCriterionId: event.doneWhen.length + 1, note: null, ...(lane.continues && { continues: lane.continues }) };
       if (event._tag === "NotActionable") return { _tag: "Closed", reason: event.reason };
-      if (event._tag === "Asked") return { _tag: "AwaitAnswer", question: event.question, options: event.options ?? [], answers: lane.answers };
+      if (event._tag === "Asked") return { _tag: "AwaitAnswer", question: event.question, options: event.options ?? [], answers: lane.answers, ...(lane.continues && { continues: lane.continues }) };
       return refuse();
     case "AwaitAnswer":
       return event._tag === "Answered"
-        ? { _tag: "Triage", answers: [...lane.answers, { question: lane.question, answer: event.answer }] }
+        ? { _tag: "Triage", answers: [...lane.answers, { question: lane.question, answer: event.answer }], ...(lane.continues && { continues: lane.continues }) }
         : refuse();
     case "Plan":
       return event._tag === "Planned"
@@ -951,6 +975,7 @@ const transition = (lane: Lane, event: Event, rules: Rules, legacyFoundIds: bool
             jobs: event.jobs ?? [],
             ...(event.record !== undefined && { record: event.record }),
             ...(event.size && { size: event.size }),
+            ...(lane.continues && { continues: lane.continues }),
           }
         : refuse();
     case "AwaitPlanOk":
@@ -972,11 +997,12 @@ const transition = (lane: Lane, event: Event, rules: Rules, legacyFoundIds: bool
           tests: null,
           ...(lane.record !== undefined && { record: lane.record }),
           ...(small && { small: true }),
+          ...(lane.continues && { continues: lane.continues }),
         };
         return lane.exam.length > 0 ? { _tag: "Exam", brief, changes: lane.exam, tries: 0, redo: null } : toWork(brief, rules);
       }
       if (event._tag === "PlanChangesAsked")
-        return { _tag: "Plan", criteria: lane.criteria, nextCriterionId: lane.nextCriterionId, note: event.note };
+        return { _tag: "Plan", criteria: lane.criteria, nextCriterionId: lane.nextCriterionId, note: event.note, ...(lane.continues && { continues: lane.continues }) };
       return refuse();
     case "Exam":
       return event._tag === "ExamLanded"
@@ -991,7 +1017,13 @@ const transition = (lane: Lane, event: Event, rules: Rules, legacyFoundIds: bool
       if (event._tag === "ExamRedo") return examAgain(lane, event.note);
       if (event._tag === "ExamCut" && examCutProblem(lane.changes, event.drop) === null) return examCut(lane, event, rules);
       if (event._tag === "PlanChangesAsked")
-        return { _tag: "Plan", criteria: lane.brief.criteria, nextCriterionId: lane.brief.nextCriterionId, note: event.note };
+        return {
+          _tag: "Plan",
+          criteria: lane.brief.criteria,
+          nextCriterionId: lane.brief.nextCriterionId,
+          note: event.note,
+          ...(lane.brief.continues && { continues: lane.brief.continues }),
+        };
       return refuse();
     case "ExamMerge":
       if (event._tag === "ExamCaughtUp") return { ...lane, sha: event.sha };
@@ -1254,7 +1286,7 @@ export const personEvents = {
   Parked: ["Resumed", "MutantsLive", "WentOn", "TakenAsIs", "ScopeCut"],
 } as const satisfies Partial<Record<Step, ReadonlyArray<EventTag>>>;
 
-const OWNERS: ReadonlySet<EventTag> = new Set<EventTag>([...Object.values(personEvents).flat(), "ClosedByOwner", "Restarted"]);
+const OWNERS: ReadonlySet<EventTag> = new Set<EventTag>([...Object.values(personEvents).flat(), "ClosedByOwner", "Restarted", "Started"]);
 
 /** Whether the owner gave this event, so the time before it was spent waiting on them. A review's own ExamRedo is not theirs. Pure. */
 export const isOwners = (event: Event): boolean => (event._tag === "ExamRedo" ? event.owner === true : OWNERS.has(event._tag));

@@ -35,6 +35,7 @@ const endingFromEvents = (events: ReadonlyArray<Event>): Ending => {
       e._tag === "NotActionable" ||
       e._tag === "ClosedByOwner" ||
       e._tag === "Restarted" ||
+      e._tag === "Started" ||
       e._tag === "Stuck" ||
       e._tag === "Resumed",
   );
@@ -65,8 +66,8 @@ const endingFromTrail = (events: ReadonlyArray<Event>, trail: ReadonlyArray<Lane
 const MINUTE = 60_000;
 
 /**
- * The issue's minutes from its first event to its last. Time that ends in the owner's answer, or in their restart of a
- * closed lane, is waiting; the rest is work. Both null when there are no times.
+ * The issue's minutes from its first event to its last. Time that ends in the owner's answer, or in their start of a new
+ * lane after a closed one (Restarted, Started), is waiting; the rest is work. Both null when there are no times.
  */
 const minutesOf = ({ events, at }: LaneFacts): { readonly workedMinutes: number | null; readonly waitedMinutes: number | null } => {
   if (!at?.length) return { workedMinutes: null, waitedMinutes: null };

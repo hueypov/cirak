@@ -52,6 +52,8 @@ const github = async (input: string | URL | Request, init?: RequestInit): Promis
       return json(200, { login: "ada", id: 1 });
     case "GET /repos/acme/web":
       return json(200, { full_name: "acme/web", default_branch: "main" });
+    case "GET /repos/acme/web/branches":
+      return json(200, []);
     case `GET ${at}`:
       return json(200, issue());
     case `GET ${at}/comments`:
