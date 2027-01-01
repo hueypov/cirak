@@ -24,6 +24,9 @@
  *                                            Refused unless the others assigned to it are exactly those
  *   cirak operator --issue N --fresh | --continue B  the answer a new lane needs when the issue has a work branch on GitHub:
  *                                            start fresh on a branch of its own, or continue from branch B
+ *   cirak share --issue N                    the owner's word to put the lane's saved commits on its branch on GitHub, with no PR.
+ *                                            Refused when no check named gitleaks exists or it fails, or someone else has the issue
+ *   cirak share --issue N --public           the same in a repo anyone can read; without the flag it only warns there
  *   cirak rate --issue N --finding K --as W  the owner's word on a finding of the last review: fix or noise
  *   cirak rules                              the rubric's rules, the owner's ratings, and which only advise
  *   cirak who                                who is working on what in this repo, read from GitHub alone (JSON)
@@ -53,6 +56,7 @@ import { Event } from "./lane.ts";
 import * as LeanLive from "./lean.ts";
 import * as StoreLive from "./store.ts";
 import { operatorBrief } from "./operator.ts";
+import { share as shareLane } from "./share.ts";
 import * as Work from "./work.ts";
 
 /** A mistake in how cirak was called: printed as one line, never as a stack. */
@@ -455,6 +459,24 @@ const operator = Command.make(
     }).pipe(Effect.provide(live)),
 );
 
+const share = Command.make(
+  "share",
+  {
+    repo: repoFlag,
+    issue: issueFlag,
+    publicOk: Flag.Boolean("public").pipe(
+      Flag.withDescription("the repo is public, and the owner agrees that anyone can then read the lane's unreviewed commits"),
+      Flag.withDefault(false),
+    ),
+  },
+  ({ repo, issue, publicOk }) =>
+    target(repo, issue).pipe(
+      Effect.flatMap((t) => shareLane(t, publicOk)),
+      Effect.flatMap(({ said }) => Console.log(said)),
+      Effect.provide(live),
+    ),
+);
+
 const report = Command.make("report", {}, () =>
   Effect.gen(function* () {
     yield* json(yield* Work.report(yield* withSettings(() => load(here()))));
@@ -502,6 +524,7 @@ export const command = Command.make("cirak").pipe(
     ci,
     config,
     operator,
+    share,
     work,
   ]),
 );

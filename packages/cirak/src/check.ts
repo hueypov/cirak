@@ -265,8 +265,8 @@ const runAt = (root: string, commit: string, checks: ReadonlyArray<Check>, confi
     return { _tag: "Passed", ...retriedOf(retried) };
   }, stop);
 
-/** Runs one check at `sha`, a commit in the project's git, with the repo's install first. */
-export const runCheck = (root: string, sha: string, check: Check, config: Config, stop?: AbortSignal): Promise<Run> => runAt(root, sha, [check], config, "own", stop);
+/** Runs one check at `sha`, a commit in the project's git, with the repo's install first, in the clean environment: what `cirak share` asks of each commit. */
+export const runCheck = (root: string, sha: string, check: Check, config: Config, stop?: AbortSignal): Promise<Run> => runAt(root, sha, [check], config, "clean", stop);
 
 /** The first check that is red on the default branch, or null, and the ones that needed a second run there. */
 export type OnMain = { readonly red: { readonly name: string; readonly output: string } | null } & Retried;

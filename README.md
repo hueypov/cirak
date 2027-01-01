@@ -32,6 +32,44 @@ who is assigned now. `--take-over` is something else: it replaces a dead operato
 `cirak close --keep-issue` removes your own assignment, so someone else can start. You can start again too:
 `cirak operator --issue N` then begins a new lane at triage, and keeps the closed lane's history and saved commits.
 
+### Continue from earlier work, or start fresh
+
+When a new lane would begin and the issue already has a work branch on GitHub, the start is refused before it assigns
+the issue or runs a model. The message names each branch with its open PR, and prints the command for each choice. This
+holds for a take-over, for a start after `cirak close --keep-issue`, and for a plain start:
+
+- `cirak operator --issue N --continue <branch>` begins at that branch's last commit. Triage and the plan see its commits,
+  no test writer runs before the first build, and the first builder merges the default branch in. Nothing from the other
+  machine is trusted: the lane runs its own checks and review, and only then pushes to the same branch. It uses the open
+  PR and replaces its text, or opens a PR when there is none. If someone pushed to the branch meanwhile, the lane stops
+  and says so.
+- `cirak operator --issue N --fresh` leaves the old branch and its PR as they are, and works on a branch of its own.
+
+Run the command as printed: it keeps `--take-issue` and `--take-over` when you gave them. With no work branch on GitHub,
+nothing is asked. If GitHub cannot list the branches, the start is refused. A lane that already has steps on your machine
+goes on as before, and takes neither flag.
+
+An issue's first lane works on `cirak-N`, after your branch prefix if you set one. A fresh lane takes `cirak-N-2`, or the
+next free number. Its rule changes get a branch that ends in `-rules`. `cirak who` shows the PR of the highest number.
+
+### Share work that has no PR yet
+
+A lane's commits stay on your machine until its checks and review pass. To let a teammate continue from them sooner, run
+`cirak share --issue N`, then hand the issue over. It pushes the lane's saved commits to its branch and opens no PR. Work
+a builder has not handed in yet is not included. çırak never shares by itself, and its guard refuses the command to a
+build or fix agent.
+
+- In a public repo, the first run pushes nothing. It warns that anyone could read the commits, and prints the command
+  with `--public`. A repo that GitHub does not describe counts as public.
+- The repo needs a check with `gitleaks` in its name or command. It runs on every commit to be published, each in its own
+  copy with its own install, so many commits take a while. If it fails on one, nothing is pushed.
+- It is refused once someone else has the issue, so share first and hand over after. It works on a lane closed with
+  `--keep-issue` while nobody else has the issue.
+- It is refused while the tests written first are not settled.
+- The push is never forced. If the branch has commits your lane does not, it is refused.
+
+### When someone else takes the issue
+
 A refused start leaves the issue as it was, or its message says who may still be assigned.
 
 A lane stops once someone else has taken its issue, with çırak or by assigning themselves on GitHub and removing you.
@@ -47,7 +85,7 @@ An issue that was merged once and is open again counts as open. For example:
   the first person does not stop their lane: take the issue over with `--take-issue`, or remove them on GitHub too.
 - Comments never count, only the assignee.
 - A build or fix agent is told to stop and never gets the command to take the issue back. Its guard also refuses
-  `cirak operator`: only you take an issue back.
+  `cirak operator` and `cirak share`: only you take an issue back or share a lane's work.
 - A stopped lane writes nothing to GitHub. A step that was already running keeps its result on your machine. A fix for an
   open PR is not pushed, and stays in the fixer's copy.
 - The lane stays at its step until you close it. `cirak close` then ends it on your machine only and leaves the issue

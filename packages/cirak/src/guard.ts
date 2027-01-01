@@ -8,8 +8,8 @@
 //     made in the copy cannot lead out of it;
 //   - no command talks to GitHub or the network by name: code pushes, opens
 //     and merges, the agent never does;
-//   - no command runs `cirak operator`: only the owner starts one, or takes an
-//     issue back with it;
+//   - no command runs `cirak operator` or `cirak share`: only the owner starts
+//     an operator, takes an issue back with it, or shares a lane's work;
 //   - no command writes outside the copy by its shape (a redirect, tee, rm,
 //     mv, cp), makes another working copy, or asks to leave a sandbox.
 //
@@ -142,24 +142,44 @@ const BEFORE = /^([{!]|if|then|elif|else|while|until|do|[A-Za-z_]\w*=.*)$/s;
 /** Is `word` the cirak program: by name, by path, or this repo's own `cirak/src/bin.ts`? */
 const isCirak = (word: string) => basename(word) === "cirak" || /(^|\/)src\/bin\.ts$/.test(word);
 
-/** Do these words, from the first on, run `cirak operator`? `input`: the here-documents they read. */
-const startsOperator = (words: readonly string[], input: readonly string[]): boolean => {
-  const [program = "", ...rest] = words;
-  if (isCirak(program)) return rest.filter((w, i) => !w.startsWith("-") && rest[i - 1] !== "--log-level")[0] === "operator";
-  if (program === "eval") return runsOperator(rest.join(" "));
-  if (!SHELLS.has(basename(program))) return false;
-  const flag = rest.findIndex((w) => /^-[a-z]*c[a-z]*$/.test(w));
-  const script = flag === -1 ? undefined : rest.slice(flag + 1).find((w) => !w.startsWith("-"));
-  return [...input, ...(script === undefined ? [] : [script])].some(runsOperator);
+/** The cirak commands only the owner runs, and what an agent is told when it runs one. */
+const OWNERS = {
+  operator: "Only the owner starts an operator or takes an issue back.",
+  share: "Only the owner shares a lane's work: that puts unreviewed commits on GitHub.",
+} as const;
+type Owners = keyof typeof OWNERS;
+const isOwners = (word: string | undefined): word is Owners => word !== undefined && Object.hasOwn(OWNERS, word);
+
+/** The first answer of `ask` over `items` that is not null, or null. */
+const firstOf = <A>(items: readonly A[], ask: (item: A, i: number) => Owners | null): Owners | null => {
+  for (const [i, item] of items.entries()) {
+    const got = ask(item, i);
+    if (got !== null) return got;
+  }
+  return null;
 };
 
-/** Does any command `line` runs start `cirak operator`? One that only names it, as a search or a commit message, does not. */
-const runsOperator = (line: string): boolean =>
-  ranBy(line).some(({ words, input }: Ran) => {
+/** Which of the owner's commands these words, from the first on, run, or null. `input`: the here-documents they read. */
+const ownersIn = (words: readonly string[], input: readonly string[]): Owners | null => {
+  const [program = "", ...rest] = words;
+  if (isCirak(program)) {
+    const command = rest.find((w, i) => !w.startsWith("-") && rest[i - 1] !== "--log-level");
+    return isOwners(command) ? command : null;
+  }
+  if (program === "eval") return ownersCommand(rest.join(" "));
+  if (!SHELLS.has(basename(program))) return null;
+  const flag = rest.findIndex((w) => /^-[a-z]*c[a-z]*$/.test(w));
+  const script = flag === -1 ? undefined : rest.slice(flag + 1).find((w) => !w.startsWith("-"));
+  return firstOf([...input, ...(script === undefined ? [] : [script])], ownersCommand);
+};
+
+/** Which of the owner's commands `line` runs, or null. One that only names it, as a search or a commit message, does not. */
+const ownersCommand = (line: string): Owners | null =>
+  firstOf(ranBy(line), ({ words, input }: Ran) => {
     const from = words.findIndex((w) => !BEFORE.test(w));
-    if (from === -1) return false;
+    if (from === -1) return null;
     const run = words.slice(from);
-    return RUNNERS.has(basename(run[0]!)) ? run.some((_, i) => startsOperator(run.slice(i), input)) : startsOperator(run, input);
+    return RUNNERS.has(basename(run[0]!)) ? firstOf(run, (_, i) => ownersIn(run.slice(i), input)) : ownersIn(run, input);
   });
 
 /** A command line cut into the commands it chains, each as its words. Quotes are not parsed: a quoted word keeps its quotes. */
@@ -240,8 +260,9 @@ export const refusal = (
   if (tool !== "Bash") return null;
   if (input.dangerouslyDisableSandbox === true) return "Every command runs in the sandbox here. Run it without asking to leave it.";
   const command = text(input.command) ?? "";
-  if (runsOperator(command))
-    return "Only the owner starts an operator or takes an issue back. Stop here: do not run `cirak operator` in any form, leave it to the owner, and end your turn.";
+  const owners = ownersCommand(command);
+  if (owners !== null)
+    return `${OWNERS[owners]} Stop here: do not run \`cirak ${owners}\` in any form, leave it to the owner, and end your turn.`;
   if (TALKS.test(command))
     return "This step has no network and no account. Do not call GitHub, push, fetch or reach the network: code saves your commits, pushes and opens the PR after you, from your report.";
 

@@ -51,11 +51,14 @@ export const fetchPr = (root: string, pr: number): string => fetchInto(root, `re
 export const fetchLane = (root: string, issue: number, branch: string): string =>
   fetchInto(root, `refs/heads/${branch}`, laneRef(issue));
 
+/** Has origin a branch of this name now. */
+const onOrigin = (root: string, branch: string): boolean => must(root, "ls-remote", "origin", `refs/heads/${branch}`) !== "";
+
 const rulesRef = (issue: number) => `refs/cirak/rules/${issue}`;
 
 /** The tip of the issue's rule branch on origin, kept at `refs/cirak/rules/<issue>`; null when origin has no such branch. */
 export const fetchRules = (root: string, issue: number, branch: string): string | null =>
-  must(root, "ls-remote", "origin", `refs/heads/${branch}`) === "" ? null : fetchInto(root, `refs/heads/${branch}`, rulesRef(issue));
+  onOrigin(root, branch) ? fetchInto(root, `refs/heads/${branch}`, rulesRef(issue)) : null;
 
 const workRef = (issue: number) => `refs/cirak/from/${issue}`;
 
@@ -70,8 +73,21 @@ export const pushedMeanwhile = (root: string, issue: number, branch: string, sha
   git(root, "merge-base", "--is-ancestor", fetchWork(root, issue, branch), sha).status === 0 ? null : workRef(issue);
 
 /**
+ * What a push of `sha` to origin's `branch` would publish: each commit that neither that branch nor the default branch
+ * has there now, oldest first. `diverged`: that branch has a commit `sha` does not hold, so the push would be refused.
+ */
+export const toPublish = (root: string, issue: number, branch: string, sha: string): { readonly commits: ReadonlyArray<string>; readonly diverged: boolean } => {
+  const there = onOrigin(root, branch) ? fetchWork(root, issue, branch) : null;
+  const known = [fetchBase(root), ...(there === null ? [] : [there])];
+  return {
+    commits: must(root, "rev-list", "--reverse", "--topo-order", sha, "--not", ...known).split("\n").filter(Boolean),
+    diverged: there !== null && git(root, "merge-base", "--is-ancestor", there, sha).status !== 0,
+  };
+};
+
+/**
  * Where a lane's commits live. Until its PR is opened they are only on this machine, at `refs/cirak/lane/<issue>`:
- * checks and review run there, and nothing reaches GitHub. Once `published`, the branch on origin leads, since a person
+ * checks and review run there, and nothing reaches GitHub but by `cirak share` (./share.ts). Once `published`, the branch on origin leads, since a person
  * may push to a PR; the ref follows it. The ref is the current lane's only: a closed lane's commits move to `closedRef`
  * when a new lane starts on its issue.
  */
@@ -90,7 +106,7 @@ const hasGit = (folder: string): boolean =>
  * The commit saved at the lane's ref; null when there is no such ref, or `root` is in no git project. Throws, naming the
  * ref, when it is there but gives no commit, or git cannot say.
  */
-const savedOf = (root: string, issue: number): string | null => {
+export const savedOf = (root: string, issue: number): string | null => {
   const ref = laneRef(issue);
   const read = git(root, "rev-parse", "--verify", "--quiet", `${ref}^{commit}`);
   if (read.status === 0) return read.stdout.trim();
