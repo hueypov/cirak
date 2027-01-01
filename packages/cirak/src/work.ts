@@ -1813,10 +1813,14 @@ const testFindings = (t: OnBranch, lane: Extract<Lane, { _tag: "TestFindings" }>
     const box = yield* tryOr(() => boxAt(t, base, fixing.brief.tasks));
     // Owner-redo files, plus any tests committed on the tip since that redo (an interrupted broken draft that was
     // pushed before TestsBroke was recorded): the writer may rewrite each, and the prompt shows their last text.
+    // A test moved or deleted since then is gone from the tip, so its old name is not offered.
     const since =
       redo === null
         ? []
-        : yield* tryOr(() => changedBetween(t.root, redo.sha, base).filter(includedBy(box.includes)));
+        : yield* tryOr(() => {
+            const changed = new Set(changedBetween(t.root, redo.sha, base));
+            return filesAt(t.root, base).filter((path) => changed.has(path)).filter(includedBy(box.includes));
+          });
     const rewrite = redo === null ? [] : [...new Set([...redo.files, ...since])];
     const open = redo === null ? box : { ...box, taken: box.taken.filter((path) => !rewrite.includes(path)) };
     const earlier =
