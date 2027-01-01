@@ -337,6 +337,7 @@ describe("lane", () => {
       expect(reviewing).toMatchObject({ _tag: "ExamReview", pr: 9, sha: A });
       expect(moverOf(reviewing)).toBe("code");
       expect(() => apply(reviewing, { _tag: "ExamReviewed", sha: B }, first)).toThrow();
+      expect(apply(reviewing, { _tag: "ExamCaughtUp", sha: B }, first)).toMatchObject({ _tag: "ExamReview", sha: B });
       const waiting = apply(reviewing, reviewed, first);
       expect(waiting).toMatchObject({ _tag: "AwaitExamOk", pr: 9, sha: A });
       expect(moverOf(waiting)).toBe("person");

@@ -270,7 +270,7 @@ export const commentOf = (event: Event, lane: Lane): string => {
           lane._tag === "Exam" ? "The writer writes the others again." : `No rule change is left. ${lane._tag === "Tests" ? "Writing a test for each property first." : "Building."}`
         }\n\n${dropListOf(event.drop)}`;
       case "ExamCaughtUp":
-        return `Took main into the rule changes at ${short(event.sha)}; the files the owner approved are unchanged.`;
+        return `Took main into the rule changes at ${short(event.sha)}; the rule files are unchanged.`;
       case "ExamMerged":
         return `Rule changes merged as ${short(event.sha)}. ${lane._tag === "Tests" ? "Writing a test for each property first." : "Building."}`;
       case "TestsWritten":
@@ -1145,10 +1145,7 @@ const runCode = (target: Target, kept: Kept, guard: Guard): Effect.Effect<CodeRa
       const named = pr.state === "open" ? yield* nameDraft(t, lane, pr.head, guard) : null;
       if (named !== null) return yield* move(t, kept, named);
       if (pr.head !== lane.sha) return yield* move(t, kept, { _tag: "HeadMoved", sha: pr.head });
-      const main = yield* tryOr(() => {
-        fetchBase(t.root);
-        return { tip: baseTip(t.root), tested: testedOn(t.root, lane.sha) };
-      });
+      const main = yield* mainFor(t, lane.sha);
       const read = yield* settingsAt(t, () => main.tip);
       if ("stop" in read) return yield* move(t, kept, read.stop);
       if (main.tested !== main.tip) return yield* move(t, kept, { _tag: "MainMoved" });
@@ -1320,12 +1317,40 @@ const writeExam = (t: OnBranch, lane: Extract<Lane, { _tag: "Exam" }>, issue: Ti
     return { _tag: "ExamLanded", pr, sha, files: [first!, ...rest] } satisfies Event;
   }).pipe(orStuck((why) => `could not land the rule changes: ${why}`));
 
+/** Fetches the default branch: its tip now, and the commit of it that `sha` was tested on. */
+const mainFor = (t: Target, sha: string) =>
+  tryOr(() => {
+    fetchBase(t.root);
+    return { tip: baseTip(t.root), tested: testedOn(t.root, sha) };
+  });
+
+/**
+ * Takes a default branch that moved on into the rule changes' PR. One that changed a rule file sends them back to their
+ * writer; else a merge commit keeps the rule files as they are.
+ */
+const takeMainIntoRules = (
+  t: OnBranch,
+  lane: Extract<Lane, { _tag: "ExamReview" | "ExamMerge" }>,
+  main: { readonly tip: string; readonly tested: string },
+  guard: Guard,
+): Effect.Effect<Event, string | NotOurs, Store | Forge> =>
+  Effect.gen(function* () {
+    const moved = yield* tryOr(() => changedBetween(t.root, main.tested, main.tip).filter((f) => lane.files.includes(f)));
+    if (moved.length) return { _tag: "ExamRedo", note: `main changed ${moved.join(", ")} since. Write each change again on main's version.` } satisfies Event;
+    const merged = yield* tryOr(() => commitFiles(t.root, main.tip, filesOf(t, lane.sha, lane.files), `Take main into the rule changes for #${t.issue}`, [lane.sha, main.tip]));
+    yield* guarded(guard);
+    yield* tryOr(() => pushTo(t.root, rulesBranchOf(t), merged));
+    yield* untilHeadIs(t, lane.pr, merged);
+    return { _tag: "ExamCaughtUp", sha: merged } satisfies Event;
+  });
+
 /**
  * The rule changes' PR, checked and reviewed by code before the owner reads it (tea: stages/pipeline/exam-pull.ts,
- * `exam_review`): the checks at its head, red back to the writer; then one review against a line per change the plan
- * lists, judged by the rules on main. A finding sends them back to the writer with it. `guard` is asked between the two:
- * the checks can take long, and the review is paid. The checks, the pass and the brief use the settings on the default
- * branch commit the rule changes stand on, not the run's start. Exported so tests can run it without git.
+ * `exam_review`): a default branch that moved on is taken in, so a fix there after a stop counts; then the checks at
+ * its head, red back to the writer; then one review against a line per change the plan lists, judged by the rules on
+ * main. A finding sends them back to the writer with it. `guard` is asked between the two: the checks can take long,
+ * and the review is paid. The checks, the pass and the brief use the settings on the default branch commit the rule
+ * changes stand on, not the run's start. Exported so tests can run it without git.
  */
 export const reviewExam = (t: Target, lane: Extract<Lane, { _tag: "ExamReview" }>, issue: Ticket, { events, before }: Kept, guard: Guard) =>
   Effect.gen(function* () {
@@ -1333,7 +1358,12 @@ export const reviewExam = (t: Target, lane: Extract<Lane, { _tag: "ExamReview" }
     const pr = yield* forge.pr(t.repo, lane.pr).pipe(Effect.mapError((e) => e.why));
     if (pr.state !== "open") return { _tag: "Stuck", reason: `the rule changes' PR #${lane.pr} is ${pr.state}` } satisfies Event;
     if (pr.head !== lane.sha)
-      return { _tag: "Stuck", reason: `the rule changes' PR #${lane.pr} is at ${short(pr.head)}, not ${short(lane.sha)} where the writer left it. Someone changed it; resume once it is back.` } satisfies Event;
+      return { _tag: "Stuck", reason: `the rule changes' PR #${lane.pr} is at ${short(pr.head)}, not ${short(lane.sha)} where the lane left it. Someone changed it; resume once it is back.` } satisfies Event;
+    // A target that cannot read other settings has no git to take main from.
+    if (t.settingsAt !== undefined) {
+      const main = yield* mainFor(t, lane.sha);
+      if (main.tested !== main.tip) return yield* takeMainIntoRules(onBranch(t, events), lane, main, guard);
+    }
     const read = yield* settingsAt(t, () => testedOn(t.root, lane.sha));
     if ("stop" in read) return read.stop;
     const { config } = read;
@@ -1410,23 +1440,12 @@ const mergeExam = (t: OnBranch, lane: Extract<Lane, { _tag: "ExamMerge" }>, even
     if (pr.state === "closed") return { _tag: "Stuck", reason: `the rule changes' PR #${lane.pr} was closed` } satisfies Event;
     if (pr.head !== lane.sha)
       return { _tag: "Stuck", reason: `the rule changes' PR #${lane.pr} is at ${short(pr.head)}, not ${short(lane.sha)} that you said yes to. Someone changed it; resume once it is back.` } satisfies Event;
-    const main = yield* tryOr(() => {
-      fetchBase(t.root);
-      return { tip: baseTip(t.root), tested: testedOn(t.root, lane.sha) };
-    });
+    const main = yield* mainFor(t, lane.sha);
     const read = yield* settingsAt(t, () => main.tip);
     if ("stop" in read) return read.stop;
     // Only for what this step decides: `t` still names the branch it pushes to.
     const now: Target = { ...t, config: read.config };
-    if (main.tested !== main.tip) {
-      const moved = yield* tryOr(() => changedBetween(t.root, main.tested, main.tip).filter((f) => lane.files.includes(f)));
-      if (moved.length) return { _tag: "ExamRedo", note: `main changed ${moved.join(", ")} since. Write each change again on main's version.` } satisfies Event;
-      const merged = yield* tryOr(() => commitFiles(t.root, main.tip, filesOf(t, lane.sha, lane.files), `Take main into the rule changes for #${t.issue}`, [lane.sha, main.tip]));
-      yield* guarded(guard);
-      yield* tryOr(() => pushTo(t.root, rulesBranchOf(t), merged));
-      yield* untilHeadIs(t, lane.pr, merged);
-      return { _tag: "ExamCaughtUp", sha: merged } satisfies Event;
-    }
+    if (main.tested !== main.tip) return yield* takeMainIntoRules(t, lane, main, guard);
     const ci = yield* guarded(watchCi(now, lane.pr, lane.sha, events, guard));
     if (ci._tag === "Stuck") return ci;
     if (ci._tag === "Changed") return yield* mergeExam(t, lane, events, guard);
