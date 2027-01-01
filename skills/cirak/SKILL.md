@@ -207,7 +207,8 @@ that is still running.
   when the owner asks for it, never on your own, since the commits are not reviewed.
   In a public repo it pushes nothing at first and prints a warning with a second command: show the owner the warning, and
   run that command (`--public`) only on their explicit yes to it. When it is refused, show the line and stop: no gitleaks
-  check, a secret found, first tests not settled, or someone else has the issue. So share before handing the issue over.
+  check, a secret found, no build or settled tests saved yet, first tests not settled, or someone else has the issue. So
+  share before handing the issue over.
 - "<K> is noise" / "<K> is right" about a review point (the numbers are in the last review comment with points:
   on the PR, or on the issue when there is no PR):
   `cirak rate --issue <N> --finding <K> --as noise` (or `--as fix`). Say in one line what it answered: the rule, its

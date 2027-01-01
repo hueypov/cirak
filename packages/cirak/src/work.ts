@@ -2183,28 +2183,29 @@ const keepChildSpends = (t: Target) =>
 
 /**
  * The lease the operator `id` would get on the issue's lane for `ttl`, and the revision it was read at. Only reads.
- * Refused while another holds a lease that has not run out, unless `takeOver`: the owner says the other is gone. `base`:
- * the start's `--base`, which the printed command keeps.
+ * Refused while another holds a lease that has not run out, unless `take.operator`: the owner says the other is gone. The
+ * printed command is `take` with `--take-over`, so `take` has only the flags that are still to be used.
  */
-const claimable = (t: Target, id: string, takeOver: boolean, ttl = CODE_TTL, base?: string) =>
+const claimable = (t: Target, id: string, take: Take, ttl = CODE_TTL) =>
   Effect.gen(function* () {
     const store = yield* Store;
     const { lease, rev } = yield* store.lease(t.repo, t.issue);
-    const got = claimOf(lease, id, Date.now(), ttl, takeOver);
+    const got = claimOf(lease, id, Date.now(), ttl, take.operator);
     if ("held" in got)
       return yield* refuse(
-        `issue #${t.issue} is run by another operator (${got.held.slice(0, 8)}) until ${new Date(got.until).toISOString()}. If that one is gone, wait for its lease to run out, or take it over now: ${operatorCommand(t.issue, { operator: true, issue: null, ...(base !== undefined && { base }) })}`,
+        `issue #${t.issue} is run by another operator (${got.held.slice(0, 8)}) until ${new Date(got.until).toISOString()}. If that one is gone, wait for its lease to run out, or take it over now: ${operatorCommand(t.issue, { ...take, operator: true })}`,
       );
     return { lease: got.lease, rev };
   });
 
 /**
  * Gives the issue's lane to the operator `id` for `ttl`, by its lease (lock.ts), so two operators never run one lane.
- * Refused as `claimable` says. Answers the lease's fence.
+ * Refused as `claimable` says; a start's other flags are used up by now, so the printed command has only `--take-over`.
+ * Answers the lease's fence.
  */
 export const claim = (t: Target, id: string, takeOver: boolean, ttl = CODE_TTL) =>
   Effect.gen(function* () {
-    const { lease, rev } = yield* claimable(t, id, takeOver, ttl);
+    const { lease, rev } = yield* claimable(t, id, { operator: takeOver, issue: null }, ttl);
     yield* (yield* Store).hold(t.repo, t.issue, lease, rev);
     return lease.fence;
   });
@@ -2478,7 +2479,7 @@ export const start = (
       const { work: _, base: __, ...rest } = take;
       return yield* noStart(t, `it already has one here, at ${lane._tag}, and --fresh, --continue and --base are only for a new lane. Run it without them: ${operatorCommand(t.issue, rest)}`);
     }
-    if (id !== null) yield* claimable(t, id, take.operator, CODE_TTL, take.base);
+    if (id !== null) yield* claimable(t, id, take);
     const claimed = !ended && (id !== null || begins) ? yield* claimIssue(t, take, begins ? chooseBranch(t, take) : Effect.succeed(null)) : null;
     const chosen = claimed?.chosen ?? null;
     if (claimed !== null && chosen !== null) yield* keepChosen(t, claimed.me, kept, chosen, notStarted(t));

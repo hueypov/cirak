@@ -6,18 +6,43 @@
 import { Effect } from "effect";
 import { runCheck, waitFor } from "./check.ts";
 import { Forge, type ForgeError } from "./forge.ts";
-import type { Lane } from "./lane.ts";
+import { type Lane, start } from "./lane.ts";
 import { baseFor, pushTo, savedOf, toPublish } from "./local.ts";
 import { rulesOf } from "./config.ts";
 import { Store, StoreError } from "./store.ts";
 import { type NotOurs, stillOurs } from "./takeover.ts";
 import { baseOf, branchOf, type Target } from "./work.ts";
 
-/** Is the lane still at the tests written first? A redo replaces that commit, so a later push on top of it would be refused. Pure. */
-const firstTestsOpen = (lane: Lane): boolean => {
+/**
+ * Why a lane at this step has nothing to share yet, or null when it has. Before the first build or settled tests, the
+ * saved ref may hold a rule-change commit, which is not the lane's work. While the first tests are open, a redo replaces
+ * their commit. After a push of either, the lane's own later push would be refused. Pure.
+ */
+const tooEarly = (lane: Lane): string | null => {
   const at = lane._tag === "Parked" ? lane.from : lane;
-  return at._tag === "Tests" || (at._tag === "AwaitTestsOk" && at.fixing === null);
+  switch (at._tag) {
+    case "Triage":
+    case "AwaitAnswer":
+    case "Plan":
+    case "AwaitPlanOk":
+    case "Exam":
+    case "ExamReview":
+    case "AwaitExamOk":
+    case "ExamMerge":
+      return NOTHING_SAVED;
+    case "Build":
+      return at.task === 0 && at.brief.tests === null ? NOTHING_SAVED : null;
+    case "Tests":
+      return TESTS_OPEN;
+    case "AwaitTestsOk":
+      return at.fixing === null ? TESTS_OPEN : null;
+    default:
+      return null;
+  }
 };
+
+const NOTHING_SAVED = "no build or settled tests are saved on its lane yet";
+const TESTS_OPEN = "its first tests are not settled yet, and a redo would replace them. Settle the tests first";
 
 /**
  * Shares the lane's saved commits. `publicOk` is `--public`: without it, a repo that anyone can read, or one GitHub does
@@ -44,7 +69,8 @@ export const share = (
     const last = lane._tag === "Closed" ? (yield* store.trail(t.repo, t.issue, rules)).findLast((l) => l._tag !== "Closed") : lane;
     const sha = yield* orRefuse(() => savedOf(t.root, t.issue));
     if (sha === null) return yield* refuse("its lane has no saved commits on this machine yet");
-    if (last && firstTestsOpen(last)) return yield* refuse("its first tests are not settled yet, and a redo would replace them. Settle the tests first");
+    const early = tooEarly(last ?? start);
+    if (early !== null) return yield* refuse(early);
     const branch = branchOf(t, events);
     const { commits, diverged } = yield* orRefuse(() => toPublish(t.root, t.issue, branch, sha, baseFor(t.issue, baseOf(events))));
     if (commits.length === 0) return yield* refuse("the lane has no saved commits that GitHub does not have already");
