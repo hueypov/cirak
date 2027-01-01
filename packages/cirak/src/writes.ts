@@ -17,15 +17,15 @@
  * pushes of one commit, closing an issue and setting a label change nothing when done again.
  */
 import { Effect } from "effect";
-import type { Forge, Repo } from "./forge.ts";
+import type { Forge, ForgeError, Repo } from "./forge.ts";
 import { Store, type StoreError } from "./store.ts";
 import type { NotOurs } from "./takeover.ts";
 
 /** What must still hold just before a write that leaves this machine. */
 export type Guard<R = Store | Forge> = Effect.Effect<void, StoreError | NotOurs, R>;
 
-/** `guard`, or work that asks it, for a step whose failures are plain reasons: a lost lane becomes one, a taken issue stays `NotOurs`. */
-export const guarded = <A, R>(guard: Effect.Effect<A, StoreError | NotOurs, R>) => guard.pipe(Effect.mapError((e) => (e._tag === "NotOurs" ? e : e.why)));
+/** `guard`, or work that asks it, for a step whose failures are plain reasons: a lost lane or a failed read becomes one, a taken issue stays `NotOurs`. */
+export const guarded = <A, R>(guard: Effect.Effect<A, StoreError | ForgeError | NotOurs, R>) => guard.pipe(Effect.mapError((e) => (e._tag === "NotOurs" ? e : e.why)));
 
 /** One write: its key (letters, digits, `.`, `:`, `-`), how to find it out there, and how to send it. */
 export type Write<A> = {

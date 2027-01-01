@@ -131,6 +131,13 @@ const repoContext = (pack: IntakePack) =>
 const context = (pack: IntakePack) =>
   `## Issue #${pack.issue.number}: ${pack.issue.title}\n\n${withComments(fenced(pack.issue.body || "(no body)"), pack.issue)}\n\n${repoContext(pack)}`;
 
+/**
+ * The commit the working folder is at, for triage and the plan: the tip of the lane's base, or the last commit of the work
+ * the lane continues.
+ */
+const folderAt = ({ work, on }: IntakePack): string =>
+  work ? `${work.sha}, the last commit of \`${work.branch}\`` : `${on ? `\`${on.branch}\`` : "the default branch"}'s tip`;
+
 /** The other issues, for triage to spot a duplicate. */
 const othersOf = (pack: IntakePack) =>
   pack.others.length ? fenced(pack.others.map((o) => `#${o.number} (${o.open ? "open" : "closed"}) ${o.title}`).join("\n")) : "(none)";
@@ -141,10 +148,11 @@ export type Asked = { readonly question: string; readonly answer: string };
 /**
  * What the triager is sent: briefs/triage.md. Pure. tea program.ts:983 tells triage `{}`: its sort stage makes the
  * whole prompt. çırak has no sort stage, so these slots carry what that prompt held: the owner's answers, the rules
- * for "no", the issue and the repo, and the other issues.
+ * for "no", the issue and the repo, and the other issues. `base` is the plan's: both read the same commit.
  */
 export const triagePrompt = (pack: IntakePack, answers: ReadonlyArray<Asked> = []): string =>
   fillBrief(loadBrief("triage"), {
+    base: folderAt(pack),
     owner: answers.length ? `## The owner already answered\n\n${answers.map((a) => `Q: ${a.question}\nA: ${a.answer}`).join("\n\n")}` : "",
     bar: barText(),
     context: context(pack),
@@ -159,7 +167,7 @@ export const planPrompt = (pack: IntakePack, criteria: Criteria, note: string | 
     ticket: ticketWords(pack.issue),
     // tea: `main`, a commit. çırak's planner reads the default branch's tip (packIntake).
     // A lane that continues reads the last commit of the work, and one on another branch reads that branch's tip.
-    base: pack.work ? `${pack.work.sha}, the last commit of \`${pack.work.branch}\`` : `${pack.on ? `\`${pack.on.branch}\`` : "the default branch"}'s tip`,
+    base: folderAt(pack),
     // tea: "None gathered. Read the code in your folder." çırak gathers the repo's rules and its file list. The
     // issue itself is already in `ticket`, so it is not sent again here.
     code_context: repoContext(pack),
