@@ -127,9 +127,22 @@ export interface BranchForge {
   readonly isPublic: (repo: Repo) => Effect.Effect<boolean, ForgeError>;
 }
 
+/** The newest PR from a branch: what a start on that branch reads. */
+export type BasePr = {
+  readonly number: number;
+  readonly state: "open" | "closed" | "merged";
+  /** The branch the PR goes into. */
+  readonly into: string;
+};
+
+export interface BaseForge {
+  /** The newest PR from the repo's own branch `head`, in any state, or null. */
+  readonly newestPrFrom: (repo: Repo, head: string) => Effect.Effect<BasePr | null, ForgeError>;
+}
+
 export class Forge extends Context.Service<
   Forge,
-  Partial<LocalCiForge & RulesPrForge & AssigneeForge & TeamForge & IssueEndForge & BranchForge> & {
+  Partial<LocalCiForge & RulesPrForge & AssigneeForge & TeamForge & IssueEndForge & BranchForge & BaseForge> & {
     /** The repo's name as GitHub has it now, so a renamed or moved repo keeps one lane key. */
     readonly canonical: (repo: Repo) => Effect.Effect<Repo, ForgeError>;
     readonly defaultBranch: (repo: Repo) => Effect.Effect<string, ForgeError>;
@@ -180,6 +193,23 @@ const CreatePull = GitHub.route("POST /repos/{owner}/{repo}/pulls", {
 const ListPulls = GitHub.route("GET /repos/{owner}/{repo}/pulls", {
   query: { head: Schema.String, state: Schema.Literal("open") },
   success: Schema.Array(Schema.Struct({ number: Schema.Int })),
+});
+const NewestPull = GitHub.route("GET /repos/{owner}/{repo}/pulls", {
+  query: {
+    head: Schema.String,
+    state: Schema.Literal("all"),
+    sort: Schema.Literal("created"),
+    direction: Schema.Literal("desc"),
+    per_page: Schema.Int,
+  },
+  success: Schema.Array(
+    Schema.Struct({
+      number: Schema.Int,
+      state: Schema.Literals(["open", "closed"]),
+      merged_at: Schema.NullOr(Schema.String),
+      base: Schema.Struct({ ref: Schema.String }),
+    }),
+  ),
 });
 const ListOpenPulls = GitHub.route("GET /repos/{owner}/{repo}/pulls", {
   query: { state: Schema.Literal("open"), per_page: Schema.Int, page: Schema.Int },
@@ -499,6 +529,15 @@ const make = Effect.gen(function* () {
     prFor: (repo, head) =>
       run(GitHub.call(ListPulls, { params: params(repo), query: { head: `${repo.owner}:${head}`, state: "open" } })).pipe(
         Effect.map((open) => open[0]?.number ?? null),
+      ),
+    newestPrFrom: (repo, head) =>
+      run(
+        GitHub.call(NewestPull, {
+          params: params(repo),
+          query: { head: `${repo.owner}:${head}`, state: "all", sort: "created", direction: "desc", per_page: 1 },
+        }),
+      ).pipe(
+        Effect.map(([pr]) => (pr === undefined ? null : { number: pr.number, state: pr.merged_at !== null ? ("merged" as const) : pr.state, into: pr.base.ref })),
       ),
     issue: (repo, n) =>
       Effect.gen(function* () {

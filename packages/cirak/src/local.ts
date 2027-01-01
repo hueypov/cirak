@@ -41,8 +41,24 @@ const fetchInto = (root: string, from: string, into: string): string => {
   return must(root, "rev-parse", into);
 };
 
-/** The default branch's tip on origin, kept at `refs/cirak/base`. */
-export const fetchBase = (root: string): string => fetchInto(root, "HEAD", "refs/cirak/base");
+/**
+ * The branch a lane builds on, and the ref that keeps its tip as last fetched. `branch` null: the default branch, whose
+ * ref every lane without a base of its own shares. A lane on another branch has its own ref, since lanes run side by side.
+ */
+export type Base = { readonly branch: string | null; readonly ref: string };
+
+export const MAIN: Base = { branch: null, ref: "refs/cirak/base" };
+
+const onRef = (issue: number) => `refs/cirak/on/${issue}`;
+
+/** What issue `issue`'s lane builds on, given the branch its events name (work.ts, `baseOf`). Not under `MAIN`'s ref: git allows no ref below another. */
+export const baseFor = (issue: number, branch: string | null): Base => (branch === null ? MAIN : { branch, ref: onRef(issue) });
+
+/** How a text names `base`; `main`: its words for the default branch. */
+export const baseName = ({ branch }: Base, main = "the default branch"): string => (branch === null ? main : `\`${branch}\``);
+
+/** The base's tip on origin, kept at its ref. */
+export const fetchBase = (root: string, base: Base = MAIN): string => fetchInto(root, base.branch === null ? "HEAD" : `refs/heads/${base.branch}`, base.ref);
 
 /** PR `pr`'s head on origin, kept at `refs/cirak/pr/<pr>`: one ref per PR, so two lanes never read each other's. */
 export const fetchPr = (root: string, pr: number): string => fetchInto(root, `refs/pull/${pr}/head`, `refs/cirak/pr/${pr}`);
@@ -73,12 +89,12 @@ export const pushedMeanwhile = (root: string, issue: number, branch: string, sha
   git(root, "merge-base", "--is-ancestor", fetchWork(root, issue, branch), sha).status === 0 ? null : workRef(issue);
 
 /**
- * What a push of `sha` to origin's `branch` would publish: each commit that neither that branch nor the default branch
+ * What a push of `sha` to origin's `branch` would publish: each commit that neither that branch nor the lane's base
  * has there now, oldest first. `diverged`: that branch has a commit `sha` does not hold, so the push would be refused.
  */
-export const toPublish = (root: string, issue: number, branch: string, sha: string): { readonly commits: ReadonlyArray<string>; readonly diverged: boolean } => {
+export const toPublish = (root: string, issue: number, branch: string, sha: string, base: Base): { readonly commits: ReadonlyArray<string>; readonly diverged: boolean } => {
   const there = onOrigin(root, branch) ? fetchWork(root, issue, branch) : null;
-  const known = [fetchBase(root), ...(there === null ? [] : [there])];
+  const known = [fetchBase(root, base), ...(there === null ? [] : [there])];
   return {
     commits: must(root, "rev-list", "--reverse", "--topo-order", sha, "--not", ...known).split("\n").filter(Boolean),
     diverged: there !== null && git(root, "merge-base", "--is-ancestor", there, sha).status !== 0,
@@ -199,16 +215,16 @@ export const keepHere = (root: string, issue: number, sha: string): void => {
 /** Puts the lane on origin, at `sha`, from where its PR is opened. Never forced. */
 export const publishLane = (root: string, home: LaneHome, sha: string): void => saveLane(root, { ...home, published: true }, sha);
 
-/** The committed text of a file on the default branch, or null when it has none. Fetches first. */
-export const committed = (root: string, path: string): string | null => {
-  fetchBase(root);
-  const done = git(root, "show", `refs/cirak/base:${path}`);
+/** The committed text of a file on the base, or null when it has none. Fetches first. */
+export const committed = (root: string, path: string, base: Base = MAIN): string | null => {
+  fetchBase(root, base);
+  const done = git(root, "show", `${base.ref}:${path}`);
   return done.status === 0 ? done.stdout : null;
 };
 
-/** The files `sha` changes against the default branch as last fetched (`fetchBase`). A moved file is both its paths. */
-export const changedFiles = (root: string, sha: string): ReadonlyArray<string> =>
-  raw(root, "diff", "--name-only", "--no-renames", "-z", `refs/cirak/base...${sha}`).split("\0").filter(Boolean);
+/** The files `sha` changes against the base as last fetched (`fetchBase`). A moved file is both its paths. */
+export const changedFiles = (root: string, sha: string, base: Base): ReadonlyArray<string> =>
+  raw(root, "diff", "--name-only", "--no-renames", "-z", `${base.ref}...${sha}`).split("\0").filter(Boolean);
 
 /** Every file that differs between commits `from` and `to`. */
 export const changedBetween = (root: string, from: string, to: string): ReadonlyArray<string> =>
@@ -226,9 +242,9 @@ export const changedSince = (at: string, from: string, paths: ReadonlyArray<stri
         .split("\0")
         .filter((path) => paths.includes(path));
 
-/** What `sha` changes against the default branch as last fetched, as a diff with no context lines. */
-export const diffOf = (root: string, sha: string): string => {
-  const done = spawnSync("git", ["-C", root, "diff", "-U0", "--no-color", `refs/cirak/base...${sha}`], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+/** What `sha` changes against the base as last fetched, as a diff with no context lines. */
+export const diffOf = (root: string, sha: string, base: Base): string => {
+  const done = spawnSync("git", ["-C", root, "diff", "-U0", "--no-color", `${base.ref}...${sha}`], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
   if (done.status !== 0) throw new GitError(`git diff failed: ${lastLine(done.stderr)}`);
   return done.stdout;
 };
@@ -309,10 +325,10 @@ const bytes = (root: string, ...args: ReadonlyArray<string>): Buffer => {
 
 type Row = { readonly path: string; readonly mode: string; readonly id: string; readonly added: boolean };
 
-/** Each file `sha` changes against the default branch as last fetched and still has: its mode and blob there. */
-const changedRows = (root: string, sha: string): ReadonlyArray<Row> => {
+/** Each file `sha` changes against the base as last fetched and still has: its mode and blob there. */
+const changedRows = (root: string, sha: string, base: Base): ReadonlyArray<Row> => {
   // `-z --raw` prints `:<old mode> <mode> <old id> <id> <status>`, then the path, each ended by NUL.
-  const parts = bytes(root, "diff", "--raw", "--no-abbrev", "--no-renames", "-z", `refs/cirak/base...${sha}`).toString("utf8").split("\0");
+  const parts = bytes(root, "diff", "--raw", "--no-abbrev", "--no-renames", "-z", `${base.ref}...${sha}`).toString("utf8").split("\0");
   const rows: Array<Row> = [];
   for (let i = 0; i + 1 < parts.length; i += 2) {
     const [, mode, , id, status] = parts[i]!.split(" ");
@@ -324,14 +340,14 @@ const changedRows = (root: string, sha: string): ReadonlyArray<Row> => {
 const GITLINK = "160000";
 
 /**
- * Commits the rename of the one draft record (record.ts) that `sha` adds against the default branch as last fetched, on
+ * Commits the rename of the one draft record (record.ts) that `sha` adds against the base as last fetched, on
  * top of `sha`: the file takes PR `pr`'s number, and its name follows in the text files the work changed. Every other
  * byte and mode stays. Answers the new commit, or `sha` when it adds no draft. The commit takes its author and dates
  * from `sha`, so the same input always gives the same commit, and a run after a stop knows it again. Moves no ref.
  * Throws when there are two drafts, or the numbered name is taken.
  */
-export const nameRecord = (root: string, sha: string, pr: number): string => {
-  const rows = changedRows(root, sha);
+export const nameRecord = (root: string, sha: string, pr: number, base: Base = MAIN): string => {
+  const rows = changedRows(root, sha, base);
   const [draft, second] = rows.filter((row) => row.added && isDraft(row.path));
   if (draft === undefined) return sha;
   if (second !== undefined) throw new GitError(`the PR adds two draft decision records, ${draft.path} and ${second.path}, and its number can name only one`);
@@ -364,8 +380,8 @@ export const nameRecord = (root: string, sha: string, pr: number): string => {
   );
 };
 
-/** Whether `path` is on the default branch as last fetched (`fetchBase`). Does not fetch: cheap enough to ask per path. */
-export const onBase = (root: string, path: string): boolean => git(root, "cat-file", "-e", `refs/cirak/base:${path}`).status === 0;
+/** Whether `path` is on the base as last fetched (`fetchBase`). Does not fetch: cheap enough to ask per path. */
+export const onBase = (root: string, path: string, base: Base): boolean => git(root, "cat-file", "-e", `${base.ref}:${path}`).status === 0;
 
 /** Uncommitted changes in a copy, as `git status --short` lines; empty when clean. */
 export const uncommitted = (at: string): ReadonlyArray<string> => must(at, "status", "--porcelain").split("\n").filter(Boolean);
@@ -373,28 +389,28 @@ export const uncommitted = (at: string): ReadonlyArray<string> => must(at, "stat
 /** The commit a copy is at. */
 export const headOf = (at: string): string => must(at, "rev-parse", "HEAD");
 
-/** How many commits `at`'s HEAD has that the default branch's tip does not. Fetches first. */
-export const aheadOfBase = (at: string): number => Number(must(at, "rev-list", "--count", `${fetchBase(at)}..HEAD`));
+/** How many commits `at`'s HEAD has that the base's tip does not. Fetches first. */
+export const aheadOfBase = (at: string, base: Base = MAIN): number => Number(must(at, "rev-list", "--count", `${fetchBase(at, base)}..HEAD`));
 
-/** Has `at`'s HEAD a commit, other than a merge, that neither `tip` nor the default branch as last fetched has. */
-export const addsWork = (at: string, tip: string): boolean =>
-  Number(must(at, "rev-list", "--count", "--no-merges", "HEAD", "--not", tip, "refs/cirak/base")) > 0;
+/** Has `at`'s HEAD a commit, other than a merge, that neither `tip` nor the base as last fetched has. */
+export const addsWork = (at: string, tip: string, base: Base): boolean =>
+  Number(must(at, "rev-list", "--count", "--no-merges", "HEAD", "--not", tip, base.ref)) > 0;
 
 /** Is `older` in `at`'s HEAD's history. */
 export const contains = (at: string, older: string): boolean => git(at, "merge-base", "--is-ancestor", older, "HEAD").status === 0;
 
-/** Is the default branch's tip on origin in PR `pr`'s head. Fetches both. */
-export const prHasMain = (root: string, pr: number): boolean =>
-  git(root, "merge-base", "--is-ancestor", fetchBase(root), fetchPr(root, pr)).status === 0;
+/** Is the base's tip on origin in PR `pr`'s head. Fetches both. */
+export const prHasMain = (root: string, pr: number, base: Base = MAIN): boolean =>
+  git(root, "merge-base", "--is-ancestor", fetchBase(root, base), fetchPr(root, pr)).status === 0;
 
-/** The default branch's tip as last fetched (`fetchBase`). */
-export const baseTip = (root: string): string => must(root, "rev-parse", "refs/cirak/base");
+/** The base's tip as last fetched (`fetchBase`). */
+export const baseTip = (root: string, base: Base): string => must(root, "rev-parse", base.ref);
 
 /**
- * The main `sha` was built and checked on: where it left the default branch as last fetched (their merge base). Tea's
- * `Main.tested`: when it is not the tip, main moved on, and the head was never tested with what landed since.
+ * The base commit `sha` was built and checked on: where it left the base as last fetched (their merge base). Tea's
+ * `Main.tested`: when it is not the tip, the base moved on, and the head was never tested with what landed since.
  */
-export const testedOn = (root: string, sha: string): string => must(root, "merge-base", "refs/cirak/base", sha);
+export const testedOn = (root: string, sha: string, base: Base = MAIN): string => must(root, "merge-base", base.ref, sha);
 
 /**
  * Tea's carry, `replayed` (tea: stages/pipeline/carry.ts): the diff a review judged (`given`, from its base to its
@@ -411,12 +427,12 @@ export const replays = (
   return done.stdout.trim().split("\n")[0] === must(root, "rev-parse", `${now.head}^{tree}`);
 };
 
-/** Is code's last fetch of the default branch (`refs/cirak/base`) in `at`'s HEAD. Does not fetch. */
-export const hasFetchedMain = (at: string): boolean => contains(at, "refs/cirak/base");
+/** Is code's last fetch of the base in `at`'s HEAD. Does not fetch. */
+export const hasFetchedMain = (at: string, base: Base): boolean => contains(at, base.ref);
 
-/** Where a lane stands against the default branch, after `catchUp`. */
+/** Where a lane stands against its base, after `catchUp`. */
 export type CatchUp =
-  /** The default branch is already in the lane. */
+  /** The base is already in the lane. */
   | { readonly _tag: "Current"; readonly head: string }
   /** It was not; a clean merge of it was saved to the lane (and pushed, once published) as `sha`. */
   | { readonly _tag: "Merged"; readonly sha: string }
@@ -424,18 +440,18 @@ export type CatchUp =
   | { readonly _tag: "Conflicts"; readonly files: ReadonlyArray<string> };
 
 /**
- * Takes the default branch into the lane by a merge, never a rebase: the commits checks and review judged stay those
+ * Takes the base into the lane by a merge, never a rebase: the commits checks and review judged stay those
  * commits, and the lane only moves forward. Merges in a throwaway worktree, so nothing of the owner's moves.
  */
-export const catchUp = (root: string, home: LaneHome): CatchUp => {
-  const base = fetchBase(root);
+export const catchUp = (root: string, home: LaneHome, base: Base = MAIN): CatchUp => {
+  const tip = fetchBase(root, base);
   const head = tipOf(root, home);
-  if (git(root, "merge-base", "--is-ancestor", base, head).status === 0) return { _tag: "Current", head };
+  if (git(root, "merge-base", "--is-ancestor", tip, head).status === 0) return { _tag: "Current", head };
   mkdirSync(workRoot(), { recursive: true });
   const at = join(workRoot(), `catchup-${home.issue}-${process.pid}-${Date.now()}`);
   must(root, "worktree", "add", "--detach", "--quiet", at, head);
   try {
-    const merged = git(at, "merge", "--no-ff", "--no-edit", "-m", `Merge the default branch into ${home.branch}`, base);
+    const merged = git(at, "merge", "--no-ff", "--no-edit", "-m", `Merge ${base.branch ?? "the default branch"} into ${home.branch}`, tip);
     if (merged.status !== 0) {
       const files = must(at, "diff", "--name-only", "--diff-filter=U").split("\n").filter(Boolean);
       if (files.length === 0) throw new GitError(`git merge failed: ${lastLine(merged.stderr || merged.stdout)}`);
@@ -450,7 +466,8 @@ export const catchUp = (root: string, home: LaneHome): CatchUp => {
 };
 
 export type Place =
-  | { readonly _tag: "Default" }
+  /** The tip of the lane's base. Missing: the default branch's. */
+  | { readonly _tag: "Default"; readonly base?: Base }
   /** The lane's head: where a split plan's later tasks, the fixers and the reviewers start. */
   | { readonly _tag: "Lane"; readonly home: LaneHome }
   /** One commit the project has: where the rule changes' PR is reviewed, and where existing work is triaged and planned. */
@@ -497,7 +514,7 @@ const oneAtATime = <A>(use: () => A): A => {
 };
 
 /**
- * The worktree for one agent step, detached at the default branch's tip, the lane's head, or one commit. Answers its
+ * The worktree for one agent step, detached at the base's tip, the lane's head, or one commit. Answers its
  * path. One session keeps its copy: when `asker` already has one for this step, at the same turn of the lane, that one
  * is answered and nothing in it changes, also when a newer child has a newer copy. Any other asker, and a call that
  * names none, gets a fresh copy, which is then the step's newest.
@@ -525,7 +542,7 @@ export const workspace = (root: string, repo: Repo, issue: number, step: string,
   // Safe without the lock: the mark is written last, so a copy that has it is finished.
   const had = ownCopy();
   if (had !== undefined) return had;
-  const commit = place._tag === "Lane" ? tipOf(root, place.home) : place._tag === "At" ? place.sha : fetchBase(root);
+  const commit = place._tag === "Lane" ? tipOf(root, place.home) : place._tag === "At" ? place.sha : fetchBase(root, place.base);
   const { at, older } = oneAtATime(() => {
     // Again: a call at the same time, from the same session, may have made it since.
     const own = ownCopy();
@@ -584,6 +601,7 @@ export const sweep = (root: string, repo: Repo, issue: number, pr: number | null
   if (saved === "drop") git(root, "update-ref", "-d", laneRef(issue));
   git(root, "update-ref", "-d", rulesRef(issue));
   git(root, "update-ref", "-d", workRef(issue));
+  git(root, "update-ref", "-d", onRef(issue));
   const folders = stepFolders(repo, issue);
   stopLeftIn(folders);
   dropXcodeBuilds(folders);

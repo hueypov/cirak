@@ -81,6 +81,11 @@ branches and PRs the line names, and ask: continue from that work, or start fres
 Then run the command the line printed for their answer, unchanged and with every flag it holds. Never choose for the
 owner. Nobody has to delete the old branch or close the old PR.
 
+When the owner wants #N built on top of another branch, such as a lane they hold before its merge, add `--base <branch>`
+(`cirak operator --issue <N> --base cirak-139`). The branch must be on GitHub. The lane's copies, checks and review then
+use that branch in place of the default one, and new commits on it are taken in before the checks. It is only for a new
+lane, and not together with `--continue`. Never add it on your own. If it is refused, show the owner the line as it is.
+
 Keep the operator's `threadId`. It is the one operator for #N: after the owner answers, you wake it with "continue"
 instead of starting a new one (below).
 

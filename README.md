@@ -45,9 +45,28 @@ holds for a take-over, for a start after `cirak close --keep-issue`, and for a p
   and says so.
 - `cirak operator --issue N --fresh` leaves the old branch and its PR as they are, and works on a branch of its own.
 
-Run the command as printed: it keeps `--take-issue` and `--take-over` when you gave them. With no work branch on GitHub,
+Run the command as printed: it keeps `--take-issue` and `--take-over` when you gave them, and `--base` with `--fresh`. With no work branch on GitHub,
 nothing is asked. If GitHub cannot list the branches, the start is refused. A lane that already has steps on your machine
 goes on as before, and takes neither flag.
+
+### Start on another branch
+
+`cirak operator --issue N --base <branch>` starts a new lane on a branch of your choice, in place of the default branch.
+Use it to build on work that is not merged yet, such as a lane you hold before its merge (`--base cirak-139`).
+
+- The lane keeps the branch's name and its tip at the start in its record. Its copies start from that branch, and its
+  checks, review and changed files are compared with it. So the review sees only this lane's own changes.
+- When the base branch gets new commits, the lane takes them in by a merge before its checks, and runs the checks on both.
+- The checks, the install and the agents' rule files come from the base branch. `ship.ask` and the other lane settings
+  still come from the default branch.
+- "Already red" compares with the base branch too: a check that also fails there stops the lane, and the reason names it.
+
+The start is refused, and changes nothing, when GitHub has no such branch, when it is one of this issue's own branches,
+when its newest PR was closed without a merge, or when it is a çırak lane's branch whose PR is already merged. A base that
+has no PR yet may be only on your machine: `cirak share` puts it on GitHub. `--base` is only for a new lane, and does not
+go together with `--continue`. Naming the default branch is the same as no flag.
+
+### Branch names
 
 An issue's first lane works on `cirak-N`, after your branch prefix if you set one. A fresh lane takes `cirak-N-2`, or the
 next free number. Its rule changes get a branch that ends in `-rules`. `cirak who` shows the PR of the highest number.

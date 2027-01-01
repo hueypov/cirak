@@ -1,5 +1,5 @@
 /**
- * Triage and plan, run lean: code reads the issue, the repo's rules and its file list at the default branch's tip,
+ * Triage and plan, run lean: code reads the issue, the repo's rules and its file list at the tip of the lane's base,
  * and one read-only session answers a form. Neither step changes anything. A lane that continues from a branch has that
  * branch's commits in view too.
  */
@@ -10,7 +10,7 @@ import { type Criteria, type Criterion, listOf, markOf, nextOf, revise } from ".
 import { barText, NO_IDS, type NoRule, opensOf } from "./bar.ts";
 import type { Job, Pointer } from "./guides.ts";
 import { apiOf, type Continued, type Event, MAX_SMALL_PROPERTIES, MAX_TASKS, smallProblems, type Task } from "./lane.ts";
-import { fetchBase } from "./local.ts";
+import { type Base, baseName, fetchBase, MAIN } from "./local.ts";
 import { fenced, RULE_FILES, type Ticket, ticketWords, withComments } from "./review.ts";
 import type { Property } from "./testwriter.ts";
 import type { ExamChange } from "./exam.ts";
@@ -22,7 +22,9 @@ export type IntakePack = {
   readonly rules: ReadonlyArray<{ readonly file: string; readonly text: string }>;
   /** The unmerged work the lane continues; missing when it starts fresh. */
   readonly work?: Work;
-  /** Every tracked path at the default branch's tip, and in `work`, up to `MAX_PATHS`. */
+  /** The branch the lane builds on and its tip; missing: the default branch. */
+  readonly on?: { readonly branch: string; readonly sha: string };
+  /** Every tracked path at the base's tip, and in `work`, up to `MAX_PATHS`. */
   readonly paths: ReadonlyArray<string>;
   readonly morePaths: number;
   /** The repo's other issues, newest first, open and closed: for triage to spot a duplicate. */
@@ -70,11 +72,11 @@ const workAt = (root: string, base: string, from: Continued): Work => {
 };
 
 /**
- * Reads the pack from the project's git at the default branch's tip, and `from`, the work the lane continues. The rules
- * are always the default branch's: unmerged work does not change them. Throws if git cannot.
+ * Reads the pack from the project's git at the tip of `on`, the lane's base, and `from`, the work the lane continues. The
+ * rules are always the base's: a lane's own unmerged work does not change them. Throws if git cannot.
  */
-export const packIntake = (root: string, issue: IntakePack["issue"], others: ReadonlyArray<IssueLine>, from?: Continued): IntakePack => {
-  const base = fetchBase(root);
+export const packIntake = (root: string, issue: IntakePack["issue"], others: ReadonlyArray<IssueLine>, from?: Continued, on: Base = MAIN): IntakePack => {
+  const base = fetchBase(root, on);
   const pathsAt = (sha: string) => listOfGit(root, "\n", "ls-tree", "-r", "--name-only", sha);
   const all = [...new Set([...pathsAt(base), ...(from ? pathsAt(from.sha) : [])])];
   const rules = RULE_FILES.flatMap((file) => {
@@ -84,6 +86,7 @@ export const packIntake = (root: string, issue: IntakePack["issue"], others: Rea
   return {
     issue,
     rules,
+    ...(on.branch !== null && { on: { branch: on.branch, sha: base } }),
     ...(from && { work: workAt(root, base, from) }),
     paths: all.slice(0, MAX_PATHS),
     morePaths: Math.max(0, all.length - MAX_PATHS),
@@ -107,9 +110,16 @@ The files it changes:
 
 ${files.length ? fenced(files.join("\n")) : "None."}${moreFiles ? `\n(and ${moreFiles} more)` : ""}`;
 
-/** The work the lane continues, the repo's rules and its file list: what code gathers beside the ticket. */
+/** The branch the lane builds on, when it is not the default one. */
+const onWords = ({ branch, sha }: NonNullable<IntakePack["on"]>) =>
+  `## The branch this lane builds on
+
+The owner started this lane on \`${branch}\`, not on the default branch. Your working folder is at its tip, ${sha}. What that branch already has is there to build on, and may not be on the default branch yet. This lane does only what the issue still needs on top of it.`;
+
+/** The branch the lane builds on, the work it continues, the repo's rules and its file list: what code gathers beside the ticket. */
 const repoContext = (pack: IntakePack) =>
   [
+    pack.on ? onWords(pack.on) : "",
     pack.work ? workWords(pack.work) : "",
     pack.rules.length ? `## The repo's rules\n\n${pack.rules.map((r) => `### ${r.file}\n\n${fenced(r.text)}`).join("\n\n")}` : "",
     `## Files in the repo\n\n${fenced(pack.paths.join("\n"))}${pack.morePaths ? `\n(and ${pack.morePaths} more)` : ""}`,
@@ -148,8 +158,8 @@ export const planPrompt = (pack: IntakePack, criteria: Criteria, note: string | 
     // tea: ticketWords(at), the title and body fenced (program.ts:757).
     ticket: ticketWords(pack.issue),
     // tea: `main`, a commit. çırak's planner reads the default branch's tip (packIntake).
-    // A lane that continues reads the last commit of the work.
-    base: pack.work ? `${pack.work.sha}, the last commit of \`${pack.work.branch}\`` : "the default branch's tip",
+    // A lane that continues reads the last commit of the work, and one on another branch reads that branch's tip.
+    base: pack.work ? `${pack.work.sha}, the last commit of \`${pack.work.branch}\`` : `${pack.on ? `\`${pack.on.branch}\`` : "the default branch"}'s tip`,
     // tea: "None gathered. Read the code in your folder." çırak gathers the repo's rules and its file list. The
     // issue itself is already in `ticket`, so it is not sent again here.
     code_context: repoContext(pack),
@@ -429,12 +439,14 @@ export const MAX_PLAN_LINES = 60;
 
 /**
  * Every problem code finds in a plan form, one sentence each, for the planner to fix in the same session. Empty: it
- * passes. Pure: `criteria` is the done-when list as revised; `repo` says whether a path is on the default branch, and
+ * passes. Pure: `criteria` is the done-when list as revised; `repo` says whether a path is on the lane's base, and
  * whether it is a rule file (exam.ts). `continues`: the branch whose work the lane continues, and whether it has a path.
  * It reads the form, not its meaning: whether a "covers" entry really does what its line asks is the owner's call.
  */
 export type RepoView = {
   readonly exists: (path: string) => boolean;
+  /** How to name the base that `exists` reads. Missing: the default branch. */
+  readonly base?: string;
   readonly isRule: (path: string) => boolean;
   readonly continues?: { readonly branch: string; readonly has: (path: string) => boolean };
 };
@@ -442,8 +454,9 @@ export type RepoView = {
 export const checkPlan = (form: PlanForm, criteria: Criteria, repo: RepoView): ReadonlyArray<string> => {
   const { isRule, continues } = repo;
   const exists = (path: string) => repo.exists(path) || continues?.has(path) === true;
-  const where = continues ? `the default branch or ${continues.branch}` : "the default branch";
-  // One that only the continued work has is still new: no rule on the default branch yet.
+  const base = repo.base ?? baseName(MAIN);
+  const where = continues ? `${base} or ${continues.branch}` : base;
+  // One that only the continued work has is still new: no rule on the base yet.
   const isNewRecord = (path: string) => isRecord(path) && !repo.exists(path);
   const problems: Array<string> = [];
   const plan = form.plan.trim();

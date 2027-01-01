@@ -52,7 +52,8 @@
  * the owner closed with the issue kept open can start over from Triage (Restarted); every other Closed is final.
  *
  * A start that had other lanes' branches to look at keeps the new lane's own branch first, at Triage (Started). A lane
- * without it has the issue's first name (work.ts, `branchOf`). One that continues from a branch's commits (`continues`)
+ * without it has the issue's first name (work.ts, `branchOf`). A lane started on another branch than the default one keeps
+ * that there too, as its `base`: what it builds on, and is checked and reviewed against (work.ts, `baseOf`). One that continues from a branch's commits (`continues`)
  * has no test writer before its first build, which starts from them: the builder adds the missing tests.
  */
 import { Schema } from "effect";
@@ -387,13 +388,16 @@ export const Event = Schema.Union([
   /** The owner started a new lane on an issue whose last lane was closed with `keepIssue`. Only `start` (work.ts) keeps it. */
   Schema.TaggedStruct("Restarted", {}),
   /**
-   * The lane's branch, chosen at its start because GitHub has branches of earlier lanes on the issue. Only `start`
+   * The lane's branch, kept at its start when GitHub has branches of earlier lanes on the issue, or when the lane builds
+   * on another branch than the default one. Only `start`
    * (work.ts) keeps it, before any other step. `from`: the commit the lane continues from, and that branch's open PR;
-   * missing: the lane starts fresh.
+   * missing: the lane starts fresh. `base`: the branch the lane builds on and merges into, and its tip at the start;
+   * missing: the default branch.
    */
   Schema.TaggedStruct("Started", {
     branch: Text,
     from: Schema.optionalKey(Schema.Struct({ sha: Sha, pr: Schema.NullOr(Pr) })),
+    base: Schema.optionalKey(Schema.Struct({ branch: Text, sha: Sha })),
   }),
 ]);
 export type Event = typeof Event.Type;
@@ -433,7 +437,7 @@ export type Brief = {
   readonly tests: { readonly sha: string; readonly files: ReadonlyArray<string> } | null;
   /** The issue is small: no test writer and no mutation step; the builder and fixer write the tests. */
   readonly small?: true;
-  /** The work the lane continues, which its first build starts from. Missing: it starts from the default branch. */
+  /** The work the lane continues, which its first build starts from. Missing: it starts from its base. */
   readonly continues?: Continued;
 };
 
@@ -827,7 +831,7 @@ const fix = (lane: LoopFrom, problem: Fault, rules: Rules, stop: Stop | null): L
     return parked(`rounds spent: the build and ${rules.rounds} ${rules.rounds === 1 ? "fix" : "fixes"}, and it still fails.`, "Resume for one more round, or close it.");
   if (stalled(opens)) {
     const counts = opens.filter((o) => o.from === problem.from).map((o) => o.open);
-    const where = { review: "review", main: "merge with main", checks: "checks", ci: "GitHub CI" }[problem.from];
+    const where = { review: "review", main: "merge with the base branch", checks: "checks", ci: "GitHub CI" }[problem.from];
     return parked(
       `fixing has stalled: the ${where} left ${counts.join(", ")} open over its rounds, with no new lowest in the last two.`,
       "Resume to give it one more round.",

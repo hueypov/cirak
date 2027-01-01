@@ -1,6 +1,6 @@
 /**
  * Tests first, as tea's test writer (stages/test-writer): after the owner approves the plan and before any build, one
- * lean writer writes one test per property of the plan, and code runs them on the default branch.
+ * lean writer writes one test per property of the plan, and code runs them on the lane's base.
  *
  *   new        its test must fail there: the feature is not built yet. Green is `already_passes`
  *   existing   its test must pass there: that part already works. Red is `fails_on_base`
@@ -275,8 +275,10 @@ export const writerPrompt = (ask: {
   readonly ticket?: Ticket;
   readonly plan: string;
   readonly base: string;
-  /** Where `base` is: the default branch (tests first), or the lane's head (tests for a review's findings). */
+  /** Where `base` is: the tip of the lane's base (tests first), or the lane's head (tests for a review's findings). */
   readonly on: "default" | "head";
+  /** How to name the lane's base. Missing: the default branch. */
+  readonly branch?: string;
   readonly properties: ReadonlyArray<Property>;
   /** What the owner decided before the plan. */
   readonly decisions: ReadonlyArray<Decision>;
@@ -303,7 +305,7 @@ export const writerPrompt = (ask: {
     base: ask.base,
     where:
       ask.on === "default"
-        ? `${ask.base} is the default branch. A test that imports a name the build will add cannot load before the build, and that counts as failing.`
+        ? `${ask.base} is ${ask.branch === undefined ? "the default branch" : `the tip of ${ask.branch}, the branch this work builds on`}. A test that imports a name the build will add cannot load before the build, and that counts as failing.`
         : `${ask.base} is the lane's head. A review of the build found problems; before the builder fixes them, write one test for each Property below. A \`new\` one must fail there: the problem is still there. The builder may not change your tests.`,
     // tea: the Properties as fenced JSON.
     properties: fenced(JSON.stringify(ask.properties, null, 1), "json"),
@@ -416,11 +418,12 @@ export const SURPRISES = ["fails_on_base", "already_passes", "cannot_test"] as c
 export const Surprise = Schema.Literals(SURPRISES);
 export type Surprise = typeof Surprise.Type;
 
-export const SURPRISE_WORDS: Readonly<Record<Surprise, string>> = {
-  fails_on_base: "its test fails on the default branch, where that part should already work: a bug today, or a wrong test",
-  already_passes: "its test passes on the default branch, before any build: the test does not see the change, or it is already done",
+/** What each surprise says to the owner. `base`: how to name the branch the tests ran on. */
+export const surpriseWords = (base: string): Readonly<Record<Surprise, string>> => ({
+  fails_on_base: `its test fails on ${base}, where that part should already work: a bug today, or a wrong test`,
+  already_passes: `its test passes on ${base}, before any build: the test does not see the change, or it is already done`,
   cannot_test: "the writer says no test can check it",
-};
+});
 
 /** One property the owner is asked about. */
 export const Found = Schema.Struct({ property: PropertyId, for: Surprise, why: Schema.optionalKey(Schema.String) });

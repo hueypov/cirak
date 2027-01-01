@@ -7,11 +7,11 @@ import { Effect } from "effect";
 import { runCheck, waitFor } from "./check.ts";
 import { Forge, type ForgeError } from "./forge.ts";
 import type { Lane } from "./lane.ts";
-import { pushTo, savedOf, toPublish } from "./local.ts";
+import { baseFor, pushTo, savedOf, toPublish } from "./local.ts";
 import { rulesOf } from "./config.ts";
 import { Store, StoreError } from "./store.ts";
 import { type NotOurs, stillOurs } from "./takeover.ts";
-import { branchOf, type Target } from "./work.ts";
+import { baseOf, branchOf, type Target } from "./work.ts";
 
 /** Is the lane still at the tests written first? A redo replaces that commit, so a later push on top of it would be refused. Pure. */
 const firstTestsOpen = (lane: Lane): boolean => {
@@ -46,7 +46,7 @@ export const share = (
     if (sha === null) return yield* refuse("its lane has no saved commits on this machine yet");
     if (last && firstTestsOpen(last)) return yield* refuse("its first tests are not settled yet, and a redo would replace them. Settle the tests first");
     const branch = branchOf(t, events);
-    const { commits, diverged } = yield* orRefuse(() => toPublish(t.root, t.issue, branch, sha));
+    const { commits, diverged } = yield* orRefuse(() => toPublish(t.root, t.issue, branch, sha, baseFor(t.issue, baseOf(events))));
     if (commits.length === 0) return yield* refuse("the lane has no saved commits that GitHub does not have already");
     if (diverged) return yield* refuse(`${branch} on GitHub has commits that this lane does not, and code never overwrites them`);
 
