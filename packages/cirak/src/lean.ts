@@ -7,9 +7,9 @@
  * The form is the run's only answer: code checks it and keeps the event, so the agent never records anything itself.
  */
 import { execFile } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { Context, Effect, Layer, Schema } from "effect";
 import type { Account, Effort } from "./config.ts";
 
@@ -74,10 +74,9 @@ const NOTHING_ELSE = [
   "--disable-slash-commands",
 ];
 
-/** The `claude -p` arguments of one ask. Pure. */
+/** The `claude -p` arguments of one ask, whose prompt goes in on stdin: Windows caps a command line at 32,767 characters. Pure. */
 export const claudeArgs = (ask: LeanAsk, model: string): ReadonlyArray<string> => [
   "-p",
-  ask.prompt,
   "--model",
   model,
   ...(ask.effort === null ? [] : ["--effort", ask.effort]),
@@ -277,8 +276,26 @@ const onClaude = (ask: LeanAsk, model: string, env: NodeJS.ProcessEnv) =>
         return resume(Effect.fail(new LeanError({ kind: "failed", why: `claude could not run: ${error.message}`, usd: null, usage: null })));
       resume(outcome instanceof LeanError ? Effect.fail(outcome) : Effect.succeed(outcome));
     });
+    // A program that ends before it reads the prompt is told by its exit, not by this pipe.
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(ask.prompt);
     return Effect.sync(() => child.kill());
   });
+
+/**
+ * How to start `codex`. npm puts only a `.cmd` shim on the Windows PATH, which Node cannot start without a shell, so the
+ * script behind the shim runs on this Node instead.
+ */
+const codexProgram = (env: NodeJS.ProcessEnv): readonly [string, ReadonlyArray<string>] => {
+  if (process.platform !== "win32") return ["codex", []];
+  const path = Object.entries(env).find(([name]) => name.toLowerCase() === "path")?.[1] ?? "";
+  for (const folder of path.split(delimiter)) {
+    if (existsSync(join(folder, "codex.exe"))) return [join(folder, "codex.exe"), []];
+    const script = join(folder, "node_modules", "@openai", "codex", "bin", "codex.js");
+    if (existsSync(join(folder, "codex.cmd")) && existsSync(script)) return [process.execPath, [script]];
+  }
+  return ["codex", []];
+};
 
 const onCodex = (ask: LeanAsk, model: string, env: NodeJS.ProcessEnv) =>
   ask.tools.every((tool) => (READ_TOOLS as ReadonlyArray<string>).includes(tool))
@@ -288,12 +305,15 @@ const onCodex = (ask: LeanAsk, model: string, env: NodeJS.ProcessEnv) =>
           Effect.callback<LeanDone, LeanError>((resume) => {
             const schemaFile = join(dir, "form.json");
             writeFileSync(schemaFile, JSON.stringify(strictForm(ask.form)));
-            const child = execFile("codex", [...codexArgs(ask, model, schemaFile)], { cwd: ask.cwd, ...RUN, env }, (error, stdout) => {
+            const [program, first] = codexProgram(env);
+            const child = execFile(program, [...first, ...codexArgs(ask, model, schemaFile)], { cwd: ask.cwd, ...RUN, env }, (error, stdout) => {
               const outcome = codexOutcomeOf(stdout, ask.form, ask.resume);
               if (outcome instanceof LeanError && error && !stdout.trim())
                 return resume(Effect.fail(new LeanError({ kind: "failed", why: `codex could not run: ${error.message}`, usd: null, usage: null })));
               resume(outcome instanceof LeanError ? Effect.fail(outcome) : Effect.succeed(outcome));
             });
+            // A program that ends before it reads the prompt is told by its exit, not by this pipe.
+            child.stdin?.on("error", () => {});
             child.stdin?.end(ask.prompt);
             return Effect.sync(() => child.kill());
           }),
