@@ -13,10 +13,11 @@ built by a fresh child, one after another; the owner still approves the plan onc
 When the plan has properties and
 the repo sets `[tests] run`, a lean test writer writes one test per property before any build, and code runs them on the
 default branch: a new property's test must fail there, an existing one's must pass. In a split plan each task's tests
-reach the lane only when that task starts. After the checks pass, code mutates
+reach the lane only when that task starts, its builder and fixer are told only that task's names, Properties and
+done-when lines, and a build without its own task's tests is refused. After the checks pass, code mutates
 the added lines (Stryker); every mutant that lives goes back to the test writer. A failed review goes to the test
-writer first too: one test per finding, which must fail. A build or fix that changes any file the test writer wrote keeps its work and
-stops for the owner. A small issue skips
+writer first too: one test per finding, which must fail. A build or fix that changes any file the test writer wrote, or a
+path kept for a later task's test, keeps its work and stops for the owner. A small issue skips
 the test writer both times, and the mutants. The work stays on this machine until checks and review pass; only then does code push it and open the PR. The one
 exception is `cirak share`, which only the owner asks for. Before the checks, code merges the default branch into the
 work; a conflict becomes a fix round.
@@ -142,7 +143,8 @@ question and holds nothing up. Act on `mover`:
   - From Build: `cirak resume --issue <N>`, also after a fix outside the work, so the builder does the job. Add
     `--recheck` only when the finished work is already committed on `refs/cirak/lane/<N>`, for example after the owner
     fixed it by hand. That counts the build as done and goes to the checks with no builder run. The checks read that
-    commit, not the builder's folder.
+    commit, not the builder's folder. It is refused while the task's own test is missing there because another file is at
+    its path: the line says how to print and add it.
   - From any other step: `cirak resume --issue <N>`. If what they fixed was outside the work — main was red, or a check
     in `.cirak.toml` was wrong — use `cirak resume --recheck --issue <N>`, so the checks run again before any fix round.
   Parked on mutants the writer missed: the owner may instead say ok/approve, which lets them live and goes on to

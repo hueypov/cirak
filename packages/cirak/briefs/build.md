@@ -7,12 +7,12 @@ slots:
   body: the ticket's text and comments, fenced
   round: 1 for the first round
   summary: the plan's summary
-  criteria: the plan's Criteria, by id, that a reviewer will read
-  properties: the plan's Properties, by id, each with new or existing
+  criteria: the plan's Criteria, by id, that a reviewer will read; in a round on one task of a split plan, that task's
+  properties: the plan's Properties, by id, each with new or existing; in a round on one task, that task's
   tests: the test files on the lane now; in a split plan, those of this task and the ones before it
-  interface: the public names the tests compile against
+  interface: the public names the tests compile against; in a round on one task, the names that task adds
   pointers: places worth reading, each with why
-  exam: the paths that are the exam
+  exam: the paths that are the exam; in a split plan, then the paths kept for a later task's test and those where another file kept a test off the lane, each with why
   checks: the commands the change is held to
   quick: how to run the tests near one file
   open: what the last review left open, each with why and where. Empty on round 1
@@ -61,7 +61,7 @@ Where to start:
 
 # The exam
 
-<!-- why: tea lists every test file of the plan. In a split plan çırak lists only those on the lane now: a later task's are held back until it starts (issue #171), and `start` says so. -->
+<!-- why: tea lists every test file of the plan. In a split plan çırak lists only those on the lane now: a later task's are held back until it starts (issue #171), and `start` says so. Their paths stop the lane too, so `exam` names them apart from the tests to pass (issue #191). -->
 Someone else wrote these tests, and your code must pass them:
 
 {tests}

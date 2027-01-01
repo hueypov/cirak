@@ -9,7 +9,7 @@ import type { IssueLine } from "./forge.ts";
 import { type Criteria, type Criterion, listOf, markOf, nextOf, revise } from "./criteria.ts";
 import { barText, NO_IDS, type NoRule, opensOf } from "./bar.ts";
 import type { Job, Pointer } from "./guides.ts";
-import { type Continued, type Event, MAX_SMALL_PROPERTIES, MAX_TASKS, smallProblems, type Task } from "./lane.ts";
+import { apiOf, type Continued, type Event, MAX_SMALL_PROPERTIES, MAX_TASKS, smallProblems, type Task } from "./lane.ts";
 import { fetchBase } from "./local.ts";
 import { fenced, RULE_FILES, type Ticket, ticketWords, withComments } from "./review.ts";
 import type { Property } from "./testwriter.ts";
@@ -257,8 +257,10 @@ export const planForm = {
           title: { type: "string" },
           criteria: { type: "array", items: { type: "string" } },
           files: { type: "array", items: { type: "string" } },
+          // Not in tea: the public names this task adds, so each builder is shown only its own. Null for none.
+          api: { type: ["string", "null"] },
         },
-        required: ["title", "criteria", "files"],
+        required: ["title", "criteria", "files", "api"],
         additionalProperties: false,
       },
     },
@@ -349,7 +351,15 @@ const Plan = Schema.Struct({
   api: Schema.NullOr(Schema.String),
   exam: Schema.Array(Schema.Struct({ path: Schema.String, change: Schema.String, why: Schema.String })),
   doneWhen: Schema.Array(Schema.Struct({ id: Schema.NullOr(Schema.String), text: Schema.String })),
-  tasks: Schema.Array(Schema.Struct({ title: Schema.String, criteria: Schema.Array(Schema.String), files: Schema.Array(Schema.String) })),
+  tasks: Schema.Array(
+    Schema.Struct({
+      title: Schema.String,
+      criteria: Schema.Array(Schema.String),
+      files: Schema.Array(Schema.String),
+      // Missing in a form from before #191.
+      api: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    }),
+  ),
   // Missing in a form from before #28, which had no questions or gaps.
   questions: Schema.optionalKey(Schema.Array(Question)),
   gaps: Schema.optionalKey(Schema.Array(Schema.String)),
@@ -501,6 +511,7 @@ export const checkPlan = (form: PlanForm, criteria: Criteria, repo: RepoView): R
 
   if (form.tasks.length === 0) problems.push("tasks is empty: give one task for the whole plan, or split it.");
   if (form.tasks.length > MAX_TASKS) problems.push(`Split into at most ${MAX_TASKS} tasks, not ${form.tasks.length}.`);
+  if (form.tasks.length > 1 && form.api?.trim()) problems.push("This plan is split, so leave the plan's own api null and give each public name in the api of the task that adds it.");
   const planned = new Set(paths.map((f) => f.path));
   form.tasks.forEach((task, i) => {
     const name = `Task ${i + 1}`;
@@ -528,7 +539,7 @@ export const planTextOf = (form: PlanForm, criteria: Criteria, continues = false
       : "";
   const properties = propertiesOf(form);
   const props = properties.length
-    ? `\n\n**Properties**, each a test${form.size?.small || continues ? "" : " written before the build"}\n\n${properties.map((p) => `- ${p.id} (${p.behavior}): when ${p.when}, ${p.result}. Why: ${p.why}`).join("\n")}`
+    ? `\n\n**Properties**, each a test${form.size?.small || continues ? "" : " written before the build"}\n\n${properties.map((p) => `- ${p.id} (${p.behavior}${p.task === undefined ? "" : `, task ${p.task}`}): when ${p.when}, ${p.result}. Why: ${p.why}`).join("\n")}`
     : "";
   const exam = form.exam.length
     ? `\n\n**Rule changes**, landed first in a PR of their own, after the owner's yes\n\n${form.exam.map((e) => `- \`${pathOf(e.path)}\`: ${e.change.trim()} (why: ${e.why.trim()})`).join("\n")}`
@@ -568,10 +579,10 @@ const propertiesOf = (form: PlanForm): ReadonlyArray<Property> =>
     ...(form.tasks.length > 1 && p.task != null ? { task: p.task } : {}),
   }));
 
-/** The properties and the api, as the Planned event keeps them. Pure. */
+/** The properties and the api, as the Planned event keeps them: a split plan's api is its tasks' own, joined. Pure. */
 const testsOf = (form: PlanForm): { readonly properties?: readonly [Property, ...Property[]]; readonly api?: string } => {
   const [first, ...rest] = propertiesOf(form);
-  const api = form.api?.trim();
+  const api = form.api?.trim() || apiOf(tasksOf(form));
   return { ...(first ? { properties: [first, ...rest] } : {}), ...(api ? { api } : {}) };
 };
 
@@ -595,7 +606,10 @@ const recordOf = (form: PlanForm): { readonly record?: string } => {
 
 /** The form's tasks as the lane keeps them: trimmed, paths cleaned. Pure. */
 const tasksOf = (form: PlanForm): ReadonlyArray<Task> =>
-  form.tasks.map((t) => ({ title: t.title.trim(), criteria: t.criteria, files: t.files.map(pathOf) }));
+  form.tasks.map((t) => {
+    const api = t.api?.trim();
+    return { title: t.title.trim(), criteria: t.criteria, files: t.files.map(pathOf), ...(api ? { api } : {}) };
+  });
 
 /** The pointers and jobs as the Planned event keeps them, trimmed (checkPlan refuses a blank one). Pure. */
 const guidesOf = (form: PlanForm): { readonly pointers?: readonly [Pointer, ...Pointer[]]; readonly jobs?: readonly [Job, ...Job[]] } => {
