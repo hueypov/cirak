@@ -592,11 +592,26 @@ type Ran<A> = { readonly value: A } | { readonly stuck: Event };
 
 const stuck = (reason: string): Ran<never> => ({ stuck: { _tag: "Stuck", reason } });
 
+/** Who fills a form that can stop the lane; null for a form without a `stuck` field. */
+const writerOf = (form: unknown): string | null =>
+  form === examForm ? "the writer of rule changes" : form === writerForm || form === mutantsForm ? "the test writer" : null;
+
+/** A writer's own `stuck` text, and whether files came with it. Null when the form holds no such text. */
+const stopOf = (form: unknown): { readonly stop: string; readonly files: boolean } | null => {
+  if (typeof form !== "object" || form === null || !("stuck" in form) || typeof form.stuck !== "string" || !form.stuck.trim()) return null;
+  return { stop: form.stuck, files: "files" in form && Array.isArray(form.files) && form.files.length > 0 };
+};
+
+/** Asks a writer whose answer holds both files and a `stuck` text which of the two it means. */
+const whichPrompt = (stop: string): string =>
+  `Your form holds files, and also this text in \`stuck\`: ${JSON.stringify(stop)}. Which of the two do you mean: the files, or the stop? Answer the whole form again. To hand over the files, set \`stuck\` to null. To stop, put the reason in \`stuck\` and leave all lists empty.`;
+
 /**
  * One lean run, read by `readOf`: its model, then its backup if the run fails. A refused form is asked again, in the
  * same session, up to `asks` times: cheap, since the session is cached. If asking again fails, the backup starts afresh
- * with the full prompt, since a session belongs to one account. Every run's spend is kept, a
- * resumed one at only what it added. Answers what `readOf` read, or the Stuck event that says why there is nothing.
+ * with the full prompt, since a session belongs to one account. A writer's answer with both files and a `stuck` text is
+ * asked about once per session, beside those `asks`; any other `stuck` text stops the lane and names the step. Every
+ * run's spend is kept, a resumed one at only what it added. Answers what `readOf` read, or the Stuck event that says why there is nothing.
  */
 const leanRead = <A>(
   t: Target,
@@ -607,14 +622,9 @@ const leanRead = <A>(
   asks = 1,
 ) =>
   Effect.gen(function* () {
+    const writer = writerOf(ask.form);
     // why: a writer can park a clash even when its empty lists would fail ordinary validation.
-    const writer = ask.form === writerForm || ask.form === mutantsForm || ask.form === examForm;
-    const readAnswer = (form: unknown) => {
-      if (writer && typeof form === "object" && form !== null && "stuck" in form && typeof form.stuck === "string" && form.stuck.trim()) {
-        return stuck(form.stuck);
-      }
-      return readOf(form);
-    };
+    const readAnswer = (form: unknown) => (writer === null ? null : stopOf(form)) ?? readOf(form);
     const lean = yield* Lean;
     const settings = t.config.agents[agent];
     const models = [...new Set([settings.model, settings.backup])];
@@ -632,14 +642,26 @@ const leanRead = <A>(
       let session = first.success.session;
       let highest = first.success.usd;
       let read = readAnswer(first.success.form);
-      if ("stuck" in read) return read;
-      for (let n = 0; n < asks && "refused" in read; n++) {
-        const again = yield* lean
-          .run({ ...base, prompt: `Your form was refused: ${read.refused} Answer the form again.`, resume: session })
-          .pipe(Effect.result);
+      let refusals = 0;
+      let questioned = false;
+      while (!("value" in read)) {
+        let prompt: string;
+        let problem: string;
+        if ("stop" in read) {
+          if (questioned || !read.files) return stuck(`${writer} stopped in ${step}: ${read.stop}`);
+          questioned = true;
+          prompt = whichPrompt(read.stop);
+          problem = `form held both files and a \`stuck\` text (${read.stop})`;
+        } else {
+          refusals++;
+          if (refusals > asks) return stuck(`the ${agent} form was refused ${refusals} times: ${read.refused}`);
+          prompt = `Your form was refused: ${read.refused} Answer the form again.`;
+          problem = `form was refused (${read.refused})`;
+        }
+        const again = yield* lean.run({ ...base, prompt, resume: session }).pipe(Effect.result);
         if (again._tag === "Failure") {
           yield* keepSpend(t, step, model, session, again.failure, { highest });
-          const why = `form was refused (${read.refused}), and asking again failed: ${again.failure.why}`;
+          const why = `${problem}, and asking again failed: ${again.failure.why}`;
           if (again.failure.kind === "budget") return stuck(`the ${agent} ${why}`);
           fails.push(`${model}: the ${why}`);
           continue nextModel;
@@ -648,9 +670,8 @@ const leanRead = <A>(
         yield* keepSpend(t, step, model, session, again.success, { highest });
         highest = highestOf(highest, again.success.usd);
         read = readAnswer(again.success.form);
-        if ("stuck" in read) return read;
       }
-      return "value" in read ? ({ value: read.value } satisfies Ran<A>) : stuck(`the ${agent} form was refused ${asks + 1} times: ${read.refused}`);
+      return { value: read.value } satisfies Ran<A>;
     }
     return stuck(`the ${agent} run failed on every model. ${fails.join("; ")}`);
   });
