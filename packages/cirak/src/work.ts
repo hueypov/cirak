@@ -2068,8 +2068,8 @@ const overlapOf = (t: Target, events: ReadonlyArray<Event>): Effect.Effect<strin
 const writtenHere = (events: ReadonlyArray<Event>): ReadonlyArray<string> => {
   const held = new Set<string>();
   for (const e of events) {
-    // A finding's test may take the path of a cut task's test, which never came: written there, it is on the lane.
-    if (e._tag === "TestsWritten" || e._tag === "TestsGiven") for (const file of e.files) held.delete(file);
+    // A finding's test, or one that kills a mutant, may take the path of a cut task's test, which never came: written there, it is on the lane.
+    if (e._tag === "TestsWritten" || e._tag === "TestsGiven" || e._tag === "MutantsAnswered") for (const file of e.files) held.delete(file);
     if (e._tag === "TestsWritten") for (const h of e.held?.tasks ?? []) for (const file of h.files) held.add(file);
   }
   return writtenFiles(events).filter((file) => !held.has(file));

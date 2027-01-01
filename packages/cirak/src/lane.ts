@@ -93,9 +93,10 @@ export type Held = { readonly from: string; readonly files: ReadonlyArray<string
 
 /**
  * A task on the lane. `held` goes with its task, so a cut that shifts the numbers cannot mix them up. Once the task has its
- * tests, `held` is only those another file kept off the lane (`TestsGiven`). Missing: none are held.
+ * tests, `held` is only those another file kept off the lane (`TestsGiven`). Missing: none are held. `planned`: its number
+ * in the plan's text, from 1, once a cut gave it another (`withoutLines`). Missing: the two are the same.
  */
-export type LaneTask = Task & { readonly held?: Held };
+export type LaneTask = Task & { readonly held?: Held; readonly planned?: number };
 
 /**
  * Every path held for a task, with the task's number from 1: a later task's tests, and those another file kept off the
@@ -906,7 +907,8 @@ export const cutProblem = (lane: Parked, drop: ReadonlyArray<string>): string | 
 
 /**
  * The brief without the dropped lines. A task not built yet that loses all its lines goes too, with its names, its held
- * tests and its Properties; the Properties of the tasks after it follow their task's new number. Pure.
+ * tests and its Properties; the Properties of the tasks after it follow their task's new number. Each task with a new
+ * number keeps the one the plan gave it, also after a second cut. Pure.
  */
 const withoutLines = (brief: Brief, drop: ReadonlyArray<string>, task: number | null): Brief => {
   const left = brief.tasks.flatMap((t, i) => {
@@ -914,7 +916,7 @@ const withoutLines = (brief: Brief, drop: ReadonlyArray<string>, task: number | 
     const unbuilt = task !== null && i > task;
     return unbuilt && t.criteria.length > 0 && criteria.length === 0 ? [] : [{ was: i + 1, task: { ...t, criteria } }];
   });
-  const tasks = left.map((l) => l.task);
+  const tasks = left.map(({ was, task: t }, i): LaneTask => (was === i + 1 ? t : { ...t, planned: t.planned ?? was }));
   return {
     ...brief,
     criteria: brief.criteria.filter((c) => !drop.includes(c.id)),

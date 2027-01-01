@@ -76,24 +76,43 @@ const partOf = ({ brief, task }: AgentLane) => {
   };
 };
 
-/** Which task of a split plan a round is on, what is built, and what comes later: the same words for a builder and a fixer. */
+/** A task by its title, with its done-when lines and files. */
+const taskText = (task: Brief["tasks"][number]): string =>
+  `"${task.title}" (done-when ${task.criteria.join(", ") || "none"}; files: ${task.files.join(", ") || "none"})`;
+
+/** Why a task has two numbers in one brief, and both, for each task a cut gave a new one. Empty when there is none. */
+const cutNumbers = (lane: AgentLane): string => {
+  const moved = lane.brief.tasks.flatMap((t, i) => (t.planned === undefined ? [] : [`"${t.title}" is task ${i + 1} now and task ${t.planned} in the plan's text`]));
+  return moved.length
+    ? `\n\nThe owner cut part of the plan, so the tasks left were numbered again. The plan's text keeps the old numbers, and the rest of this brief uses the new ones: ${moved.join("; ")}.`
+    : "";
+};
+
+/**
+ * Which task of a split plan a round is on, what is built, and what comes later: the same words for a builder and a fixer.
+ * When a cut left one task, only that task: one is no split.
+ */
 const taskWords = (lane: AgentLane, lead: string): string => {
   const { task } = partOf(lane);
   if (task === null) return "";
   const { tasks } = lane.brief;
+  if (tasks.length === 1) return `The owner cut the plan's other tasks. ${lead} the one that is left: ${taskText(task)}.`;
   const later = tasks.slice(task.n);
   const earlier = task.n === 1 ? "" : ` Your copy has tasks 1–${task.n - 1} built and committed by earlier builders; build on them.`;
   const tests = later.some((t) => t.held) ? " The tests of later tasks come with those tasks, so do not look for them here." : "";
   const after = later.length ? ` Later tasks come later, each with its own builder: do not build any of them now.${tests}` : "";
-  return `The plan is split into ${tasks.length} tasks, each built by its own builder. ${lead} task ${task.n} only: "${task.title}" (done-when ${task.criteria.join(", ") || "none"}; files: ${task.files.join(", ") || "none"}).${earlier}${after}`;
+  return `The plan is split into ${tasks.length} tasks, each built by its own builder. ${lead} task ${task.n} only: ${taskText(task)}.${earlier}${after}`;
 };
 
-/** What a fixer is told of a split plan: its task, or that every task is built. Empty for a plan built as one. */
+/** What a fixer is told of a split plan: its task, or that every task is built; and the numbers a cut changed. Empty for a plan built as one. */
 const fixScope = (lane: FixLane): string => {
-  if (lane.brief.tasks.length === 0) return "";
-  return lane.task === null
-    ? "\n\nAll tasks of the plan are built, so this round is on the whole change: every task still in the plan."
-    : `\n\n${taskWords(lane, "This round is on")} ${namesWords(lane, "Build these names as written:")}`.trimEnd();
+  const [first, ...rest] = lane.brief.tasks;
+  if (first === undefined) return "";
+  const whole = rest.length
+    ? "All tasks of the plan are built, so this round is on the whole change: every task still in the plan."
+    : `The owner cut the plan's other tasks. The one that is left is built, so this round is on the whole change: ${taskText(first)}.`;
+  const scope = lane.task === null ? whole : `${taskWords(lane, "This round is on")} ${namesWords(lane, "Build these names as written:")}`.trimEnd();
+  return `\n\n${scope}${cutNumbers(lane)}`;
 };
 
 /** The names to build, after `lead`. A split plan has them once, in their own section, so the start only points there. Empty when none. */
@@ -158,7 +177,7 @@ const taskOf = (lane: BuildLane, written: ReadonlyArray<string>, base: Base) => 
   const start = lane.brief.continues ? continuedStart(lane.brief.continues.branch, base) : lane.brief.tests !== null ? `Your copy is at the tests' commit, on top of ${baseName(base)}.` : `Your copy is at ${baseName(base)}'s tip.`;
   if (count === 1) return `${start} Implement the plan. ${testsOf(lane, written)}`;
   const last = lane.task === count - 1 ? " This is the last task: your report's summary is the PR's, so cover the whole change." : "";
-  return `${lane.task === 0 ? `${start} ` : ""}${taskWords(lane, "Build")}${last}\n${testsOf(lane, written)}`;
+  return `${lane.task === 0 ? `${start} ` : ""}${taskWords(lane, "Build")}${last}${cutNumbers(lane)}\n${testsOf(lane, written)}`;
 };
 
 const STUCK = '{"_tag":"Stuck","reason":"<one line>"}';
