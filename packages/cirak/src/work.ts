@@ -21,7 +21,7 @@ import { ciOf, githubVerdict, joinedVerdict, noneRequired, redNames, redText } f
 import { approvalOf, CODEOWNERS_FILES, ownerRulesOf } from "./codeowners.ts";
 import { examCriteria, examForm, examPrompt, type ExamChange, examReasons, isRuleOf, readExam } from "./exam.ts";
 import { criteriaOf, listOf } from "./criteria.ts";
-import { readyRules, readyToMerge } from "./ready.ts";
+import { type Landing, readyRules, readyToMerge, wrongBranch } from "./ready.ts";
 import { isDraft, numberedAs } from "./record.ts";
 import { Lean, type LeanAsk, type LeanError, READ_TOOLS } from "./lean.ts";
 import { childSpends } from "./logs.ts";
@@ -80,7 +80,7 @@ import { briefOf as reviewBriefOf, decisionsOf, gateReview, OWN_COMMENT, packRev
 import { foundOf, type Found, mergedOf, modeOf, noiseOf, NONE, type RatingWord, talliesOf } from "./ratings.ts";
 import { KINDS, rubricFor } from "./rubric.ts";
 import { accountOf, type AgentStep, type Config, ConfigError, type FixIn, rulesOf, type Target as T3Target, targetOf, userFile } from "./config.ts";
-import { Forge, ForgeError, type OpenIssue, type OpenPr, type Repo } from "./forge.ts";
+import { Forge, ForgeError, type OpenIssue, type OpenPr, type PrInfo, type Repo } from "./forge.ts";
 import { agentEvents, type Brief, buildsOf, type Covered, cutProblem, type Event, examCutProblem, heldPaths, judgedIds, type Lane, type LaneTask, type Left, moverOf, personEvents, smallProblems, type Step, unbuiltOf } from "./lane.ts";
 import { addedTo, highestOf, type Kept, Store, StoreError } from "./store.ts";
 
@@ -376,7 +376,9 @@ export const commentOf = (event: Event, lane: Lane, base: Base = MAIN): string =
       case "ShipApproved":
         return "Merge approved.";
       case "Merged":
-        return `Merged as ${short(event.sha)}.`;
+        return base.branch === null
+          ? `Merged as ${short(event.sha)}.`
+          : `Merged into ${baseName(base)} as ${short(event.sha)}. The work is on that branch, not on the default branch, so this issue stays open.`;
       case "Stuck":
       case "BuiltNothing":
         return "";
@@ -796,6 +798,25 @@ const carryOf = (t: OnBranch, events: ReadonlyArray<Event>, lane: Extract<Lane, 
 
 /** Where the lane's commits are: on this machine until its PR is opened. */
 const homeOf = (t: OnBranch, pr: number | null): LaneHome => ({ issue: t.issue, branch: t.branch, published: pr !== null });
+
+/** The name of the branch the lane's PRs go into and merge into. */
+const baseBranchOf = (t: OnBranch) =>
+  Effect.gen(function* () {
+    return t.base.branch ?? (yield* (yield* Forge).defaultBranch(t.repo));
+  });
+
+/** Where `pr` goes, beside the lane's base. The default branch's name is asked for only when there is one to compare. */
+const landingOf = (t: OnBranch, pr: PrInfo) =>
+  Effect.gen(function* () {
+    const goesInto = pr.base ?? null;
+    return { goesInto, base: goesInto === null ? t.base.branch : yield* baseBranchOf(t) } satisfies Landing;
+  });
+
+/** What the owner does about a PR that goes into another branch than its lane's base. */
+const pointBack = ({ base }: Landing): string => `Make it go into ${base ?? "the default branch"} on GitHub, then resume.`;
+
+/** Where a merge goes, for a lane on another branch; nothing for the default one. */
+const intoWords = (base: Base): string => (base.branch === null ? "" : ` into ${baseName(base)}`);
 
 /** A PR the lane has must still be open; a lane with none has nothing to ask GitHub. */
 const stillOpen = (t: Target, pr: number | null) =>
@@ -1223,9 +1244,12 @@ const runCode = (target: Target, kept: Kept, guard: Guard): Effect.Effect<CodeRa
       const last = yield* lastLook(t, now.config);
       if ("stop" in last) return yield* move(t, kept, last.stop);
       if (last.changed) return yield* move(t, kept, { _tag: "MainMoved" });
-      const proof = readyToMerge({ pr: lane.pr, sha: lane.sha, criteria: lane.brief.criteria, judged: lane.judged, asIs: lane.asIs === true, head: pr.head, ci: ci._tag, ...main });
+      // Read again: the watch can take minutes, and anyone can point the PR at another branch meanwhile.
+      const seen = yield* forge.pr(t.repo, lane.pr);
+      const landing = yield* landingOf(t, seen);
+      const proof = readyToMerge({ pr: lane.pr, sha: lane.sha, criteria: lane.brief.criteria, judged: lane.judged, asIs: lane.asIs === true, head: seen.head, ci: ci._tag, ...main, ...landing });
       if ("not" in proof)
-        return yield* move(t, kept, { _tag: "Stuck", reason: `not merging PR #${lane.pr}: ${proof.not.join("; ")}. Resume with --recheck to check and review it again.` });
+        return yield* move(t, kept, { _tag: "Stuck", reason: `not merging PR #${lane.pr}: ${proof.not.join("; ")}. ${wrongBranch(landing) === null ? "Resume with --recheck to check and review it again." : pointBack(landing)}` });
       const ready = proof.ready;
       const merging = once(
         t.repo,
@@ -1245,8 +1269,9 @@ const runCode = (target: Target, kept: Kept, guard: Guard): Effect.Effect<CodeRa
       return yield* merging.pipe(
         Effect.flatMap((sha) => move(t, kept, { _tag: "Merged", sha })),
         // The PR's closing line is the builder's to write, and a builder can get it wrong: close the issue here too.
+        // Work that is only on another branch leaves it open: the merge's comment says where it is.
         Effect.tap(() =>
-          unlessTaken(t, () => forge.closeIssue(t.repo, t.issue, "completed")).pipe(Effect.catch((e) => Effect.logWarning(`merged, but could not close the issue: ${e.why}`))),
+          t.base.branch !== null ? Effect.void : unlessTaken(t, () => forge.closeIssue(t.repo, t.issue, "completed")).pipe(Effect.catch((e) => Effect.logWarning(`merged, but could not close the issue: ${e.why}`))),
         ),
         Effect.catchTag("ForgeError", (e) =>
           Effect.gen(function* () {
@@ -1348,7 +1373,7 @@ const writeExam = (t: OnBranch, lane: Extract<Lane, { _tag: "Exam" }>, issue: Ti
     // The lane's ref already holds the work a lane continues, which its first build needs; the writer can write these again.
     yield* lane.brief.continues ? guarded(guard) : orKeepHere(t, sha, guarded(guard));
     yield* tryOr(() => pushTo(t.root, branch, sha));
-    const into = yield* forge.defaultBranch(t.repo).pipe(Effect.mapError((e) => e.why));
+    const into = yield* baseBranchOf(t).pipe(Effect.mapError((e) => e.why));
     const look = forge.prFor(t.repo, branch).pipe(Effect.mapError((e) => e.why));
     const pr = yield* once(
       t.repo,
@@ -1494,7 +1519,13 @@ const mergeExam = (t: OnBranch, lane: Extract<Lane, { _tag: "ExamMerge" }>, even
   Effect.gen(function* () {
     const forge = yield* Forge;
     const pr = yield* forge.pr(t.repo, lane.pr).pipe(Effect.mapError((e) => e.why));
-    if (pr.state === "merged" && pr.merged !== null) return { _tag: "ExamMerged", sha: pr.merged } satisfies Event;
+    if (pr.state === "merged" && pr.merged !== null) {
+      // Merged by hand, or by a run that stopped halfway. Rules merged elsewhere are not on the base.
+      const wrong = wrongBranch(yield* landingOf(t, pr).pipe(Effect.mapError((e) => e.why)));
+      return wrong === null
+        ? ({ _tag: "ExamMerged", sha: pr.merged } satisfies Event)
+        : ({ _tag: "Stuck", reason: `the rule changes' PR #${lane.pr} is merged, but ${wrong}` } satisfies Event);
+    }
     if (pr.state === "closed") return { _tag: "Stuck", reason: `the rule changes' PR #${lane.pr} was closed` } satisfies Event;
     if (pr.head !== lane.sha)
       return { _tag: "Stuck", reason: `the rule changes' PR #${lane.pr} is at ${short(pr.head)}, not ${short(lane.sha)} that you said yes to. Someone changed it; resume once it is back.` } satisfies Event;
@@ -1512,8 +1543,11 @@ const mergeExam = (t: OnBranch, lane: Extract<Lane, { _tag: "ExamMerge" }>, even
     const last = yield* lastLook(t, now.config);
     if ("stop" in last) return last.stop;
     if (last.changed) return yield* mergeExam(t, lane, events, guard);
-    const proof = readyRules({ pr: lane.pr, sha: lane.sha, head: pr.head, ci: ci._tag, ...main });
-    if ("not" in proof) return { _tag: "Stuck", reason: `not merging the rule changes' PR #${lane.pr}: ${proof.not.join("; ")}` } satisfies Event;
+    // Read again, as at the work's own merge.
+    const seen = yield* forge.pr(t.repo, lane.pr).pipe(Effect.mapError((e) => e.why));
+    const landing = yield* landingOf(t, seen).pipe(Effect.mapError((e) => e.why));
+    const proof = readyRules({ pr: lane.pr, sha: lane.sha, head: seen.head, ci: ci._tag, ...main, ...landing });
+    if ("not" in proof) return { _tag: "Stuck", reason: `not merging the rule changes' PR #${lane.pr}: ${proof.not.join("; ")}${wrongBranch(landing) === null ? "" : `. ${pointBack(landing)}`}` } satisfies Event;
     const ready = proof.ready;
     const sha = yield* once(
       t.repo,
@@ -1868,7 +1902,7 @@ const publish = (t: OnBranch, kept: Kept, lane: Extract<Lane, { _tag: "Publish" 
     const summary = built?._tag === "Built" ? (built.summary ?? "") : "";
     const body = prBodyOf({ summary, deviations: lane.brief.deviations, notes: lane.brief.notes ?? [] }, t.issue);
     const issue = yield* forge.issue(t.repo, t.issue).pipe(Effect.mapError((e) => e.why));
-    const into = yield* forge.defaultBranch(t.repo).pipe(Effect.mapError((e) => e.why));
+    const into = yield* baseBranchOf(t).pipe(Effect.mapError((e) => e.why));
     const look = forge.prFor(t.repo, home.branch).pipe(Effect.mapError((e) => e.why));
     const pr = yield* once(
       t.repo,
@@ -2030,7 +2064,7 @@ const answer = (target: Target, kept: Kept) =>
           mover: "person",
           step: lane._tag,
           at,
-          ask: `${lane.asIs ? `Checks passed on #${lane.pr}, which you took as it is.` : `Checks and review passed on #${lane.pr}.`}${lane.reasons.length ? ` It needs your yes because ${lane.reasons.join("; and ")}.` : ""} Merge it?`,
+          ask: `${lane.asIs ? `Checks passed on #${lane.pr}, which you took as it is.` : `Checks and review passed on #${lane.pr}.`}${lane.reasons.length ? ` It needs your yes because ${lane.reasons.join("; and ")}.` : ""} Merge it${intoWords(base)}?`,
           say: ["approve"],
         } satisfies Next;
       case "AwaitDecision":
@@ -2046,7 +2080,7 @@ const answer = (target: Target, kept: Kept) =>
           mover: "person",
           step: lane._tag,
           at,
-          ask: `The plan's rule changes are open as #${lane.pr}. They merge first, before any test or code:\n${changeLines(lane.changes)}\n\nMerge them?`,
+          ask: `The plan's rule changes are open as #${lane.pr}. They merge first, before any test or code:\n${changeLines(lane.changes)}\n\nMerge them${intoWords(base)}?`,
           say: [
             "approve",
             "changes --note <what to change>",
@@ -2105,7 +2139,7 @@ const answer = (target: Target, kept: Kept) =>
           mover: "nobody",
           step: lane._tag,
           at,
-          result: `merged #${lane.pr} as ${short(lane.sha)}`,
+          result: `merged #${lane.pr}${intoWords(base)} as ${short(lane.sha)}${base.branch === null ? "" : "; the issue stays open"}`,
         } satisfies Next;
       case "Closed":
         return { mover: "nobody", step: lane._tag, at, result: `closed: ${lane.reason}` } satisfies Next;

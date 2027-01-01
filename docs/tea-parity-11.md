@@ -69,27 +69,27 @@ It is a record, not a plan.
 
 **Same.**
 
-- A brand only one file can put on: no object literal is a `ReadyToMerge`. Tea: `stages/ship/ready.ts:109-131`. Ours: `ready.ts:11-13`.
-- Every criterion needs a pass at its current version, at the head that will land. Tea: `stages/ship/ready.ts:86-104` (`rowFor`). Ours: `ready.ts:38`, `:56-60`.
-- Red or running checks at that head never merge; green ones go on. Tea: `stages/ship/ready.ts:36-41`, `stages/ship/gate.ts:55-61`. Ours: `ready.ts:41-42`.
-- A straight merge lands only a head tested on main as main is now. Tea: `stages/ship/ready.ts:133-142` (`OnMain`), `:232`. Ours: `ready.ts:39-40`.
+- A brand only one file can put on: no object literal is a `ReadyToMerge`. Tea: `stages/ship/ready.ts:109-131`. Ours: `ready.ts:12-14`.
+- Every criterion needs a pass at its current version, at the head that will land. Tea: `stages/ship/ready.ts:86-104` (`rowFor`). Ours: `ready.ts:56`, `:74-78`.
+- Red or running checks at that head never merge; green ones go on. Tea: `stages/ship/ready.ts:36-41`, `stages/ship/gate.ts:55-61`. Ours: `ready.ts:59-60`.
+- A straight merge lands only a head tested on main as main is now. Tea: `stages/ship/ready.ts:133-142` (`OnMain`), `:232`. Ours: `ready.ts:57-58`.
 - The merge write takes only the proof. Tea: `services.ts:101`, `:111`. Ours: `forge.ts:70`, unchanged: `merge(repo, ready: ReadyToMerge, method)`.
 
 **Fixed.**
 
-- **A lane with no criteria.** Tea's proof needs at least one criterion: "a ticket with none has nothing to prove" (`stages/ship/ready.ts:62-63`). Ours made a `ReadyToMerge` from an empty list. Now `readyToMerge` refuses it (`ready.ts:55`). The rules PR, which has no criteria by design, keeps its own path (`readyRules`, `ready.ts:68`).
+- **A lane with no criteria.** Tea's proof needs at least one criterion: "a ticket with none has nothing to prove" (`stages/ship/ready.ts:62-63`). Ours made a `ReadyToMerge` from an empty list. Now `readyToMerge` refuses it (`ready.ts:73`). The rules PR, which has no criteria by design, keeps its own path (`readyRules`, `ready.ts:86`).
   Tests, in `ready.test.ts`:
   - "is never ready when the lane has no done-when line, as tea's proof needs one"
   - "still readies the rules PR, which has no done-when lines"
   - "makes no ReadyToMerge from a plain object: forge.merge takes only the proof" (a `@ts-expect-error` check, so `tsc` fails if a plain `{pr, sha}` ever fits)
-- **A head with no CI** (fixed in #45, D9). Tea lets only `green` checks go on (`stages/ship/gate.ts:55-61`), and a head with no required checks reads as `pending` (`code-host-github.ts:757-765`), so it never merges. Ours accepted `None`. Now only `Green` is ready, for the feature PR and the rules PR (`ready.ts:41-42`). A repo with no workflows still merges: its local checks at the head are the proof.
+- **A head with no CI** (fixed in #45, D9). Tea lets only `green` checks go on (`stages/ship/gate.ts:55-61`), and a head with no required checks reads as `pending` (`code-host-github.ts:757-765`), so it never merges. Ours accepted `None`. Now only `Green` is ready, for the feature PR and the rules PR (`ready.ts:59-60`). A repo with no workflows still merges: its local checks at the head are the proof.
   Tests:
   - "is never ready with no CI, and never on red CI", in `ready.test.ts`
   - "p10: a proof with no check at the head is refused for the feature PR and the rule-changes PR", in `ready-no-check-refused.test.ts`
 
 **Differs.**
 
-- **What the proof carries.** Tea's `ReadyToMerge` carries the criteria and passing rows, and `revive` checks a kept one again. Tea: `stages/ship/ready.ts:121-131`, `:227-229`. Ours carries only `pr` and `sha` (`ready.ts:13`), and is never stored. → **D6**.
+- **What the proof carries.** Tea's `ReadyToMerge` carries the criteria and passing rows, and `revive` checks a kept one again. Tea: `stages/ship/ready.ts:121-131`, `:227-229`. Ours carries only `pr` and `sha` (`ready.ts:14`), and is never stored. → **D6**.
 - **Merge queue and pinned base.** Tea has two doors: `enqueue(ReadyToMerge)` for a repo with a merge queue, and `merge(OnMain)` for one without. Its straight merge pins the base to the tested main where GitHub allows. Tea: `services.ts:95-111`, `code-host-github-writes.ts:325-337`. Ours has one door, with `tested === tip` folded into the one brand. It pins only the head sha (`forge.ts:154-156`). → **D7**.
 
 ## Decisions for the owner

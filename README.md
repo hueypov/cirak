@@ -60,6 +60,15 @@ Use it to build on work that is not merged yet, such as a lane you hold before i
 - The checks, the install and the agents' rule files come from the base branch. `ship.ask` and the other lane settings
   still come from the default branch.
 - "Already red" compares with the base branch too: a check that also fails there stops the lane, and the reason names it.
+- The PR goes into the base branch, and so does the PR with the plan's rule changes. The rules reach the default branch
+  only with the base's own PR.
+- The lane is done when its PR merges into the base. The issue stays open, because the default branch does not have the
+  work yet, and a comment names the branch that has it. Close the issue yourself once the work arrives there.
+- With `ship.ask = false` the lane merges into its base without asking, also while the base's own lane is held. Nothing
+  reaches the default branch by that merge.
+
+A PR merges only if GitHub says it goes into the lane's own base, with or without `--base`. If someone pointed it at
+another branch, the lane stops and names both. Point it back on GitHub, then resume.
 
 The start is refused, and changes nothing, when GitHub has no such branch, when it is one of this issue's own branches,
 when its newest PR was closed without a merge, or when it is a çırak lane's branch whose PR is already merged. A base that
