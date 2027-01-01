@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { BASE_PR, LOW, sh, world } from "./base-lane-start.test.ts";
 import { Forge, layer as forgeLayer } from "./forge.ts";
 import { apply, type Event, fold, type Rules, start } from "./lane.ts";
+import { aheadOfBase, baseFor, fetchBase } from "./local.ts";
 import { baseOf } from "./work.ts";
 
 // The end of a lane's base (issue #139), where base-lane-follow.test.ts does not look: the other ways it can end, a run
@@ -194,4 +195,14 @@ describe("BaseMoved before the checks are done", () => {
     expect(taken._tag).toBe("Publish");
     expect(apply(taken, moved, rules)).toMatchObject({ _tag: "Check", taken: sha });
   });
+});
+
+it("a base that is gone from origin still tells a copy with no commit of its own from one with work", () => {
+  const w = world();
+  const base = baseFor(142, LOW);
+  sh(w.root, "checkout", "-q", "--detach", fetchBase(w.root, base));
+  sh(w.origin, "update-ref", "-d", `refs/heads/${LOW}`);
+  expect(aheadOfBase(w.root, base)).toBe(0);
+  sh(w.root, "commit", "-q", "--allow-empty", "-m", "Own work");
+  expect(aheadOfBase(w.root, base)).toBe(1);
 });

@@ -397,9 +397,14 @@ export const uncommitted = (at: string): ReadonlyArray<string> => must(at, "stat
 /** The commit a copy is at. */
 export const headOf = (at: string): string => must(at, "rev-parse", "HEAD");
 
-/** How many commits `at`'s HEAD has that the base's tip does not, and no base the lane left did. Fetches first. */
-export const aheadOfBase = (at: string, base: Base = MAIN): number =>
-  Number(must(at, "rev-list", "--count", "HEAD", "--not", fetchBase(at, base), ...(base.left ? [base.left.held] : [])));
+/**
+ * How many commits `at`'s HEAD has that the base's tip does not, and no base the lane left did. Fetches first. A base
+ * branch that is gone from origin, merged and deleted while the builder worked, counts as last fetched.
+ */
+export const aheadOfBase = (at: string, base: Base = MAIN): number => {
+  const tip = base.branch === null || onOrigin(at, base.branch) ? fetchBase(at, base) : baseTip(at, base);
+  return Number(must(at, "rev-list", "--count", "HEAD", "--not", tip, ...(base.left ? [base.left.held] : [])));
+};
 
 /** Has `at`'s HEAD a commit, other than a merge, that neither `tip` nor the base as last fetched has. */
 export const addsWork = (at: string, tip: string, base: Base): boolean =>
