@@ -8,8 +8,10 @@
  * A check that fails at a PR's head is then run on the tip of the lane's base (the default branch, unless the lane was
  * started on another one), under the same rule. If it fails there too,
  * the PR did not break it: the answer is `MainRed`, and the lane stops for a person instead of spending a fix round on it.
- * A check that is red at the merge is tried there too (`firstRedOnMain`), and stops the lane in the same way. Before
- * either stop, work.ts looks whether the base still sets that check with the same command (`stopOnMainRed`).
+ * A check that is red at the merge is tried there too (`firstRedOnMain`), and stops the lane in the same way. So four
+ * steps can stop on it: the checks before the work's review, the checks before the review of the rule changes, the merge
+ * of the work and the merge of the rule changes. Before each of these stops, work.ts looks whether the base still sets
+ * that check with the same command (`stopOnMainRed`).
  * Only a command that ran to its own end there and failed is red there. With any other end (it could not start, was killed
  * or timed out, its install failed, or there was no copy or no fetch) there is no answer: the red stays the PR's, and
  * the result says why it was not compared. At the PR's head, a command that could not start or was killed is a failure.

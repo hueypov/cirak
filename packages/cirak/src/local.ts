@@ -441,6 +441,22 @@ const isIn = (root: string, older: string, newer: string): boolean => {
 };
 
 /**
+ * Did the base move on to commit `to` after the base commit that `sha` holds: `to` is in the history of the base as last
+ * fetched, and past that commit.
+ */
+export const movedPast = (root: string, sha: string, to: string, base: Base): boolean => {
+  const met = must(root, "merge-base", base.ref, sha);
+  return to !== met && isIn(root, met, to) && isIn(root, to, base.ref);
+};
+
+/** The parents of commit `sha`, in order. */
+export const parentsOf = (root: string, sha: string): ReadonlyArray<string> =>
+  must(root, "log", "-1", "--no-show-signature", "--format=%P", sha).split(" ").filter(Boolean);
+
+/** All that commit `sha` says but who made it and when: its tree, parents and message. Two that match are the same change. */
+export const contentOf = (root: string, sha: string): string => raw(root, "log", "-1", "--no-show-signature", "--format=%T%n%P%n%B", sha);
+
+/**
  * The last commit of its base that issue `issue`'s lane holds, once the base's PR `pr` merged. Null when the lane holds
  * a commit of the base that was not in that PR, so the merge did not bring it along. Reads the base as the lane last
  * fetched it. A lane with no commits yet holds what it would start from.

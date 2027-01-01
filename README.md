@@ -256,9 +256,17 @@ was added after it.
 
 The checks before the review use the settings of the default branch they just took in. The merge reads the settings on
 the default branch again when it starts, and once more just before it merges. So a check that lands there while the lane
-is on its way to the merge runs first. If a check fails on the default branch too, çırak looks there once more before it
-says "main is already red". When that check or the install was changed or dropped there meanwhile, the lane goes on with
-the new settings.
+is on its way to the merge runs first.
+
+If a check fails on the default branch too, the lane stops with "main is already red". Four steps can stop this way:
+
+- the checks before the work's review;
+- the checks before the review of the rule changes;
+- the merge of the work;
+- the merge of the rule changes.
+
+Each of them looks at the default branch once more before it stops. When that check or the install was changed or dropped
+there meanwhile, the lane goes on with the new settings.
 
 A check is red on the default branch only when its command ran to its own end there and failed. If it could not start, was
 killed or timed out there, or the install or the fetch of that branch failed, the check could not be compared. Then
