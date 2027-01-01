@@ -87,6 +87,11 @@ use that branch in place of the default one, and new commits on it are taken in 
 branch. After the merge the issue stays open, and a comment names the branch that has the work. It is only for a new
 lane, and not together with `--continue`. Never add it on your own. If it is refused, show the owner the line as it is.
 
+When that base merges into the default branch, the lane moves there by itself: its PR is pointed at the default branch, and
+the checks run again. A base that is no çırak lane's, such as `develop`, must also be deleted first. When the base ends any
+other way, such as a PR closed without a merge, the lane stops and says why. Show the owner that line: they bring the base
+back and resume, or close the lane. Never do either for them.
+
 Keep the operator's `threadId`. It is the one operator for #N: after the owner answers, you wake it with "continue"
 instead of starting a new one (below).
 

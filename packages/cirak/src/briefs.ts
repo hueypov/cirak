@@ -10,7 +10,7 @@ import { pointersWords } from "./guides.ts";
 import { apiOf, buildsOf, type Brief, heldPaths, judgedIds, type Lane, type Problem } from "./lane.ts";
 import { EXAM_PATHS } from "./exam.ts";
 import { REPORT_SHAPE } from "./report.ts";
-import { type Base, baseName, MAIN } from "./local.ts";
+import { type Base, baseName, MAIN, mergeRefOf } from "./local.ts";
 import { fillBrief, loadBrief } from "./prompts.ts";
 import { ownerWords, type Ticket, type Decision, fenced, withComments } from "./review.ts";
 
@@ -309,7 +309,7 @@ const problemOf = (problem: Problem, base: Base): string => {
           : ""
       }`;
     case "main":
-      return `${baseName(base, "The default branch")} moved, and merging it into the work conflicts in:\n${list(problem.files)}\nRun \`git merge ${base.ref}\`: code's copy of ${baseName(base)}, as fetched when it found the conflict. Resolve only the conflicts: keep what both sides meant, change nothing else. Make the checks pass, and commit the merge.`;
+      return `${baseName(base, "The default branch")} moved, and merging it into the work conflicts in:\n${list(problem.files)}\nRun \`git merge ${mergeRefOf(base)}\`: code's copy of ${baseName(base)}, as fetched when it found the conflict. Resolve only the conflicts: keep what both sides meant, change nothing else. Make the checks pass, and commit the merge.`;
     case "owner":
       return `The last round changed files the test writer wrote, and the owner sent that back. Code put these back as they were before that round:\n${list(problem.files)}\n\nThe owner's note:\n\n> ${problem.note.replace(/\n/g, "\n> ")}\n\nThe rest of that round's work is in your copy. Make the checks pass with those files as they are now.${
         problem.last === null ? "" : `\n\nThis is what that round was fixing. Its work may have closed some of it; close the rest:\n\n${problemOf(problem.last, base)}`

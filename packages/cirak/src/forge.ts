@@ -129,7 +129,7 @@ export interface BranchForge {
   readonly isPublic: (repo: Repo) => Effect.Effect<boolean, ForgeError>;
 }
 
-/** The newest PR from a branch: what a start on that branch reads. */
+/** The newest PR from a branch: what a start on that branch reads, and each step of a lane that builds on it. */
 export type BasePr = {
   readonly number: number;
   readonly state: "open" | "closed" | "merged";
@@ -140,6 +140,8 @@ export type BasePr = {
 export interface BaseForge {
   /** The newest PR from the repo's own branch `head`, in any state, or null. */
   readonly newestPrFrom: (repo: Repo, head: string) => Effect.Effect<BasePr | null, ForgeError>;
+  /** Points the open PR `pr` at the branch `base`. */
+  readonly retargetPr: (repo: Repo, pr: number, base: string) => Effect.Effect<void, ForgeError>;
 }
 
 export class Forge extends Context.Service<
@@ -339,6 +341,10 @@ const ClosePull = GitHub.route("PATCH /repos/{owner}/{repo}/pulls/{pull_number}"
 });
 const EditPull = GitHub.route("PATCH /repos/{owner}/{repo}/pulls/{pull_number}", {
   payload: Schema.Struct({ body: Schema.String }),
+  success: Schema.Struct({ number: Schema.Int }),
+});
+const RetargetPull = GitHub.route("PATCH /repos/{owner}/{repo}/pulls/{pull_number}", {
+  payload: Schema.Struct({ base: Schema.String }),
   success: Schema.Struct({ number: Schema.Int }),
 });
 const rollupQuery = `query($owner:String!, $name:String!, $pr:Int!) {
@@ -542,6 +548,8 @@ const make = Effect.gen(function* () {
       ).pipe(
         Effect.map(([pr]) => (pr === undefined ? null : { number: pr.number, state: pr.merged_at !== null ? ("merged" as const) : pr.state, into: pr.base.ref })),
       ),
+    retargetPr: (repo, pr, base) =>
+      run(GitHub.call(RetargetPull, { params: { ...params(repo), pull_number: pr }, payload: { base } })).pipe(Effect.asVoid),
     issue: (repo, n) =>
       Effect.gen(function* () {
         const at = { ...params(repo), issue_number: n };

@@ -44,8 +44,10 @@ const fetchInto = (root: string, from: string, into: string): string => {
 /**
  * The branch a lane builds on, and the ref that keeps its tip as last fetched. `branch` null: the default branch, whose
  * ref every lane without a base of its own shares. A lane on another branch has its own ref, since lanes run side by side.
+ * `left`: only for a lane whose first base merged into the default branch. `held` is the last commit of that base the lane
+ * holds, and `joint` the ref that keeps what a fixer merges when the default branch conflicts (`catchUp`).
  */
-export type Base = { readonly branch: string | null; readonly ref: string };
+export type Base = { readonly branch: string | null; readonly ref: string; readonly left?: { readonly held: string; readonly joint: string } };
 
 export const MAIN: Base = { branch: null, ref: "refs/cirak/base" };
 
@@ -53,6 +55,12 @@ const onRef = (issue: number) => `refs/cirak/on/${issue}`;
 
 /** What issue `issue`'s lane builds on, given the branch its events name (work.ts, `baseOf`). Not under `MAIN`'s ref: git allows no ref below another. */
 export const baseFor = (issue: number, branch: string | null): Base => (branch === null ? MAIN : { branch, ref: onRef(issue) });
+
+/** What a lane builds on once its first base merged into the default branch. It wrote that base's ref, so that one is free. */
+export const baseAfter = (issue: number, held: string): Base => ({ ...MAIN, left: { held, joint: onRef(issue) } });
+
+/** The ref an agent merges to take the base in by hand. */
+export const mergeRefOf = ({ ref, left }: Base): string => left?.joint ?? ref;
 
 /** How a text names `base`; `main`: its words for the default branch. */
 export const baseName = ({ branch }: Base, main = "the default branch"): string => (branch === null ? main : `\`${branch}\``);
@@ -68,7 +76,7 @@ export const fetchLane = (root: string, issue: number, branch: string): string =
   fetchInto(root, `refs/heads/${branch}`, laneRef(issue));
 
 /** Has origin a branch of this name now. */
-const onOrigin = (root: string, branch: string): boolean => must(root, "ls-remote", "origin", `refs/heads/${branch}`) !== "";
+export const onOrigin = (root: string, branch: string): boolean => must(root, "ls-remote", "origin", `refs/heads/${branch}`) !== "";
 
 const rulesRef = (issue: number) => `refs/cirak/rules/${issue}`;
 
@@ -389,8 +397,9 @@ export const uncommitted = (at: string): ReadonlyArray<string> => must(at, "stat
 /** The commit a copy is at. */
 export const headOf = (at: string): string => must(at, "rev-parse", "HEAD");
 
-/** How many commits `at`'s HEAD has that the base's tip does not. Fetches first. */
-export const aheadOfBase = (at: string, base: Base = MAIN): number => Number(must(at, "rev-list", "--count", `${fetchBase(at, base)}..HEAD`));
+/** How many commits `at`'s HEAD has that the base's tip does not, and no base the lane left did. Fetches first. */
+export const aheadOfBase = (at: string, base: Base = MAIN): number =>
+  Number(must(at, "rev-list", "--count", "HEAD", "--not", fetchBase(at, base), ...(base.left ? [base.left.held] : [])));
 
 /** Has `at`'s HEAD a commit, other than a merge, that neither `tip` nor the base as last fetched has. */
 export const addsWork = (at: string, tip: string, base: Base): boolean =>
@@ -409,8 +418,36 @@ export const baseTip = (root: string, base: Base): string => must(root, "rev-par
 /**
  * The base commit `sha` was built and checked on: where it left the base as last fetched (their merge base). Tea's
  * `Main.tested`: when it is not the tip, the base moved on, and the head was never tested with what landed since.
+ * After the lane left a base, it is that base's commit `sha` holds, until `sha` has more of the default branch than that
+ * commit had.
  */
-export const testedOn = (root: string, sha: string, base: Base = MAIN): string => must(root, "merge-base", base.ref, sha);
+export const testedOn = (root: string, sha: string, base: Base = MAIN): string => {
+  const met = must(root, "merge-base", base.ref, sha);
+  if (base.left === undefined) return met;
+  const stood = must(root, "merge-base", base.left.held, sha);
+  return isIn(root, met, stood) ? stood : met;
+};
+
+/** Is commit `older` in the history of `newer`. Throws when git cannot say. */
+const isIn = (root: string, older: string, newer: string): boolean => {
+  const done = git(root, "merge-base", "--is-ancestor", older, newer);
+  if (done.status !== 0 && done.status !== 1) throw new GitError(`git merge-base failed: ${lastLine(done.stderr)}`);
+  return done.status === 0;
+};
+
+/**
+ * The last commit of its base that issue `issue`'s lane holds, once the base's PR `pr` merged. Null when the lane holds
+ * a commit of the base that was not in that PR, so the merge did not bring it along. Reads the base as the lane last
+ * fetched it. A lane with no commits yet holds what it would start from.
+ */
+export const lastHeld = (root: string, issue: number, base: Base, pr: number): string | null => {
+  const merged = fetchPr(root, pr);
+  const tip = baseTip(root, base);
+  const saved = savedOf(root, issue);
+  if (saved === null) return must(root, "merge-base", tip, merged);
+  const held = must(root, "merge-base", tip, saved);
+  return isIn(root, held, merged) ? held : null;
+};
 
 /**
  * Tea's carry, `replayed` (tea: stages/pipeline/carry.ts): the diff a review judged (`given`, from its base to its
@@ -427,8 +464,8 @@ export const replays = (
   return done.stdout.trim().split("\n")[0] === must(root, "rev-parse", `${now.head}^{tree}`);
 };
 
-/** Is code's last fetch of the base in `at`'s HEAD. Does not fetch. */
-export const hasFetchedMain = (at: string, base: Base): boolean => contains(at, base.ref);
+/** Is code's last fetch of the base, or what it left for a fixer to merge, in `at`'s HEAD. Does not fetch. */
+export const hasFetchedMain = (at: string, base: Base): boolean => contains(at, mergeRefOf(base));
 
 /** Where a lane stands against its base, after `catchUp`. */
 export type CatchUp =
@@ -441,12 +478,18 @@ export type CatchUp =
 
 /**
  * Takes the base into the lane by a merge, never a rebase: the commits checks and review judged stay those
- * commits, and the lane only moves forward. Merges in a throwaway worktree, so nothing of the owner's moves.
+ * commits, and the lane only moves forward. Merges in a throwaway worktree, so nothing of the owner's moves. The first
+ * time after the lane left a base, `joinMain` does it.
  */
 export const catchUp = (root: string, home: LaneHome, base: Base = MAIN): CatchUp => {
   const tip = fetchBase(root, base);
   const head = tipOf(root, home);
   if (git(root, "merge-base", "--is-ancestor", tip, head).status === 0) return { _tag: "Current", head };
+  if (base.left !== undefined) {
+    const from = testedOn(root, head, base);
+    if (from !== must(root, "merge-base", tip, head)) return joinMain(root, home, { from, tip, head, joint: base.left.joint });
+    must(root, "update-ref", base.left.joint, tip);
+  }
   mkdirSync(workRoot(), { recursive: true });
   const at = join(workRoot(), `catchup-${home.issue}-${process.pid}-${Date.now()}`);
   must(root, "worktree", "add", "--detach", "--quiet", at, head);
@@ -463,6 +506,29 @@ export const catchUp = (root: string, home: LaneHome, base: Base = MAIN): CatchU
   } finally {
     git(root, "worktree", "remove", "--force", at);
   }
+};
+
+/**
+ * Takes the default branch's `tip` into a lane whose base merged there as one new commit (a squash). The lane's `head`
+ * holds the base's own commits, so a plain merge would see the base's changes on both sides, and conflict where the lane
+ * edited them. This one starts from `from`, the base's commit the lane holds. When it conflicts all the same, `joint`
+ * gets a commit with the tip's files and both `tip` and `from` as parents: `git merge` of it is this same merge.
+ */
+const joinMain = (
+  root: string,
+  home: LaneHome,
+  { from, tip, head, joint }: { readonly from: string; readonly tip: string; readonly head: string; readonly joint: string },
+): CatchUp => {
+  const done = git(root, "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", `--merge-base=${from}`, head, tip);
+  const [tree = "", ...files] = done.stdout.split("\0").filter(Boolean);
+  if (done.status === 0) {
+    const sha = must(root, "commit-tree", tree, "-p", head, "-p", tip, "-m", `Merge the default branch into ${home.branch}`);
+    saveLane(root, home, sha);
+    return { _tag: "Merged", sha };
+  }
+  if (done.status !== 1 || files.length === 0) throw new GitError(`git merge-tree failed: ${lastLine(done.stderr || done.stdout)}`);
+  must(root, "update-ref", joint, must(root, "commit-tree", `${tip}^{tree}`, "-p", tip, "-p", from, "-m", "The default branch, with the merged base's own commits"));
+  return { _tag: "Conflicts", files };
 };
 
 export type Place =

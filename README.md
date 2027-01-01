@@ -67,6 +67,16 @@ Use it to build on work that is not merged yet, such as a lane you hold before i
 - With `ship.ask = false` the lane merges into its base without asking, also while the base's own lane is held. Nothing
   reaches the default branch by that merge.
 
+Before each step the lane also looks at what became of its base:
+
+- **Merged into the default branch:** the lane builds on the default branch from then on. Its open PR is pointed there, the
+  default branch is taken in, and the checks run again, also when the merge was a squash. The PR then shows only the
+  lane's own changes, and its merge closes the issue as usual. For a çırak lane's branch the merge is enough, since çırak
+  deletes no branch. Any other branch, such as `develop`, must also be deleted: while it is there, it stays the base.
+- **Anything else that ends it:** its PR was closed without a merge, it was merged into another branch, it is gone with no
+  merged PR, or the lane holds commits of it that its merged PR did not have. The lane stops, merges nothing, and says
+  what happened. Bring the base back as the line says and resume, or close the lane.
+
 A PR merges only if GitHub says it goes into the lane's own base, with or without `--base`. If someone pointed it at
 another branch, the lane stops and names both. Point it back on GitHub, then resume.
 

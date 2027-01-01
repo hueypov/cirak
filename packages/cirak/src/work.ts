@@ -43,9 +43,13 @@ import {
   headOf,
   inProject,
   keepClosed,
+  lastHeld,
+  mergeRefOf,
+  onOrigin,
   type LaneHome,
   laneRef,
   type Base,
+  baseAfter,
   baseFor,
   baseName,
   fetchBase,
@@ -344,6 +348,8 @@ export const commentOf = (event: Event, lane: Lane, base: Base = MAIN): string =
         return `${baseName(base, "The default branch")} moved and conflicts with the work in:\n${event.files.map((f) => `- ${f}`).join("\n")}`;
       case "MainMoved":
         return `${baseName(base, "The default branch")} moved. Catching up and checking again.`;
+      case "BaseMoved":
+        return `\`${event.from}\`, which this lane was built on, is merged into the default branch with #${event.pr}. The lane builds on the default branch from now on, and its PR goes there.${lane._tag === "Check" ? " Taking it in and checking again." : ""}`;
       case "ChecksPassed":
         return `Checks passed at ${short(event.sha)}.${event.retried ? ` ${retriedWords(event.retried)}.` : ""}`;
       case "CiFailed":
@@ -2539,13 +2545,70 @@ const stillHolds = (t: Target, id: string, fence: number) =>
   });
 
 /**
+ * What the end of the lane's base `name` does to the lane: BaseMoved once the base's work is in the default branch, Stuck
+ * when it ended any other way, or null while it lives. A çırak lane's branch ends at its merge, since çırak deletes no
+ * branch. Any other one, such as `develop`, can merge often, so it ends only when it is also gone. The proof of the move
+ * is GitHub's: the base's newest PR merged into the default branch, with every commit of the base that the lane holds.
+ */
+const baseEnd = (t: OnBranch, name: string) =>
+  Effect.gen(function* () {
+    const forge = yield* Forge;
+    const { newestPrFrom } = forge;
+    const stop = (what: string) => ({ _tag: "Stuck", reason: `this lane builds on ${name}, and ${what}, then resume, or close this lane.` }) satisfies Event;
+    if (!newestPrFrom) return yield* refuse(`this GitHub service cannot say whether the PR of ${name} has ended`);
+    const pr = yield* newestPrFrom(t.repo, name);
+    if (pr?.state === "open") return null;
+    if (pr?.state === "closed") return stop(`its PR #${pr.number} was closed without a merge. Reopen that PR`);
+    const here = yield* gitOr(() => onOrigin(t.root, name));
+    if (here && (pr === null || laneNamed(name) === null)) return null;
+    if (pr === null) return stop("that branch is gone from GitHub with no merged PR. Bring the branch back");
+    const main = yield* forge.defaultBranch(t.repo);
+    if (pr.into !== main) return stop(`its PR #${pr.number} was merged into ${pr.into}, not into ${main}. Get that work into ${main} with a new PR from ${name}`);
+    const held = yield* gitOr(() => lastHeld(t.root, t.issue, t.base, pr.number));
+    if (held === null)
+      return stop(`this lane holds commits of it that its merged PR #${pr.number} did not have. Get them into ${main} with a new PR from ${name}`);
+    return { _tag: "BaseMoved", from: name, pr: pr.number, held } satisfies Event;
+  });
+
+/** Points the lane's open PRs, its work's and its rule changes', at the default branch. One that goes there already is left. */
+const pointAtMain = (t: OnBranch) =>
+  Effect.gen(function* () {
+    const forge = yield* Forge;
+    const main = yield* forge.defaultBranch(t.repo);
+    for (const branch of [t.branch, rulesBranchOf(t)]) {
+      const pr = yield* forge.prFor(t.repo, branch);
+      if (pr === null || (yield* forge.pr(t.repo, pr)).base === main) continue;
+      if (!forge.retargetPr) return yield* refuse(`this GitHub service cannot point PR #${pr} at ${main}`);
+      yield* forge.retargetPr(t.repo, pr, main);
+    }
+  });
+
+/**
+ * Looks at the base of a lane on another branch, and moves the lane when that base has ended (`baseEnd`). A lane on the
+ * default branch, ended or stopped asks GitHub nothing. The PRs are pointed first and the event is kept last, so a run
+ * that stopped between the two does it again. A read that fails leaves the lane as it is, for the next run.
+ */
+const followBase = (target: Target, kept: Kept, guard: Guard) =>
+  Effect.gen(function* () {
+    const t = onBranch(target, kept.events);
+    const over = kept.lane._tag === "Done" || kept.lane._tag === "Closed" || kept.lane._tag === "Parked";
+    if (t.base.branch === null || over) return kept;
+    const event = yield* baseEnd(t, t.base.branch);
+    if (event === null) return kept;
+    yield* guard;
+    if (event._tag === "BaseMoved") yield* pointAtMain(t);
+    return yield* move(t, kept, event);
+  });
+
+/**
  * Runs code steps until an agent or a person must act, and says what that is. `operator`: the id of the operator
  * running it, which must hold the lane; null when the owner runs it by hand. While code runs, the lease lives `ttl`
  * milliseconds and is renewed every third of that, however long a step's commands take and also after a renewal failed;
  * when an agent or a person has the step, it is held for as long as they may take. Once another operator took the lane,
  * no step keeps its event, so none leaves a comment or a label. Who has the issue on GitHub is read before each step it
  * runs or hands out, and again after the checks of a merge or of the rule changes' review: it fails once someone else
- * does (`stillOurs`). A lane that has ended is not asked about.
+ * does (`stillOurs`). A lane that has ended is not asked about. Before each of those steps, a lane on another branch looks
+ * at what became of it (`followBase`).
  */
 export const next = (t: Target, operator: string | null = null, ttl = CODE_TTL) =>
   Effect.gen(function* () {
@@ -2564,7 +2627,9 @@ export const next = (t: Target, operator: string | null = null, ttl = CODE_TTL) 
         .pipe(Effect.catch((e) => Effect.logWarning(`could not label the issue: ${e.why}`)));
     }
     let waiting: string | null = null;
-    while (moverOf(kept.lane) === "code") {
+    for (;;) {
+      kept = yield* followBase(t, kept, guard).pipe(Effect.provideService(Store, own));
+      if (moverOf(kept.lane) !== "code") break;
       yield* guard;
       const ran = yield* runCode(t, kept, guard).pipe(Effect.provideService(Store, own));
       if ("waiting" in ran) {
@@ -2609,13 +2674,20 @@ export const branchOf = (t: Target, events: ReadonlyArray<Event> = []): string =
   return started?._tag === "Started" ? started.branch : `${t.config.prefix}cirak-${t.issue}`;
 };
 
+/** What moved the lane to the default branch, or undefined. */
+const movedIn = (events: ReadonlyArray<Event>) => events.find((e) => e._tag === "BaseMoved");
+
 /** The lane's base branch now, from its own events; null: the default branch. */
 export const baseOf = (events: ReadonlyArray<Event>): string | null => {
+  if (movedIn(events)) return null;
   const started = events.find((e) => e._tag === "Started");
   return started?._tag === "Started" ? (started.base?.branch ?? null) : null;
 };
 
-const onBranch = (t: Target, events: ReadonlyArray<Event>): OnBranch => ({ ...t, branch: branchOf(t, events), base: baseFor(t.issue, baseOf(events)) });
+const onBranch = (t: Target, events: ReadonlyArray<Event>): OnBranch => {
+  const moved = movedIn(events);
+  return { ...t, branch: branchOf(t, events), base: moved ? baseAfter(t.issue, moved.held) : baseFor(t.issue, baseOf(events)) };
+};
 
 /** Where the copy of the lane's current step starts: what `cirak workspace` passes to `workspace`. */
 export const placeFor = (target: Target, { lane, events }: Kept): Place => {
@@ -2750,7 +2822,7 @@ const ownTestsOn = (t: Target, cwd: string, lane: Extract<Lane, { _tag: "Build" 
       );
   });
 
-const mergeFirst = (base: Base) => `${baseName(base)} is not merged in yet: run \`git merge ${base.ref}\`, resolve, commit, then again`;
+const mergeFirst = (base: Base) => `${baseName(base)} is not merged in yet: run \`git merge ${mergeRefOf(base)}\`, resolve, commit, then again`;
 
 /**
  * A builder is done: code saves its copy's commits on the lane, on this machine. After a split plan's last task, or a
