@@ -7,7 +7,8 @@
  *
  * A check that fails at a PR's head is then run on the default branch's tip, under the same rule. If it fails there too,
  * the PR did not break it: the answer is `MainRed`, and the lane stops for a person instead of spending a fix round on it.
- * A check that is red at the merge is tried there too (`firstRedOnMain`), and stops the lane in the same way.
+ * A check that is red at the merge is tried there too (`firstRedOnMain`), and stops the lane in the same way. Before
+ * either stop, work.ts looks whether the default branch still sets that check with the same command (`stopOnMainRed`).
  *
  * The lane's runs are clean (`checkAt`): the install and every check get an empty home and only a few variables, and a
  * command that moves its copy to another commit gives no result. The merge trusts such a pass at the same commit when it

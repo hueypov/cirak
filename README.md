@@ -216,9 +216,21 @@ the merge:
 The checks also run at the merge when the recorded pass does not cover the current checks, for example because a check
 was added after it.
 
-The merge reads the settings on the default branch again when it starts, and once more just before it merges. So a check
-that lands there while the lane is on its way to the merge runs first. If the settings there do not load, the lane stops
-without merging and names the file. Fix it on the default branch, then resume.
+The checks before the review use the settings of the default branch they just took in. The merge reads the settings on
+the default branch again when it starts, and once more just before it merges. So a check that lands there while the lane
+is on its way to the merge runs first. If a check fails on the default branch too, çırak looks there once more before it
+says "main is already red". When that check or the install was changed or dropped there meanwhile, the lane goes on with
+the new settings.
+
+If the settings do not load at one of these steps, the lane stops without merging, and the reason says where the fix is:
+
+- **On the default branch**, when the repo's `.cirak.toml` has an error.
+- **On your machine**, when your çırak is older than `[cirak] minimum`, or your own settings file or an account in it has
+  an error. Update çırak or fix that file.
+- **In either place**, when `.cirak.toml` uses a model from an account you do not have. Add the account on your machine,
+  or change the model on the default branch.
+
+Then resume.
 
 Run one command in the project's folder. It opens a PR with the settings and workflow moves, prints its link, and
 leaves your folder alone. With `--here` it edits the files in the current folder instead, with no commit and no PR.
