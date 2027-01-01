@@ -41,8 +41,8 @@ holds for a take-over, for a start after `cirak close --keep-issue`, and for a p
 - `cirak operator --issue N --continue <branch>` begins at that branch's last commit. Triage and the plan see its commits,
   no test writer runs before the first build, and the first builder merges the default branch in. Nothing from the other
   machine is trusted: the lane runs its own checks and review, and only then pushes to the same branch. It uses the open
-  PR and replaces its text, or opens a PR when there is none. If someone pushed to the branch meanwhile, the lane stops
-  and says so.
+  PR, or opens one when there is none. The open PR's text is replaced when the lane built something new, and the old text
+  stays when nothing new was built. If someone pushed to the branch meanwhile, the lane stops and says so.
 - `cirak operator --issue N --fresh` leaves the old branch and its PR as they are, and works on a branch of its own.
 
 Run the command as printed: it keeps `--take-issue` and `--take-over` when you gave them, and `--base` with `--fresh`. With no work branch on GitHub,
@@ -103,7 +103,7 @@ build or fix agent.
   copy with its own install, so many commits take a while. If it fails on one, nothing is pushed.
 - It is refused once someone else has the issue, so share first and hand over after. It works on a lane closed with
   `--keep-issue` while nobody else has the issue.
-- It is refused while the tests written first are not settled.
+- It is refused before a first build or settled tests are saved, and while the tests written first are not settled.
 - The push is never forced. If the branch has commits your lane does not, it is refused.
 
 ### When someone else takes the issue

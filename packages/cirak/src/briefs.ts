@@ -48,9 +48,9 @@ type BuildLane = PromptLane<"Build">;
 const OWN_TESTS =
   "This issue is small, so no test writer runs. Write the few tests the change needs yourself, with the plan's properties as the list: each must fail without your change. The reviewer judges them.";
 
-/** What each builder of a lane that continues existing work is told: no test writer ran before its builds. */
+/** What each builder of a lane that continues existing work writes itself: no test writer runs on the plan there. */
 const MISSING_TESTS =
-  "No test writer ran before this build, because the lane continues existing work. Write the tests that are missing for what you build yourself, with the plan's properties as the list: each `new` one must fail without its change. The reviewer judges them.";
+  "Write the tests that are missing for what you build yourself, with the plan's properties as the list: each `new` one must fail without its change. The reviewer judges them.";
 
 /** What a change to the test writer's files does (work.ts, `touchedIn`). */
 const KEEP_TESTS = "Do not change them: a change to one stops the lane for the owner, whether or not a deviation names it.";
@@ -119,12 +119,18 @@ const keptPaths = (lane: AgentLane): string => {
 
 /**
  * The tests a builder must make pass, written first by the test writer, and the names they import. Empty when none. In a
- * split plan only the tests of its task and the ones before are on the lane (`taskWords` says so of the others).
+ * split plan only the tests of its task and the ones before are on the lane (`taskWords` says so of the others). On a
+ * lane that continues existing work, the test writer's files there (`written`) come from an earlier task's rounds.
  */
-const testsOf = (lane: BuildLane) => {
+const testsOf = (lane: BuildLane, written: ReadonlyArray<string>) => {
   const tests = lane.brief.tests;
   if (lane.brief.small) return `${OWN_TESTS}\n`;
-  if (lane.brief.continues) return `${MISSING_TESTS}\n${namesWords(lane, "Build these names as written:")}`;
+  if (lane.brief.continues) {
+    const before = written.length
+      ? `The lane continues existing work, and has tests from the test writer, written in earlier rounds (${written.join(", ")}). ${KEEP_TESTS}`
+      : "No test writer ran before this build, because the lane continues existing work.";
+    return `${before} ${MISSING_TESTS}\n${namesWords(lane, "Build these names as written:")}`;
+  }
   const api = namesWords(lane, "The tests import these names; build them as written:");
   if (tests === null) return api;
   if (lane.brief.properties.some((p) => p.task !== undefined)) {
@@ -147,12 +153,12 @@ const continuedStart = (branch: string, base: Base) =>
   `Your copy has the commits of \`${branch}\`: unmerged work on this issue from another lane, which this lane continues. Nothing has checked or reviewed it here, so read it before you build on it, and fix what is wrong in it. First run \`git merge ${base.ref}\`, code's copy of ${baseName(base)}. Resolve any conflicts, keeping what both sides meant, and commit the merge on its own. \`cirak built\` refuses your work without it. If nothing is left to build after that, commit nothing more and report: the owner is asked.`;
 
 /** Where the builder's copy starts, and what of the plan it builds. */
-const taskOf = (lane: BuildLane, base: Base) => {
+const taskOf = (lane: BuildLane, written: ReadonlyArray<string>, base: Base) => {
   const count = buildsOf(lane.brief);
   const start = lane.brief.continues ? continuedStart(lane.brief.continues.branch, base) : lane.brief.tests !== null ? `Your copy is at the tests' commit, on top of ${baseName(base)}.` : `Your copy is at ${baseName(base)}'s tip.`;
-  if (count === 1) return `${start} Implement the plan. ${testsOf(lane)}`;
+  if (count === 1) return `${start} Implement the plan. ${testsOf(lane, written)}`;
   const last = lane.task === count - 1 ? " This is the last task: your report's summary is the PR's, so cover the whole change." : "";
-  return `${lane.task === 0 ? `${start} ` : ""}${taskWords(lane, "Build")}${last}\n${testsOf(lane)}`;
+  return `${lane.task === 0 ? `${start} ` : ""}${taskWords(lane, "Build")}${last}\n${testsOf(lane, written)}`;
 };
 
 const STUCK = '{"_tag":"Stuck","reason":"<one line>"}';
@@ -244,7 +250,7 @@ export const briefOf = (
         issue,
         info,
         config,
-        `${head}\n\nStep: BUILD. ${taskOf(lane, base)}`,
+        `${head}\n\nStep: BUILD. ${taskOf(lane, written, base)}`,
         `Make the checks pass, and commit. Do not push and do not open a PR: code saves your commits${buildsOf(lane.brief) > 1 ? ", starts the next task from them" : ""}, and opens the PR once checks and review pass. When it is committed, write a report file outside the repo (for example \`/tmp/cirak-${issue}-build.json\`):
   ${REPORT_SHAPE}
 ${DEVIATIONS}
