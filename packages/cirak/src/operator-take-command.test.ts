@@ -55,6 +55,7 @@ const github = (assigned: ReadonlyArray<string>) => {
     const route = `${method} ${url.pathname}`;
     if (route === "GET /user") return json(200, { login: "ada", id: 1 });
     if (route === "GET /repos/acme/web") return json(200, { full_name: "acme/web", default_branch: "main" });
+    if (route === "GET /repos/acme/web/branches") return json(200, []);
     if (route === `GET ${at}`) return json(200, issue());
     if (route === `GET ${at}/comments` || route === `GET ${at}/labels`) return json(200, []);
     if (route === `POST ${at}/labels`) return json(200, []);
