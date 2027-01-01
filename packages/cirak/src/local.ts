@@ -234,9 +234,9 @@ export const committed = (root: string, path: string, base: Base = MAIN): string
 export const changedFiles = (root: string, sha: string, base: Base): ReadonlyArray<string> =>
   raw(root, "diff", "--name-only", "--no-renames", "-z", `${base.ref}...${sha}`).split("\0").filter(Boolean);
 
-/** Every file that differs between commits `from` and `to`. */
+/** Every file that differs between commits `from` and `to`. A moved file is both its paths. */
 export const changedBetween = (root: string, from: string, to: string): ReadonlyArray<string> =>
-  must(root, "diff", "--name-only", from, to).split("\n").filter(Boolean);
+  raw(root, "diff", "--name-only", "--no-renames", "-z", from, to).split("\0").filter(Boolean);
 
 /** Every file `at`'s HEAD changes since commit `from`. */
 export const changedAll = (at: string, from: string): ReadonlyArray<string> =>
