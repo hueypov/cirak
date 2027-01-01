@@ -39,6 +39,7 @@ import {
   filesAt,
   textAt,
   contains,
+  contentOf,
   hasFetchedMain,
   headOf,
   inProject,
@@ -67,6 +68,8 @@ import {
   keepBrokenDraft,
   keepHere,
   publishLane,
+  movedPast,
+  parentsOf,
   pushedMeanwhile,
   pushTo,
   saveLane,
@@ -1409,20 +1412,53 @@ const mainFor = (t: OnBranch, sha: string) =>
     return { tip: baseTip(t.root, t.base), tested: testedOn(t.root, sha, t.base) };
   });
 
+/** The lane while its rule changes are on a PR of their own that code may move. */
+type RulesLane = Extract<Lane, { _tag: "ExamReview" | "ExamMerge" }>;
+
+/** The lane's rule files that differ between the base commits `from` and `to`. */
+const rulesMoved = (t: OnBranch, lane: RulesLane, from: string, to: string): ReadonlyArray<string> =>
+  changedBetween(t.root, from, to).filter((f) => lane.files.includes(f));
+
+/** The merge of the base commit `tip` into the rule changes: `tip`'s files, with the lane's rule files on top. Moves no ref. */
+const mergeIntoRules = (t: OnBranch, lane: RulesLane, tip: string): string =>
+  commitFiles(t.root, tip, filesOf(t, lane.sha, lane.files), `Take ${t.base.branch ?? "main"} into the rule changes for #${t.issue}`, [lane.sha, tip]);
+
+/**
+ * The rule branch's tip on origin, when it is the merge `takeMainIntoRules` makes from the lane's commit: a run was
+ * stopped between its push and the save, and only the event is missing. Null for any other tip. The merge is made again
+ * from the same base commit and compared, but not by id: that holds a time. Fetches the base and the rule branch.
+ */
+const unsavedMerge = (t: OnBranch, lane: RulesLane) =>
+  tryOr(() => {
+    fetchBase(t.root, t.base);
+    const head = fetchRules(t.root, t.issue, rulesBranchOf(t));
+    if (head === null) return null;
+    const [saved, taken] = parentsOf(t.root, head);
+    if (saved !== lane.sha || taken === undefined || !movedPast(t.root, lane.sha, taken, t.base)) return null;
+    if (rulesMoved(t, lane, testedOn(t.root, lane.sha, t.base), taken).length) return null;
+    return contentOf(t.root, head) === contentOf(t.root, mergeIntoRules(t, lane, taken)) ? head : null;
+  });
+
 /**
  * Takes a base that moved on into the rule changes' PR. One that changed a rule file sends them back to their
- * writer; else a merge commit keeps the rule files as they are.
+ * writer; else a merge commit keeps the rule files as they are. When a stopped run already pushed such a merge and
+ * GitHub still named the old head, that merge is the answer, with no second one.
  */
 const takeMainIntoRules = (
   t: OnBranch,
-  lane: Extract<Lane, { _tag: "ExamReview" | "ExamMerge" }>,
+  lane: RulesLane,
   main: { readonly tip: string; readonly tested: string },
   guard: Guard,
 ): Effect.Effect<Event, string | NotOurs, Store | Forge> =>
   Effect.gen(function* () {
-    const moved = yield* tryOr(() => changedBetween(t.root, main.tested, main.tip).filter((f) => lane.files.includes(f)));
+    const unsaved = yield* unsavedMerge(t, lane);
+    if (unsaved !== null) {
+      yield* untilHeadIs(t, lane.pr, unsaved);
+      return { _tag: "ExamCaughtUp", sha: unsaved } satisfies Event;
+    }
+    const moved = yield* tryOr(() => rulesMoved(t, lane, main.tested, main.tip));
     if (moved.length) return { _tag: "ExamRedo", note: `${baseName(t.base, "main")} changed ${moved.join(", ")} since. Write each change again on ${baseName(t.base, "main")}'s version.` } satisfies Event;
-    const merged = yield* tryOr(() => commitFiles(t.root, main.tip, filesOf(t, lane.sha, lane.files), `Take ${t.base.branch ?? "main"} into the rule changes for #${t.issue}`, [lane.sha, main.tip]));
+    const merged = yield* tryOr(() => mergeIntoRules(t, lane, main.tip));
     yield* guarded(guard);
     yield* tryOr(() => pushTo(t.root, rulesBranchOf(t), merged));
     yield* untilHeadIs(t, lane.pr, merged);
@@ -1432,20 +1468,26 @@ const takeMainIntoRules = (
 /**
  * The rule changes' PR, checked and reviewed by code before the owner reads it (tea: stages/pipeline/exam-pull.ts,
  * `exam_review`): a base that moved on is taken in, so a fix there after a stop counts; then the checks at
- * its head, red back to the writer; then one review against a line per change the plan lists, judged by the rules on
+ * its head, red back to the writer, unless it is red on the base too: then the lane stops, or the step starts over when
+ * the base no longer sets that check that way; then one review against a line per change the plan lists, judged by the rules on
  * the base. A finding sends them back to the writer with it. `guard` is asked between the two: the checks can take long,
  * and the review is paid. The checks, the pass and the brief use the settings on the base commit the rule
- * changes stand on, not the run's start. Exported so tests can run it without git.
+ * changes stand on, not the run's start. A head that is çırak's own merge of the base, pushed by a run that stopped
+ * before it saved the step, is saved now; any other head the lane did not leave stops it. Exported so tests can run it
+ * without git.
  */
-export const reviewExam = (target: Target, lane: Extract<Lane, { _tag: "ExamReview" }>, issue: Ticket, { events, before }: Kept, guard: Guard) =>
+export const reviewExam = (target: Target, lane: Extract<Lane, { _tag: "ExamReview" }>, issue: Ticket, kept: Kept, guard: Guard): Effect.Effect<Event, NotOurs, Store | Forge | Lean> =>
   Effect.gen(function* () {
+    const { events, before } = kept;
     const t = onBranch(target, events);
     const forge = yield* Forge;
     const pr = yield* forge.pr(t.repo, lane.pr).pipe(Effect.mapError((e) => e.why));
     if (pr.state !== "open") return { _tag: "Stuck", reason: `the rule changes' PR #${lane.pr} is ${pr.state}` } satisfies Event;
+    // A target that cannot read other settings has no git: none to know its own merge by, or to take the base from.
     if (pr.head !== lane.sha)
-      return { _tag: "Stuck", reason: `the rule changes' PR #${lane.pr} is at ${short(pr.head)}, not ${short(lane.sha)} where the lane left it. Someone changed it; resume once it is back.` } satisfies Event;
-    // A target that cannot read other settings has no git to take the base from.
+      return t.settingsAt !== undefined && pr.head === (yield* unsavedMerge(t, lane))
+        ? ({ _tag: "ExamCaughtUp", sha: pr.head } satisfies Event)
+        : ({ _tag: "Stuck", reason: `the rule changes' PR #${lane.pr} is at ${short(pr.head)}, not ${short(lane.sha)} where the lane left it. Someone changed it; resume once it is back.` } satisfies Event);
     if (t.settingsAt !== undefined) {
       const main = yield* mainFor(t, lane.sha);
       if (main.tested !== main.tip) return yield* takeMainIntoRules(t, lane, main, guard);
@@ -1459,7 +1501,8 @@ export const reviewExam = (target: Target, lane: Extract<Lane, { _tag: "ExamRevi
       yield* warnRedNotCompared(checked, t.base);
       return { _tag: "ExamRedo", note: `the checks failed on the rule changes:\n${checked.output}` } satisfies Event;
     }
-    if (checked._tag === "MainRed") return mainRed(checked, t.base);
+    // The base no longer sets that check that way, so it moved: the step starts over, which takes it in.
+    if (checked._tag === "MainRed") return (yield* stopOnMainRed(t, config, checked)) ?? (yield* reviewExam(target, lane, issue, kept, guard));
     if (checked._tag === "Broken") return { _tag: "Stuck", reason: checked.why } satisfies Event;
     yield* guarded(guard);
     const store = yield* Store;
@@ -1519,7 +1562,8 @@ export const reviewExam = (target: Target, lane: Extract<Lane, { _tag: "ExamRevi
  * its review and that pass covers the checks and install set now. A red one goes back to the writer, unless it is red on
  * the base too: then the lane stops. The settings are the ones on the base at this step's fetch, not at the run's
  * start. When the last look finds other checks or another install there, or a red one is no longer set there that way, the
- * step starts over, which takes the base in. Null: GitHub's CI still runs.
+ * step starts over, which takes the base in. A head that is çırak's own merge of the base, pushed by a run that stopped
+ * before it saved the step, is saved now, with the same yes; any other head stops the lane. Null: GitHub's CI still runs.
  */
 const mergeExam = (t: OnBranch, lane: Extract<Lane, { _tag: "ExamMerge" }>, events: ReadonlyArray<Event>, guard: Guard): Effect.Effect<Event | null, NotOurs, Store | Forge> =>
   Effect.gen(function* () {
@@ -1534,7 +1578,9 @@ const mergeExam = (t: OnBranch, lane: Extract<Lane, { _tag: "ExamMerge" }>, even
     }
     if (pr.state === "closed") return { _tag: "Stuck", reason: `the rule changes' PR #${lane.pr} was closed` } satisfies Event;
     if (pr.head !== lane.sha)
-      return { _tag: "Stuck", reason: `the rule changes' PR #${lane.pr} is at ${short(pr.head)}, not ${short(lane.sha)} that you said yes to. Someone changed it; resume once it is back.` } satisfies Event;
+      return pr.head === (yield* unsavedMerge(t, lane))
+        ? ({ _tag: "ExamCaughtUp", sha: pr.head } satisfies Event)
+        : ({ _tag: "Stuck", reason: `the rule changes' PR #${lane.pr} is at ${short(pr.head)}, not ${short(lane.sha)} that you said yes to. Someone changed it; resume once it is back.` } satisfies Event);
     const main = yield* mainFor(t, lane.sha);
     const read = yield* settingsAt(t, () => main.tip);
     if ("stop" in read) return read.stop;
