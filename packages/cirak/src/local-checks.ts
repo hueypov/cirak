@@ -2,7 +2,7 @@ import { Effect } from "effect";
 import { execute, firstRedOnMain, type OnMain, type Retried, retriedOf, waitFor, withCleanCopy } from "./check.ts";
 import type { Config } from "./config.ts";
 import { Forge, type Repo } from "./forge.ts";
-import { fetchPr, headOf } from "./local.ts";
+import { type Base, fetchPr, headOf } from "./local.ts";
 
 type Result = { readonly name: string; readonly state: "green" | "red" };
 export type LocalRun = {
@@ -92,15 +92,15 @@ export const runLocal = async (root: string, pr: number, head: string, config: C
 };
 
 /**
- * Tries what is red in `run`, a run of `runLocal` with `config`, on the default branch. A red install is the first
+ * Tries what is red in `run`, a run of `runLocal` with `config`, on `base`, the lane's (missing: the default branch). A red install is the first
  * result and the only red one; there it runs as a check of its own, since a copy's install step only says it could not run.
  */
-export const redOnMain = (root: string, { results }: LocalRun, config: Config, stop?: AbortSignal): Promise<OnMain> => {
+export const redOnMain = (root: string, { results }: LocalRun, config: Config, stop?: AbortSignal, base?: Base): Promise<OnMain> => {
   const [first] = results;
   if (config.install.length && first?.name === "install" && first.state === "red")
-    return firstRedOnMain(root, [{ name: "install", run: config.install }], { ...config, install: [] }, "clean", stop);
+    return firstRedOnMain(root, [{ name: "install", run: config.install }], { ...config, install: [] }, "clean", stop, base);
   const red = new Set(results.filter((result) => result.state === "red").map((result) => result.name));
-  return firstRedOnMain(root, config.checks.filter((check) => red.has(check.name)), config, "clean", stop);
+  return firstRedOnMain(root, config.checks.filter((check) => red.has(check.name)), config, "clean", stop, base);
 };
 
 /** The run a clean pass before review stands for: every check in `config` green at `head`. Only for a pass known to cover them (`passedClean`). */

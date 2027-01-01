@@ -4,7 +4,7 @@ import { type ReadyToMerge, readyRules, readyToMerge } from "./ready.ts";
 
 const sha = "a".repeat(40);
 const criteria = criteriaOf(["one", "two"]);
-const proof = { pr: 7, sha, criteria, judged: [{ id: "c1", version: 1 }, { id: "c2", version: 1 }], head: sha, ci: "Green" as const, tested: "m", tip: "m" };
+const proof = { pr: 7, sha, criteria, judged: [{ id: "c1", version: 1 }, { id: "c2", version: 1 }], head: sha, ci: "Green" as const, tested: "m", tip: "m", goesInto: "main", base: "main" };
 
 describe("readyToMerge", () => {
   it("is ready only with a pass for every line at its current version, at the reviewed head", () => {

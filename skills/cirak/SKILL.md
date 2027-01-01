@@ -81,6 +81,17 @@ branches and PRs the line names, and ask: continue from that work, or start fres
 Then run the command the line printed for their answer, unchanged and with every flag it holds. Never choose for the
 owner. Nobody has to delete the old branch or close the old PR.
 
+When the owner wants #N built on top of another branch, such as a lane they hold before its merge, add `--base <branch>`
+(`cirak operator --issue <N> --base cirak-139`). The branch must be on GitHub. The lane's copies, checks and review then
+use that branch in place of the default one, and new commits on it are taken in before the checks. Its PRs go into that
+branch. After the merge the issue stays open, and a comment names the branch that has the work. It is only for a new
+lane, and not together with `--continue`. Never add it on your own. If it is refused, show the owner the line as it is.
+
+When that base merges into the default branch, the lane moves there by itself: its PR is pointed at the default branch, and
+the checks run again. A base that is no çırak lane's, such as `develop`, must also be deleted first. When the base ends any
+other way, such as a PR closed without a merge, the lane stops and says why. Show the owner that line: they bring the base
+back and resume, or close the lane. Never do either for them.
+
 Keep the operator's `threadId`. It is the one operator for #N: after the owner answers, you wake it with "continue"
 instead of starting a new one (below).
 
@@ -122,9 +133,9 @@ question and holds nothing up. Act on `mover`:
   the changed tests", `cirak approve --issue <N>`: the checks run next. On "send it back", `cirak changes --issue <N>
   --note "<the decision, restated>"`: code puts those files back, then one fix round starts with the note. Then continue the
   operator.
-- **person, step AwaitShipOk** — ask "Merge #<pr>?" If `ask` says why it needs their yes (files CODEOWNERS gives to
-  others, or changes to what judges the work: AGENTS.md, CLAUDE.md, `.cirak.toml`, the rubric, CI, Stryker), say that
-  in one line. On yes, `cirak approve --issue <N>`, then continue the operator.
+- **person, step AwaitShipOk** — ask "Merge #<pr>?", and name the branch when `ask` does. If `ask` says why it
+  needs their yes (files CODEOWNERS gives to others, or changes to what judges the work: AGENTS.md, CLAUDE.md,
+  `.cirak.toml`, the rubric, CI, Stryker), say that in one line. On yes, `cirak approve --issue <N>`, then continue the operator.
 - **person, step Parked, with "Choose one" in `ask`** — the fix rounds are spent (one by default) or fixing has
   stalled, and the work still fails. Show in a few lines what is left, for each point whether it breaks a normal run
   (yes, no, or not said), any tasks not built yet, and only the choices `say` lists. Then run what the owner picks and

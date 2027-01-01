@@ -26,7 +26,7 @@ import { type Criteria, listOf } from "./criteria.ts";
 import { type From, idOf, type LaneFinding, type Raised } from "./findings.ts";
 import type { IssueComment } from "./forge.ts";
 import type { Event } from "./lane.ts";
-import { fetchBase } from "./local.ts";
+import { type Base, fetchBase, MAIN } from "./local.ts";
 import { fillBrief, loadBrief } from "./prompts.ts";
 import { type Kind, KINDS, kindOf, kindsOf, type Rubric, rubricFor } from "./rubric.ts";
 
@@ -54,7 +54,7 @@ export type ReviewPack = {
   readonly checks: ReadonlyArray<string>;
   readonly files: ReadonlyArray<ChangedFile>;
   readonly diff: string;
-  /** The repo's rules for agents, as committed on the default branch: a change cannot loosen what it is judged by. */
+  /** The repo's rules for agents, as committed on the lane's base: a change cannot loosen what it is judged by. */
   readonly rules: ReadonlyArray<{ readonly file: string; readonly text: string }>;
   /** One rubric for each kind of file the change touches. */
   readonly rubrics: ReadonlyArray<Rubric>;
@@ -75,9 +75,9 @@ export const MAX_DIFF = 400_000;
 
 const git = (root: string, ...args: ReadonlyArray<string>) => spawnSync("git", ["-C", root, ...args], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
 
-/** Reads the pack from the project's git: the change at `head`, a commit it has, against the default branch. Throws if git cannot. */
-export const packReview = (root: string, given: Omit<ReviewPack, "files" | "diff" | "rules" | "rubrics">): ReviewPack => {
-  const base = fetchBase(root);
+/** Reads the pack from the project's git: the change at `head`, a commit it has, against the lane's base. Throws if git cannot. */
+export const packReview = (root: string, given: Omit<ReviewPack, "files" | "diff" | "rules" | "rubrics">, on: Base = MAIN): ReviewPack => {
+  const base = fetchBase(root, on);
   const head = given.head;
   if (git(root, "cat-file", "-e", `${head}^{commit}`).status !== 0) throw new Error(`${given.change} is at ${head}, which this project's git does not have`);
   const range = `${base}...${head}`;

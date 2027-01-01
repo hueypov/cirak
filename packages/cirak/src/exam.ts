@@ -118,6 +118,8 @@ export const examPrompt = (ask: {
   /** The issue's title, text and comments, from the forge. */
   readonly ticket?: Ticket;
   readonly decisions?: ReadonlyArray<Decision>;
+  /** How to name the lane's base, which the folder holds. Missing: the default branch. */
+  readonly base?: string;
   readonly changes: ReadonlyArray<ExamChange>;
   readonly redo: { readonly note: string; readonly files: ReadonlyArray<{ readonly path: string; readonly text: string }> } | null;
 }): string =>
@@ -131,10 +133,10 @@ export const examPrompt = (ask: {
     changes: ask.changes.map((c) => `- \`${c.path}\`: ${c.change} (why: ${c.why})`).join("\n"),
     // tea: listed(redo.why), else "None." (tea's `listed` of nothing).
     sent_back: ask.redo ? ask.redo.note : "None.",
-    // tea: folderWords(redo). çırak's redo is always written on the default branch as it is now.
+    // tea: folderWords(redo). çırak's redo is always written on the lane's base as it is now.
     folder: ask.redo
-      ? `Your folder is the default branch. Your last version of each file, to write again on it as it is now:\n\n${ask.redo.files.map((f) => `\`${f.path}\`\n\`\`\`\n${f.text}\n\`\`\``).join("\n\n")}`
-      : "Your folder is the default branch; the files as they are now are there to read. A file that does not exist yet is new.",
+      ? `Your folder is ${ask.base ?? "the default branch"}. Your last version of each file, to write again on it as it is now:\n\n${ask.redo.files.map((f) => `\`${f.path}\`\n\`\`\`\n${f.text}\n\`\`\``).join("\n\n")}`
+      : `Your folder is ${ask.base ?? "the default branch"}; the files as they are now are there to read. A file that does not exist yet is new.`,
   });
 
 /**

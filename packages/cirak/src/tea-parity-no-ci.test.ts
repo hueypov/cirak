@@ -33,6 +33,8 @@ const proof = {
   ci: "None" as const,
   tested: "m",
   tip: "m",
+  goesInto: "main",
+  base: "main",
 };
 
 const allTestText = (): string =>

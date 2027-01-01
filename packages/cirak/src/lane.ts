@@ -43,6 +43,9 @@
  * the default branch moved, or its checks or install changed (MainMoved), and to a fix round when GitHub's CI fails on the
  * PR (CiFailed). Ship first gives a new decision record its PR's number (RecordNamed), which keeps the review and any yes.
  *
+ * A lane on another branch moves to the default one when that branch has merged there (BaseMoved). It can come at any step
+ * of a live lane: one after the checks goes back to them, since they ran on the old base.
+ *
  * When the fix rounds are spent, or fixing stalls, the lane parks with a `Stop`: what is left, and whether the checks
  * passed there. The owner then takes the work as it is (TakenAsIs: checks again, then Publish and Ship with no mutation
  * and no review), cuts the scope for one more fix round (ScopeCut), or closes it. A plain resume is refused where the
@@ -52,7 +55,8 @@
  * the owner closed with the issue kept open can start over from Triage (Restarted); every other Closed is final.
  *
  * A start that had other lanes' branches to look at keeps the new lane's own branch first, at Triage (Started). A lane
- * without it has the issue's first name (work.ts, `branchOf`). One that continues from a branch's commits (`continues`)
+ * without it has the issue's first name (work.ts, `branchOf`). A lane started on another branch than the default one keeps
+ * that there too, as its `base`: what it builds on, and is checked and reviewed against (work.ts, `baseOf`). One that continues from a branch's commits (`continues`)
  * has no test writer before its first build, which starts from them: the builder adds the missing tests.
  */
 import { Schema } from "effect";
@@ -286,6 +290,12 @@ export const Event = Schema.Union([
   Schema.TaggedStruct("MainConflicts", { files: Schema.NonEmptyArray(Text) }),
   /** The default branch moved and is not in the PR, or it has new checks or a new install now: catch up and check again. */
   Schema.TaggedStruct("MainMoved", {}),
+  /**
+   * The branch `from` that the lane built on merged into the default branch with its PR `pr`, so the lane builds on the
+   * default branch now. `held`: the last commit of the old base that the lane holds, the merge base of the first
+   * catch-up. Only code keeps it, on that proof (work.ts, `followBase`).
+   */
+  Schema.TaggedStruct("BaseMoved", { from: Text, pr: Pr, held: Sha }),
   /** `retried`, here and below: the checks that needed a second run. Left out when none did, and on older lanes. */
   Schema.TaggedStruct("ChecksPassed", {
     sha: Sha,
@@ -387,13 +397,16 @@ export const Event = Schema.Union([
   /** The owner started a new lane on an issue whose last lane was closed with `keepIssue`. Only `start` (work.ts) keeps it. */
   Schema.TaggedStruct("Restarted", {}),
   /**
-   * The lane's branch, chosen at its start because GitHub has branches of earlier lanes on the issue. Only `start`
+   * The lane's branch, kept at its start when GitHub has branches of earlier lanes on the issue, or when the lane builds
+   * on another branch than the default one. Only `start`
    * (work.ts) keeps it, before any other step. `from`: the commit the lane continues from, and that branch's open PR;
-   * missing: the lane starts fresh.
+   * missing: the lane starts fresh. `base`: the branch the lane builds on and merges into, and its tip at the start;
+   * missing: the default branch.
    */
   Schema.TaggedStruct("Started", {
     branch: Text,
     from: Schema.optionalKey(Schema.Struct({ sha: Sha, pr: Schema.NullOr(Pr) })),
+    base: Schema.optionalKey(Schema.Struct({ branch: Text, sha: Sha })),
   }),
 ]);
 export type Event = typeof Event.Type;
@@ -433,7 +446,7 @@ export type Brief = {
   readonly tests: { readonly sha: string; readonly files: ReadonlyArray<string> } | null;
   /** The issue is small: no test writer and no mutation step; the builder and fixer write the tests. */
   readonly small?: true;
-  /** The work the lane continues, which its first build starts from. Missing: it starts from the default branch. */
+  /** The work the lane continues, which its first build starts from. Missing: it starts from its base. */
   readonly continues?: Continued;
 };
 
@@ -793,9 +806,33 @@ const afterPutBack = ({ files, note, then, problem }: Extract<Lane, { _tag: "Put
 });
 
 /** Back to the checks on the same commit, for a reason outside the work: the owner's yes to it as it is, if any, still holds. */
-const stillTaken = (lane: LoopFrom & { readonly taken?: string; readonly asIs?: true; readonly sha?: string }): Lane => {
+const stillTaken = (lane: LoopFrom & { readonly taken?: string; readonly asIs?: true; readonly sha?: string }): CheckLane => {
   const taken = lane.asIs ? lane.sha : lane.taken;
   return { ...checkAgain(lane), ...(taken !== undefined && { taken }) };
+};
+
+/**
+ * The lane on a base that moved: back to the checks from any step after them, and from a fix of a conflict with the old
+ * base, which is no conflict of this one. Any earlier step stays. Pure.
+ */
+const onMovedBase = (lane: Resumable): Resumable => {
+  switch (lane._tag) {
+    case "Mutate":
+    case "AnswerMutants":
+    case "AwaitMutantsOk":
+    case "Review":
+    case "AwaitShipOk":
+    case "Ship":
+      return stillTaken(lane);
+    case "Publish":
+      return stillTaken({ ...lane, pr: null });
+    case "AwaitDecision":
+      return checkAgain(lane.review);
+    case "Fix":
+      return lane.problem.from === "main" ? checkAgain(lane) : lane;
+    default:
+      return lane;
+  }
 };
 
 /** The done-when ids a review judges: one task's, or every line when `task` is null. Pure. */
@@ -827,7 +864,7 @@ const fix = (lane: LoopFrom, problem: Fault, rules: Rules, stop: Stop | null): L
     return parked(`rounds spent: the build and ${rules.rounds} ${rules.rounds === 1 ? "fix" : "fixes"}, and it still fails.`, "Resume for one more round, or close it.");
   if (stalled(opens)) {
     const counts = opens.filter((o) => o.from === problem.from).map((o) => o.open);
-    const where = { review: "review", main: "merge with main", checks: "checks", ci: "GitHub CI" }[problem.from];
+    const where = { review: "review", main: "merge with the base branch", checks: "checks", ci: "GitHub CI" }[problem.from];
     return parked(
       `fixing has stalled: the ${where} left ${counts.join(", ")} open over its rounds, with no new lowest in the last two.`,
       "Resume to give it one more round.",
@@ -959,6 +996,10 @@ const transition = (lane: Lane, event: Event, rules: Rules, legacyFoundIds: bool
     return lane._tag === "Done" || lane._tag === "Closed"
       ? refuse()
       : { _tag: "Closed", reason: `closed by the owner: ${event.why}`, ...(event.keepIssue && { keepIssue: true }) };
+  }
+  if (event._tag === "BaseMoved") {
+    if (lane._tag === "Parked") return { ...lane, from: onMovedBase(lane.from) };
+    return isResumable(lane) ? onMovedBase(lane) : refuse();
   }
 
   switch (lane._tag) {

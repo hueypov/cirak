@@ -34,7 +34,7 @@ it("keeps a legacy finding and its saved pass together on replay without passing
   ];
   const shipping = fold(saved, rules);
   if (shipping._tag !== "Ship") throw new Error(`Expected Ship, got ${shipping._tag}`);
-  const green = { head: sha, ci: "Green" as const, tested: main, tip: main };
+  const green = { head: sha, ci: "Green" as const, tested: main, tip: main, goesInto: "main", base: "main" };
   const proof = {
     ...green,
     pr: shipping.pr,

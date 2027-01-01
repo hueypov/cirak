@@ -4,7 +4,7 @@ import { readyRules, readyToMerge } from "./ready.ts";
 
 const sha = "a".repeat(40);
 const main = "b".repeat(40);
-const rules = { pr: 7, sha, head: sha, ci: "Green" as const, tested: main, tip: main };
+const rules = { pr: 7, sha, head: sha, ci: "Green" as const, tested: main, tip: main, goesInto: "main", base: "main" };
 const feature = { ...rules, criteria: criteriaOf(["Preserve every line"]), judged: [{ id: "c1", version: 1 }] };
 
 it("p10: a proof with no check at the head is refused for the feature PR and the rule-changes PR", () => {

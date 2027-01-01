@@ -61,6 +61,8 @@ export type PrInfo = {
   readonly state: "open" | "closed" | "merged";
   /** The merge's commit, once merged. */
   readonly merged: string | null;
+  /** The branch the PR goes into now. Missing: the forge did not say. */
+  readonly base?: string;
 };
 
 export class ForgeError extends Schema.TaggedError<ForgeError>()("ForgeError", {
@@ -127,9 +129,24 @@ export interface BranchForge {
   readonly isPublic: (repo: Repo) => Effect.Effect<boolean, ForgeError>;
 }
 
+/** The newest PR from a branch: what a start on that branch reads, and each step of a lane that builds on it. */
+export type BasePr = {
+  readonly number: number;
+  readonly state: "open" | "closed" | "merged";
+  /** The branch the PR goes into. */
+  readonly into: string;
+};
+
+export interface BaseForge {
+  /** The newest PR from the repo's own branch `head`, in any state, or null. */
+  readonly newestPrFrom: (repo: Repo, head: string) => Effect.Effect<BasePr | null, ForgeError>;
+  /** Points the open PR `pr` at the branch `base`. */
+  readonly retargetPr: (repo: Repo, pr: number, base: string) => Effect.Effect<void, ForgeError>;
+}
+
 export class Forge extends Context.Service<
   Forge,
-  Partial<LocalCiForge & RulesPrForge & AssigneeForge & TeamForge & IssueEndForge & BranchForge> & {
+  Partial<LocalCiForge & RulesPrForge & AssigneeForge & TeamForge & IssueEndForge & BranchForge & BaseForge> & {
     /** The repo's name as GitHub has it now, so a renamed or moved repo keeps one lane key. */
     readonly canonical: (repo: Repo) => Effect.Effect<Repo, ForgeError>;
     readonly defaultBranch: (repo: Repo) => Effect.Effect<string, ForgeError>;
@@ -180,6 +197,23 @@ const CreatePull = GitHub.route("POST /repos/{owner}/{repo}/pulls", {
 const ListPulls = GitHub.route("GET /repos/{owner}/{repo}/pulls", {
   query: { head: Schema.String, state: Schema.Literal("open") },
   success: Schema.Array(Schema.Struct({ number: Schema.Int })),
+});
+const NewestPull = GitHub.route("GET /repos/{owner}/{repo}/pulls", {
+  query: {
+    head: Schema.String,
+    state: Schema.Literal("all"),
+    sort: Schema.Literal("created"),
+    direction: Schema.Literal("desc"),
+    per_page: Schema.Int,
+  },
+  success: Schema.Array(
+    Schema.Struct({
+      number: Schema.Int,
+      state: Schema.Literals(["open", "closed"]),
+      merged_at: Schema.NullOr(Schema.String),
+      base: Schema.Struct({ ref: Schema.String }),
+    }),
+  ),
 });
 const ListOpenPulls = GitHub.route("GET /repos/{owner}/{repo}/pulls", {
   query: { state: Schema.Literal("open"), per_page: Schema.Int, page: Schema.Int },
@@ -298,6 +332,7 @@ const GetPull = GitHub.route("GET /repos/{owner}/{repo}/pulls/{pull_number}", {
     merged: Schema.Boolean,
     merge_commit_sha: Schema.NullOr(Schema.String),
     head: Schema.Struct({ sha: Schema.String, ref: Schema.String }),
+    base: Schema.Struct({ ref: Schema.String }),
   }),
 });
 const ClosePull = GitHub.route("PATCH /repos/{owner}/{repo}/pulls/{pull_number}", {
@@ -306,6 +341,10 @@ const ClosePull = GitHub.route("PATCH /repos/{owner}/{repo}/pulls/{pull_number}"
 });
 const EditPull = GitHub.route("PATCH /repos/{owner}/{repo}/pulls/{pull_number}", {
   payload: Schema.Struct({ body: Schema.String }),
+  success: Schema.Struct({ number: Schema.Int }),
+});
+const RetargetPull = GitHub.route("PATCH /repos/{owner}/{repo}/pulls/{pull_number}", {
+  payload: Schema.Struct({ base: Schema.String }),
   success: Schema.Struct({ number: Schema.Int }),
 });
 const rollupQuery = `query($owner:String!, $name:String!, $pr:Int!) {
@@ -500,6 +539,17 @@ const make = Effect.gen(function* () {
       run(GitHub.call(ListPulls, { params: params(repo), query: { head: `${repo.owner}:${head}`, state: "open" } })).pipe(
         Effect.map((open) => open[0]?.number ?? null),
       ),
+    newestPrFrom: (repo, head) =>
+      run(
+        GitHub.call(NewestPull, {
+          params: params(repo),
+          query: { head: `${repo.owner}:${head}`, state: "all", sort: "created", direction: "desc", per_page: 1 },
+        }),
+      ).pipe(
+        Effect.map(([pr]) => (pr === undefined ? null : { number: pr.number, state: pr.merged_at !== null ? ("merged" as const) : pr.state, into: pr.base.ref })),
+      ),
+    retargetPr: (repo, pr, base) =>
+      run(GitHub.call(RetargetPull, { params: { ...params(repo), pull_number: pr }, payload: { base } })).pipe(Effect.asVoid),
     issue: (repo, n) =>
       Effect.gen(function* () {
         const at = { ...params(repo), issue_number: n };
@@ -587,6 +637,7 @@ const make = Effect.gen(function* () {
           branch: p.head.ref,
           state: p.merged ? ("merged" as const) : p.state === "open" ? ("open" as const) : ("closed" as const),
           merged: p.merged ? p.merge_commit_sha : null,
+          base: p.base.ref,
         })),
       ),
     closePr: (repo, pr) =>

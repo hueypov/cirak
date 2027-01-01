@@ -10,6 +10,7 @@ import { pointersWords } from "./guides.ts";
 import { apiOf, buildsOf, type Brief, heldPaths, judgedIds, type Lane, type Problem } from "./lane.ts";
 import { EXAM_PATHS } from "./exam.ts";
 import { REPORT_SHAPE } from "./report.ts";
+import { type Base, baseName, MAIN, mergeRefOf } from "./local.ts";
 import { fillBrief, loadBrief } from "./prompts.ts";
 import { ownerWords, type Ticket, type Decision, fenced, withComments } from "./review.ts";
 
@@ -142,13 +143,13 @@ const testsOf = (lane: BuildLane) => {
  * Where the first builder of a lane that continues starts, and the merge it does first: an old conflict found later would
  * use up a fix round (work.ts, `built`).
  */
-const continuedStart = (branch: string) =>
-  `Your copy has the commits of \`${branch}\`: unmerged work on this issue from another lane, which this lane continues. Nothing has checked or reviewed it here, so read it before you build on it, and fix what is wrong in it. First run \`git merge refs/cirak/base\`, code's copy of the default branch. Resolve any conflicts, keeping what both sides meant, and commit the merge on its own. \`cirak built\` refuses your work without it. If nothing is left to build after that, commit nothing more and report: the owner is asked.`;
+const continuedStart = (branch: string, base: Base) =>
+  `Your copy has the commits of \`${branch}\`: unmerged work on this issue from another lane, which this lane continues. Nothing has checked or reviewed it here, so read it before you build on it, and fix what is wrong in it. First run \`git merge ${base.ref}\`, code's copy of ${baseName(base)}. Resolve any conflicts, keeping what both sides meant, and commit the merge on its own. \`cirak built\` refuses your work without it. If nothing is left to build after that, commit nothing more and report: the owner is asked.`;
 
 /** Where the builder's copy starts, and what of the plan it builds. */
-const taskOf = (lane: BuildLane) => {
+const taskOf = (lane: BuildLane, base: Base) => {
   const count = buildsOf(lane.brief);
-  const start = lane.brief.continues ? continuedStart(lane.brief.continues.branch) : lane.brief.tests !== null ? "Your copy is at the tests' commit, on top of the default branch." : "Your copy is at the default branch's tip.";
+  const start = lane.brief.continues ? continuedStart(lane.brief.continues.branch, base) : lane.brief.tests !== null ? `Your copy is at the tests' commit, on top of ${baseName(base)}.` : `Your copy is at ${baseName(base)}'s tip.`;
   if (count === 1) return `${start} Implement the plan. ${testsOf(lane)}`;
   const last = lane.task === count - 1 ? " This is the last task: your report's summary is the PR's, so cover the whole change." : "";
   return `${lane.task === 0 ? `${start} ` : ""}${taskWords(lane, "Build")}${last}\n${testsOf(lane)}`;
@@ -173,6 +174,7 @@ const buildBrief = (
   finish: string,
   decisions: ReadonlyArray<Decision>,
   written: ReadonlyArray<string>,
+  base: Base,
 ): string => {
   // Every file a change to which stops the lane, from any round, so no agent changes one nobody told it about.
   const tests = [...new Set([...(lane.brief.tests?.files ?? []), ...written])];
@@ -210,7 +212,7 @@ const buildBrief = (
     // tea: the mutation step's test command. çırak's is `tests.run`.
     quick: config.tests.run === null ? "the repo's tests" : config.tests.run.join(" "),
     // tea: carry.open, what the last review left open. çırak's Fix lane carries its problem.
-    open: lane._tag === "Fix" ? `${problemOf(lane.problem)}${lane.cut ? CUT : ""}` : "None.",
+    open: lane._tag === "Fix" ? `${problemOf(lane.problem, base)}${lane.cut ? CUT : ""}` : "None.",
     how_to_close: lane._tag === "Fix" ? closeOf(lane.problem) : "Nothing is open on the first build.",
     // tea: decidedWords(carry).
     decided: ownerWords(info ?? undefined, decisions),
@@ -218,7 +220,10 @@ const buildBrief = (
   });
 };
 
-/** `decisions`: what the owner decided before the plan (review.ts decisionsOf). `written`: the test writer's files that are on the lane (work.ts writtenHere). */
+/**
+ * `decisions`: what the owner decided before the plan (review.ts decisionsOf). `written`: the test writer's files that are
+ * on the lane (work.ts writtenHere). `base`: the branch the lane builds on.
+ */
 export const briefOf = (
   lane: AgentLane,
   repo: Repo,
@@ -227,6 +232,7 @@ export const briefOf = (
   config: Config,
   decisions: ReadonlyArray<Decision>,
   written: ReadonlyArray<string> = [],
+  base: Base = MAIN,
 ): string => {
   const head = `You are one step of çırak's lane for ${info.url}\nIssue: ${info.title}\n\nFirst run \`cirak workspace --repo ${repoText(repo)} --issue ${issue} --step ${lane._tag}\` once, on its own, before any other command. Then \`cd\` into the folder it prints. It is your own fresh copy of the repo.`;
   const r = (events: ReadonlyArray<string>) => record(repo, issue, lane._tag, [...events, STUCK]);
@@ -238,7 +244,7 @@ export const briefOf = (
         issue,
         info,
         config,
-        `${head}\n\nStep: BUILD. ${taskOf(lane)}`,
+        `${head}\n\nStep: BUILD. ${taskOf(lane, base)}`,
         `Make the checks pass, and commit. Do not push and do not open a PR: code saves your commits${buildsOf(lane.brief) > 1 ? ", starts the next task from them" : ""}, and opens the PR once checks and review pass. When it is committed, write a report file outside the repo (for example \`/tmp/cirak-${issue}-build.json\`):
   ${REPORT_SHAPE}
 ${DEVIATIONS}
@@ -249,6 +255,7 @@ It saves your commits on the lane. ${REFUSED}
 If you cannot finish, instead: ${r([])}`,
         decisions,
         written,
+        base,
       );
 
     case "Fix":
@@ -261,6 +268,7 @@ If you cannot finish, instead: ${r([])}`,
         `${fixedLine(repo, issue)}\n\nIf you cannot finish, instead: ${r([])}`,
         decisions,
         written,
+        base,
       );
   }
 };
@@ -288,7 +296,7 @@ const NOTHING_LEFT = "If nothing is left to fix, commit nothing, and report as b
 const CUT =
   `\n\nThe owner cut the scope since: the last owner decision says what is out, and the done-when list is what is left. Leave what was cut alone. ${NOTHING_LEFT}`;
 
-const problemOf = (problem: Problem): string => {
+const problemOf = (problem: Problem, base: Base): string => {
   switch (problem.from) {
     case "checks":
       return `The checks failed:\n\`\`\`\n${problem.output}\n\`\`\``;
@@ -301,10 +309,10 @@ const problemOf = (problem: Problem): string => {
           : ""
       }`;
     case "main":
-      return `The default branch moved, and merging it into the work conflicts in:\n${list(problem.files)}\nRun \`git merge refs/cirak/base\`: code's copy of the default branch, as fetched when it found the conflict. Resolve only the conflicts: keep what both sides meant, change nothing else. Make the checks pass, and commit the merge.`;
+      return `${baseName(base, "The default branch")} moved, and merging it into the work conflicts in:\n${list(problem.files)}\nRun \`git merge ${mergeRefOf(base)}\`: code's copy of ${baseName(base)}, as fetched when it found the conflict. Resolve only the conflicts: keep what both sides meant, change nothing else. Make the checks pass, and commit the merge.`;
     case "owner":
       return `The last round changed files the test writer wrote, and the owner sent that back. Code put these back as they were before that round:\n${list(problem.files)}\n\nThe owner's note:\n\n> ${problem.note.replace(/\n/g, "\n> ")}\n\nThe rest of that round's work is in your copy. Make the checks pass with those files as they are now.${
-        problem.last === null ? "" : `\n\nThis is what that round was fixing. Its work may have closed some of it; close the rest:\n\n${problemOf(problem.last)}`
+        problem.last === null ? "" : `\n\nThis is what that round was fixing. Its work may have closed some of it; close the rest:\n\n${problemOf(problem.last, base)}`
       }\n\n${NOTHING_LEFT}`;
   }
 };
@@ -322,6 +330,7 @@ export const followUpOf = (
   decisions: ReadonlyArray<Decision>,
   ticket?: Ticket,
   written: ReadonlyArray<string> = [],
+  base: Base = MAIN,
 ): { readonly followUp?: { readonly chatOf: "Build"; readonly message: string } } => {
   if (lane._tag !== "Fix" || lane.problem.from === "owner" || config.agents.fix.model !== config.agents.build.model) return {};
   // tea tells build.md again each round (program.ts:1372), so the follow-up is the whole brief, in the build's chat.
@@ -329,7 +338,7 @@ export const followUpOf = (
   return {
     followUp: {
       chatOf: "Build",
-      message: buildBrief(lane, issue, ticket ?? null, config, start, `${fixedLine(repo, issue)}\n\nIf you cannot finish, instead: ${record(repo, issue, "Fix", [STUCK])}`, decisions, written),
+      message: buildBrief(lane, issue, ticket ?? null, config, start, `${fixedLine(repo, issue)}\n\nIf you cannot finish, instead: ${record(repo, issue, "Fix", [STUCK])}`, decisions, written, base),
     },
   };
 };

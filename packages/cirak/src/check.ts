@@ -5,10 +5,11 @@
  * A check that fails runs once more at the same commit, in a fresh copy: a busy machine alone can make one fail. If it
  * passes then, it counts as passed. A check stopped at the time limit gets no second run.
  *
- * A check that fails at a PR's head is then run on the default branch's tip, under the same rule. If it fails there too,
+ * A check that fails at a PR's head is then run on the tip of the lane's base (the default branch, unless the lane was
+ * started on another one), under the same rule. If it fails there too,
  * the PR did not break it: the answer is `MainRed`, and the lane stops for a person instead of spending a fix round on it.
  * A check that is red at the merge is tried there too (`firstRedOnMain`), and stops the lane in the same way. Before
- * either stop, work.ts looks whether the default branch still sets that check with the same command (`stopOnMainRed`).
+ * either stop, work.ts looks whether the base still sets that check with the same command (`stopOnMainRed`).
  * Only a command that ran to its own end there and failed is red there. With any other end (it could not start, was killed
  * or timed out, its install failed, or there was no copy or no fetch) there is no answer: the red stays the PR's, and
  * the result says why it was not compared. At the PR's head, a command that could not start or was killed is a failure.
@@ -27,7 +28,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Config } from "./config.ts";
 import { Effect, Schema } from "effect";
-import { fetchBase, fetchPr } from "./local.ts";
+import { type Base, baseName, fetchBase, fetchPr, MAIN } from "./local.ts";
 import { stopLeftIn } from "./strays.ts";
 import { Report } from "./testwriter.ts";
 import { dropXcodeBuilds } from "./xcode.ts";
@@ -46,11 +47,11 @@ export const retriedOf = (names: ReadonlyArray<string> = []): Retried => {
 export type CheckResult = (
   | { readonly _tag: "Green"; readonly ran: ReadonlyArray<string> }
   /**
-   * A check failed at the PR's head and is not red on the default branch: the PR's to fix.
-   * `notCompared`: why the check gave no answer on the default branch. Left out when it was compared.
+   * A check failed at the PR's head and is not red on its base: the PR's to fix.
+   * `notCompared`: why the check gave no answer on the base. Left out when it was compared.
    */
   | { readonly _tag: "Red"; readonly name: string; readonly output: string; readonly notCompared?: string }
-  /** A check fails on the default branch too: no fix to the PR can make it pass. */
+  /** A check fails on the base too: no fix to the PR can make it pass. */
   | { readonly _tag: "MainRed"; readonly name: string; readonly output: string }
   /** The checks could not run at all: no commit, no install, a timeout. */
   | { readonly _tag: "Broken"; readonly why: string }
@@ -284,10 +285,10 @@ const runAt = (root: string, commit: string, checks: ReadonlyArray<Check>, confi
 /** Runs one check at `sha`, a commit in the project's git, with the repo's install first, in the clean environment: what `cirak share` asks of each commit. */
 export const runCheck = (root: string, sha: string, check: Check, config: Config, stop?: AbortSignal): Promise<Run> => runAt(root, sha, [check], config, "clean", stop);
 
-/** Checks that gave no answer on the default branch, and why. */
+/** Checks that gave no answer on the base, and why. */
 export type NotCompared = { readonly names: ReadonlyArray<string>; readonly why: string };
 
-/** The first check that is red on the default branch, or null; the ones tried that gave no answer there; and the ones that needed a second run there. */
+/** The first check that is red on the base, or null; the ones tried that gave no answer there; and the ones that needed a second run there. */
 export type OnMain = {
   readonly red: { readonly name: string; readonly output: string } | null;
   readonly notCompared: ReadonlyArray<NotCompared>;
@@ -296,16 +297,16 @@ export type OnMain = {
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /**
- * Tries `checks`, which were red at a PR's head, on the default branch's tip, one at a time, in `room`. Stops at the
+ * Tries `checks`, which were red at a PR's head, on `base`'s tip, one at a time, in `room`. Stops at the
  * first that is red there: its last run that counts ran to its own end and failed. Anything else that is not a pass is
  * no answer, and the next check is still tried. Rejects only when `stop` fires.
  */
-export const firstRedOnMain = async (root: string, checks: ReadonlyArray<Check>, config: Config, room: Room, stop?: AbortSignal): Promise<OnMain> => {
+export const firstRedOnMain = async (root: string, checks: ReadonlyArray<Check>, config: Config, room: Room, stop?: AbortSignal, base: Base = MAIN): Promise<OnMain> => {
   let main: string;
   try {
-    main = fetchBase(root);
+    main = fetchBase(root, base);
   } catch (e) {
-    return { red: null, notCompared: [{ names: checks.map((check) => check.name), why: `could not fetch the default branch: ${messageOf(e)}` }] };
+    return { red: null, notCompared: [{ names: checks.map((check) => check.name), why: `could not fetch ${baseName(base)}: ${messageOf(e)}` }] };
   }
   const retried: Array<string> = [];
   const notCompared: Array<NotCompared> = [];
@@ -337,10 +338,10 @@ export const checkPr = async (root: string, pr: number, sha: string, config: Con
 };
 
 /** The lane's checks before review, at `sha`, a commit in the project's git. Always in the clean environment. */
-export const checkAt = (root: string, sha: string, config: Config, stop?: AbortSignal): Promise<CheckResult> => checksAt(root, sha, config, "clean", stop);
+export const checkAt = (root: string, sha: string, config: Config, stop?: AbortSignal, base: Base = MAIN): Promise<CheckResult> => checksAt(root, sha, config, "clean", stop, base);
 
-/** Runs the checks at `sha`; one that fails twice is run on the default branch's tip, in the same `room`. */
-const checksAt = async (root: string, sha: string, config: Config, room: Room, stop?: AbortSignal): Promise<CheckResult> => {
+/** Runs the checks at `sha`; one that fails twice is run on `base`'s tip, in the same `room`. */
+const checksAt = async (root: string, sha: string, config: Config, room: Room, stop?: AbortSignal, base: Base = MAIN): Promise<CheckResult> => {
   if (config.checks.length === 0) return { _tag: "Broken", why: "no checks are set in .cirak.toml ([[checks.run]])" };
 
   const atHead = await runAt(root, sha, config.checks, config, room, stop);
@@ -351,7 +352,7 @@ const checksAt = async (root: string, sha: string, config: Config, room: Room, s
       return atHead;
     case "Failed": {
       const { name } = atHead.check;
-      const { red, notCompared: [missed], ...onMain } = await firstRedOnMain(root, [atHead.check], config, room, stop);
+      const { red, notCompared: [missed], ...onMain } = await firstRedOnMain(root, [atHead.check], config, room, stop, base);
       const retried = retriedOf([...(atHead.retried ?? []), ...(onMain.retried ?? [])]);
       return red
         ? { _tag: "MainRed", ...red, ...retried }

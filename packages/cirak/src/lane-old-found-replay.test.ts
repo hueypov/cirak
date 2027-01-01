@@ -47,7 +47,7 @@ it("p7: an old lane whose failed review added a line, passed later, replays with
     expect(lane.brief.criteria).toHaveLength(3);
     expect(lane.brief.criteria).toContainEqual(expect.objectContaining({ id, version: 1, text: problem }));
     expect(
-      readyToMerge({ head: sha, ci: "Green", tested: main, tip: main, pr: lane.pr, sha: lane.sha, criteria: lane.brief.criteria, judged: lane.judged }),
+      readyToMerge({ head: sha, ci: "Green", tested: main, tip: main, goesInto: "main", base: "main", pr: lane.pr, sha: lane.sha, criteria: lane.brief.criteria, judged: lane.judged }),
     ).toEqual({ ready: { pr: 12, sha } });
   }
 });

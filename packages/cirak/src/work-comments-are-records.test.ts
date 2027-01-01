@@ -454,6 +454,10 @@ const everyEvent: Record<EventTag, ReadonlyArray<Shot>> = {
   CaughtUp: [{ before: toCheck, event: { _tag: "CaughtUp", sha: SHA2 } }],
   MainConflicts: [{ before: toCheck, event: { _tag: "MainConflicts", files: ["src/parser.ts"] } }],
   MainMoved: [{ before: toShip, event: mainMoved }],
+  BaseMoved: [
+    { before: toShip, event: { _tag: "BaseMoved", from: "cirak-7", pr: 9, held: SHA } },
+    { before: toBuild, event: { _tag: "BaseMoved", from: "cirak-7", pr: 9, held: SHA } },
+  ],
   ChecksPassed: [{ before: toCheck, event: { _tag: "ChecksPassed", sha: SHA, retried: ["unit"] } }],
   ChecksFailed: [
     { before: toCheck, event: { _tag: "ChecksFailed", sha: SHA, output: OUTPUT, retried: ["unit"] } },

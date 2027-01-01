@@ -24,6 +24,8 @@
  *                                            Refused unless the others assigned to it are exactly those
  *   cirak operator --issue N --fresh | --continue B  the answer a new lane needs when the issue has a work branch on GitHub:
  *                                            start fresh on a branch of its own, or continue from branch B
+ *   cirak operator --issue N --base B        start the new lane on branch B, not on the default branch: refused when GitHub
+ *                                            has no such branch, its PR has ended, or the lane has steps already
  *   cirak share --issue N                    the owner's word to put the lane's saved commits on its branch on GitHub, with no PR.
  *                                            Refused when no check named gitleaks exists or it fails, or someone else has the issue
  *   cirak share --issue N --public           the same in a repo anyone can read; without the flag it only warns there
@@ -47,7 +49,7 @@ import { checkHead, localAt } from "./local-checks.ts";
 import { checkPr, waitFor } from "./check.ts";
 import { callerOf, guard, handedOn, newerCopy } from "./guard.ts";
 import { stopLeftIn } from "./strays.ts";
-import { committed, type Place, textAt, workspace } from "./local.ts";
+import { committed, textAt, workspace } from "./local.ts";
 import { ConfigError, type GithubChecks, load, loadCommitted, targetOf } from "./config.ts";
 import { githubPath, readFacts } from "./facts.ts";
 import * as ForgeLive from "./forge.ts";
@@ -114,12 +116,12 @@ const target = (repo: Option.Option<string>, issue: number) =>
           new UsageError({ why: `this folder is ${repoText(canonical)}, not ${repo.value}: run cirak in that project's folder` }),
         );
     }
-    const settingsOf = (text: string | null) => loadCommitted(text, `${canonical.owner}/${canonical.name}@main:.cirak.toml`);
+    const settingsOf = (text: string | null, branch = "main") => loadCommitted(text, `${canonical.owner}/${canonical.name}@${branch}:.cirak.toml`);
     const config = yield* Effect.try({
       try: () => settingsOf(committed(root, ".cirak.toml")),
       catch: (e) => new UsageError({ why: e instanceof Error ? e.message : String(e) }),
     });
-    return { repo: canonical, issue, root, config, settingsAt: (sha) => settingsOf(textAt(root, sha, ".cirak.toml")) } satisfies Work.Target;
+    return { repo: canonical, issue, root, config, settingsAt: (sha, branch) => settingsOf(textAt(root, sha, ".cirak.toml"), branch) } satisfies Work.Target;
   });
 
 // Warnings go to stderr: a caller reads stdout as JSON.
@@ -396,17 +398,10 @@ const work = Command.make(
       const lane = kept.lane;
       if (lane._tag !== step)
         return yield* Effect.fail(new UsageError({ why: `the lane is at ${lane._tag}, not ${step}` }));
-      const home = { issue, branch: Work.branchOf(t, kept.events) };
-      const place: Place =
-        lane._tag === "Fix"
-          ? { _tag: "Lane", home: { ...home, published: lane.pr !== null } }
-          : lane._tag === "Build" && (lane.task > 0 || lane.brief.tests !== null || lane.brief.continues !== undefined)
-            ? { _tag: "Lane", home: { ...home, published: false } }
-            : { _tag: "Default" };
       const caller = callerOf(process.env);
       const asker = caller === null ? undefined : { caller, turn: kept.events.length };
       const path = yield* Effect.try({
-        try: () => workspace(t.root, t.repo, issue, step, place, asker, startedAt),
+        try: () => workspace(t.root, t.repo, issue, step, Work.placeFor(t, kept), asker, startedAt),
         catch: (e) => new UsageError({ why: e instanceof Error ? e.message : String(e) }),
       });
       // The child is guarded in its copy from here on (./guard.ts), by its agent's session id.
@@ -446,15 +441,21 @@ const operator = Command.make(
       Flag.withDescription("the issue has a work branch on GitHub: start a new lane that continues from this one"),
       Flag.optional,
     ),
+    base: Flag.String("base").pipe(
+      Flag.withDescription("start the new lane on this branch on GitHub, not on the default branch: its copies, checks and review all use it"),
+      Flag.optional,
+    ),
   },
-  ({ repo, issue, takeOver, takeIssue, fresh, continueFrom }) =>
+  ({ repo, issue, takeOver, takeIssue, fresh, continueFrom, base }) =>
     Effect.gen(function* () {
+      if (Option.isSome(base) && Option.isSome(continueFrom))
+        return yield* Effect.fail(new UsageError({ why: "give --base <branch> or --continue <branch>, not both" }));
       if (fresh && Option.isSome(continueFrom))
         return yield* Effect.fail(new UsageError({ why: "give --fresh or --continue <branch>, not both" }));
       const work = Option.isSome(continueFrom) ? { continue: continueFrom.value } : fresh ? ("fresh" as const) : undefined;
       const t = yield* target(repo, issue);
       const id = randomUUID();
-      yield* Work.start(t, id, { operator: takeOver, issue: Option.getOrNull(takeIssue), ...(work !== undefined && { work }) });
+      yield* Work.start(t, id, { operator: takeOver, issue: Option.getOrNull(takeIssue), ...(work !== undefined && { work }), ...(Option.isSome(base) && { base: base.value }) });
       yield* json({ target: targetOf(t.config.agents.operator.model, t.config.accounts), task: operatorBrief(t.repo, t.issue, id) });
     }).pipe(Effect.provide(live)),
 );

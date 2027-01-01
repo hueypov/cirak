@@ -2,8 +2,9 @@
  * "Ready to merge" as a value that can only exist with its proof. Ship merges only a `ReadyToMerge`, and the only way
  * to make one is `readyToMerge`, which checks the proof: the PR is still at the commit checks and review passed, the
  * review passed every done-when line at its current version (or the owner took the work as it is), the checks there are
- * green (no check is not green), and the head was tested on main as main is now (tea's second brand, `OnMain`: a merge
- * never lands a head not tested with what landed on main since). A summary word ("passed") is never trusted.
+ * green (no check is not green), the head was tested on main as main is now (tea's second brand, `OnMain`: a merge
+ * never lands a head not tested with what landed on main since), and the PR goes into the lane's own base on GitHub.
+ * "Main" here is the lane's base, when it builds on another branch. A summary word ("passed") is never trusted.
  */
 import type { Ci } from "./ci.ts";
 import type { Criteria, Judged } from "./criteria.ts";
@@ -12,8 +13,23 @@ declare const proven: unique symbol;
 
 export type ReadyToMerge = { readonly pr: number; readonly sha: string; readonly [proven]: true };
 
-/** What the proof is read from: the lane at Ship, and the PR's head now. */
-export type Proof = {
+/** Where a PR goes, and where its lane may merge. */
+export type Landing = {
+  /** The branch the PR goes into on GitHub now. Null: the forge did not say. */
+  readonly goesInto: string | null;
+  /** The branch the lane builds on. Null only beside a null `goesInto`: the default branch, with no name to compare. */
+  readonly base: string | null;
+};
+
+/** Why the PR may not merge where it goes, or null when that is the lane's base. Pure. */
+export const wrongBranch = ({ goesInto, base }: Landing): string | null => {
+  if (goesInto === base) return null;
+  const own = `${base ?? "the default branch"}, which this lane builds on`;
+  return goesInto === null ? `GitHub did not say whether the PR goes into ${own}` : `the PR goes into ${goesInto}, not into ${own}`;
+};
+
+/** What the proof is read from: the lane at Ship, and the PR on GitHub now. */
+export type Proof = Landing & {
   readonly pr: number;
   /** The commit the checks and the review passed. */
   readonly sha: string;
@@ -32,12 +48,14 @@ export type Proof = {
 
 type Readiness = { readonly ready: ReadyToMerge } | { readonly not: ReadonlyArray<string> };
 
-/** The rules every merge keeps: the reviewed head, main as tested, CI. */
+/** The rules every merge keeps: the lane's own base, the reviewed head, main as tested, CI. */
 const ruleBreaks = (proof: Omit<Proof, "criteria" | "judged">): Array<string> => {
   const not: Array<string> = [];
+  const wrong = wrongBranch(proof);
+  if (wrong !== null) not.push(wrong);
   if (proof.head !== proof.sha) not.push(`the PR is at ${proof.head.slice(0, 7)}, not the reviewed ${proof.sha.slice(0, 7)}`);
   if (proof.tested !== proof.tip)
-    not.push(`main moved to ${proof.tip.slice(0, 7)} after the head was tested on ${proof.tested.slice(0, 7)}`);
+    not.push(`${proof.base ?? "main"} moved to ${proof.tip.slice(0, 7)} after the head was tested on ${proof.tested.slice(0, 7)}`);
   if (proof.ci === "Red" || proof.ci === "Pending") not.push(`GitHub's CI is ${proof.ci === "Red" ? "red" : "still running"}`);
   else if (proof.ci !== "Green") not.push("no check passed at this head");
   return not;
@@ -62,7 +80,7 @@ export const readyToMerge = (proof: Proof): Readiness => {
 };
 
 /**
- * The rule changes' PR, ready to merge (tea: `exam_merge`): its head is the one the owner said yes to, was tested on
- * main as main is now, and its checks there are green. The owner's yes is the lane's own step. Pure.
+ * The rule changes' PR, ready to merge (tea: `exam_merge`): it goes into the lane's base, its head is the one the owner
+ * said yes to, was tested on main as main is now, and its checks there are green. The owner's yes is the lane's own step. Pure.
  */
 export const readyRules = (proof: Omit<Proof, "criteria" | "judged">): Readiness => answerOf(proof.pr, proof.sha, ruleBreaks(proof));

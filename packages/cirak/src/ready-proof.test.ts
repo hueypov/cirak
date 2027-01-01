@@ -6,7 +6,7 @@ const sha = "d".repeat(40);
 const criteria = criteriaOf(["first line", "second line", "third line"]);
 const ids = criteria.map((c) => c.id);
 const allPassed = criteria.map((c) => ({ id: c.id, version: c.version }));
-const base = { pr: 42, sha, criteria, judged: allPassed, head: sha, ci: "Green" as const, tested: "t", tip: "t" };
+const base = { pr: 42, sha, criteria, judged: allPassed, head: sha, ci: "Green" as const, tested: "t", tip: "t", goesInto: "main", base: "main" };
 
 describe("readyToMerge proof", () => {
   it("refuses and names the criterion that has no passing review at its current version", () => {
