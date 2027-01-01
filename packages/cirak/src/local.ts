@@ -234,7 +234,7 @@ export const diffOf = (root: string, sha: string): string => {
 };
 
 /** Every file at commit `sha`. */
-export const filesAt = (root: string, sha: string): ReadonlyArray<string> => must(root, "ls-tree", "-r", "--name-only", sha).split("\n").filter(Boolean);
+export const filesAt = (root: string, sha: string): ReadonlyArray<string> => raw(root, "ls-tree", "-r", "-z", "--name-only", sha).split("\0").filter(Boolean);
 
 /** A file's text at commit `sha`, or null when it has none there. */
 export const textAt = (root: string, sha: string, path: string): string | null => {

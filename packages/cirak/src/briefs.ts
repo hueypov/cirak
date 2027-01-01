@@ -7,7 +7,7 @@ import type { IssueInfo, Repo } from "./forge.ts";
 import { repoText } from "./forge.ts";
 import { listOf } from "./criteria.ts";
 import { pointersWords } from "./guides.ts";
-import { buildsOf, type Brief, type Lane, type Problem } from "./lane.ts";
+import { apiOf, buildsOf, type Brief, heldPaths, judgedIds, type Lane, type Problem } from "./lane.ts";
 import { EXAM_PATHS } from "./exam.ts";
 import { REPORT_SHAPE } from "./report.ts";
 import { fillBrief, loadBrief } from "./prompts.ts";
@@ -55,26 +55,85 @@ const MISSING_TESTS =
 const KEEP_TESTS = "Do not change them: a change to one stops the lane for the owner, whether or not a deviation names it.";
 
 /**
+ * What of the plan a round works on: one task's names, Properties and done-when lines, or the whole plan's when `task` is
+ * null. A plan from before issue #191 has one list of names for all tasks, and an older one has Properties with no task
+ * number: code cannot split those, so they are given whole, and `sharedApi` and `sharedProperties` say so. Pure.
+ */
+const partOf = ({ brief, task }: AgentLane) => {
+  const mine = task === null ? undefined : brief.tasks[task];
+  if (task === null || mine === undefined)
+    return { task: null, api: brief.api, sharedApi: false, properties: brief.properties, sharedProperties: false, criteria: brief.criteria };
+  const sharedApi = brief.api !== null && apiOf(brief.tasks) === null;
+  const ids = judgedIds(brief, task);
+  return {
+    task: { ...mine, n: task + 1 },
+    api: sharedApi ? brief.api : (mine.api ?? null),
+    sharedApi,
+    properties: brief.properties.filter((p) => p.task === undefined || p.task === task + 1),
+    sharedProperties: brief.properties.some((p) => p.task === undefined),
+    criteria: brief.criteria.filter((c) => ids.includes(c.id)),
+  };
+};
+
+/** Which task of a split plan a round is on, what is built, and what comes later: the same words for a builder and a fixer. */
+const taskWords = (lane: AgentLane, lead: string): string => {
+  const { task } = partOf(lane);
+  if (task === null) return "";
+  const { tasks } = lane.brief;
+  const later = tasks.slice(task.n);
+  const earlier = task.n === 1 ? "" : ` Your copy has tasks 1–${task.n - 1} built and committed by earlier builders; build on them.`;
+  const tests = later.some((t) => t.held) ? " The tests of later tasks come with those tasks, so do not look for them here." : "";
+  const after = later.length ? ` Later tasks come later, each with its own builder: do not build any of them now.${tests}` : "";
+  return `The plan is split into ${tasks.length} tasks, each built by its own builder. ${lead} task ${task.n} only: "${task.title}" (done-when ${task.criteria.join(", ") || "none"}; files: ${task.files.join(", ") || "none"}).${earlier}${after}`;
+};
+
+/** What a fixer is told of a split plan: its task, or that every task is built. Empty for a plan built as one. */
+const fixScope = (lane: FixLane): string => {
+  if (lane.brief.tasks.length === 0) return "";
+  return lane.task === null
+    ? "\n\nAll tasks of the plan are built, so this round is on the whole change: every task still in the plan."
+    : `\n\n${taskWords(lane, "This round is on")} ${namesWords(lane, "Build these names as written:")}`.trimEnd();
+};
+
+/** The names to build, after `lead`. A split plan has them once, in their own section, so the start only points there. Empty when none. */
+const namesWords = (lane: AgentLane, lead: string): string => {
+  const { task, api, sharedApi } = partOf(lane);
+  if (api === null) return "";
+  if (task === null) return `${lead}\n\`\`\`ts\n${api}\n\`\`\`\n`;
+  return sharedApi ? 'The names are under "Names the tests expect": read there which of them to build.' : 'The names this task adds are under "Names the tests expect": build them as written.';
+};
+
+/** A section's data, after the line that says it is the whole plan's, when code could not pick out the task's own. */
+const shared = (is: boolean, line: string, data: string): string => (is ? `${line}\n\n${data}` : data);
+
+/** The paths no test to pass is at, yet where a change stops the lane, each with why. Empty when there are none. */
+const keptPaths = (lane: AgentLane): string => {
+  const lines = heldPaths(lane.brief.tasks).map(({ path, n, title }) =>
+    lane.task !== null && n > lane.task + 1
+      ? `${path}: kept for the test of task ${n} ("${title}"), which comes with that task.`
+      : `${path}: another file was there when task ${n} got its tests, so the test writer's own test is not at this path. Leave the file there as it is.`,
+  );
+  return lines.length ? `\n\nThese paths are kept too. They are not tests to make pass, but adding, changing or deleting a file there stops the lane for the owner:\n\n${list(lines)}` : "";
+};
+
+/**
  * The tests a builder must make pass, written first by the test writer, and the names they import. Empty when none. In a
- * split plan only the tests of its task and the ones before are on the lane, and it is told where the others are.
+ * split plan only the tests of its task and the ones before are on the lane (`taskWords` says so of the others).
  */
 const testsOf = (lane: BuildLane) => {
   const tests = lane.brief.tests;
   if (lane.brief.small) return `${OWN_TESTS}\n`;
-  if (lane.brief.continues) return `${MISSING_TESTS}\n${lane.brief.api ? `Build these names as written:\n\`\`\`ts\n${lane.brief.api}\n\`\`\`\n` : ""}`;
-  const api = lane.brief.api ? `The tests import these names; build them as written:\n\`\`\`ts\n${lane.brief.api}\n\`\`\`\n` : "";
+  if (lane.brief.continues) return `${MISSING_TESTS}\n${namesWords(lane, "Build these names as written:")}`;
+  const api = namesWords(lane, "The tests import these names; build them as written:");
   if (tests === null) return api;
   if (lane.brief.properties.some((p) => p.task !== undefined)) {
-    const later = lane.brief.tasks.slice(lane.task + 1).some((t) => t.held)
-      ? " The tests of later tasks are not here: they come with their own tasks. Do not look for them or build ahead."
-      : "";
     const kept = lane.brief.tasks[lane.task]?.held;
     const beside = kept
       ? `\nAnother file is already where the test writer put these tests of your task, so they are not on the lane:\n${list(
-          kept.files.map((path) => `${path}: leave the file there as it is. Print the test with \`git show ${kept.from}:${path}\`, add it unchanged in a new test file in the same folder, and make it pass.`),
-        )}`
+          kept.files.map((path) => `${path}: leave the file there as it is. Print the test with \`git show ${kept.from}:${path}\`, add it unchanged in a new test file in the same folder, with the same kind of name so the test command runs it, and make it pass.`),
+        )}\n\`cirak built\` refuses the task until that exact text is in your commit.`
       : "";
-    return `Tests come first: the lane has the test writer's tests for this task and the ones before it (${tests.files.join(", ") || "none"}). The ones that fail now are yours to make pass. ${KEEP_TESTS}${later}${beside}\n${api}`;
+    return `Tests come first: the lane has the test writer's tests for this task and the ones before it (${tests.files.join(", ") || "none"}). The ones that fail now are yours to make pass. ${KEEP_TESTS}${beside}\n${api}`;
   }
   return `Tests come first: the lane starts with the test writer's commit (${tests.files.join(", ")}), one test per property of the plan. The new ones fail now; make them pass. ${KEEP_TESTS}\n${api}`;
 };
@@ -91,13 +150,8 @@ const taskOf = (lane: BuildLane) => {
   const count = buildsOf(lane.brief);
   const start = lane.brief.continues ? continuedStart(lane.brief.continues.branch) : lane.brief.tests !== null ? "Your copy is at the tests' commit, on top of the default branch." : "Your copy is at the default branch's tip.";
   if (count === 1) return `${start} Implement the plan. ${testsOf(lane)}`;
-  const task = lane.brief.tasks[lane.task]!;
-  const at =
-    lane.task === 0
-      ? start
-      : `Your copy has tasks 1–${lane.task} built and committed by earlier builders; build on them.`;
   const last = lane.task === count - 1 ? " This is the last task: your report's summary is the PR's, so cover the whole change." : "";
-  return `The plan is split into ${count} tasks, each built by its own builder. ${at} Build task ${lane.task + 1} only: "${task.title}" (done-when ${task.criteria.join(", ") || "none"}; files: ${task.files.join(", ") || "none"}). Leave later tasks to their builders.${last}\n${testsOf(lane)}`;
+  return `${lane.task === 0 ? `${start} ` : ""}${taskWords(lane, "Build")}${last}\n${testsOf(lane)}`;
 };
 
 const STUCK = '{"_tag":"Stuck","reason":"<one line>"}';
@@ -122,6 +176,7 @@ const buildBrief = (
 ): string => {
   // Every file a change to which stops the lane, from any round, so no agent changes one nobody told it about.
   const tests = [...new Set([...(lane.brief.tests?.files ?? []), ...written])];
+  const part = partOf(lane);
   return fillBrief(loadBrief("build"), {
     start,
     // tea: at.url, the ticket. çırak names it by number and title.
@@ -132,20 +187,24 @@ const buildBrief = (
     // tea: the plan's summary. çırak's plan is one Markdown text.
     summary: lane.brief.plan,
     // tea: the Properties as fenced JSON.
-    properties: lane.brief.properties.length ? fenced(JSON.stringify(lane.brief.properties, null, 1), "json") : "None.",
-    criteria: listOf(lane.brief.criteria),
+    properties: part.properties.length
+      ? shared(part.sharedProperties, "Some of these name no task, so they are the whole plan's: meet only the ones this task needs.", fenced(JSON.stringify(part.properties, null, 1), "json"))
+      : "None.",
+    criteria: part.task !== null && part.criteria.length === 0 ? "None." : listOf(part.criteria),
     // tea: listed(carry.exam), the test writer's files, of every round.
     // On a small çırak issue no one else wrote any, nor before the first review of a lane that continues existing work.
     tests: lane.brief.small ? "None: this issue is small, so you write its tests." : lane.brief.continues && tests.length === 0 ? "None: you write the tests that are missing." : listed(tests),
     // tea: the plan's interface fenced as ts, else "None.".
-    interface: lane.brief.api === null ? "None." : fenced(lane.brief.api, "ts"),
+    interface:
+      part.api === null ? "None." : shared(part.sharedApi, "These are the whole plan's names, for all its tasks. Build only the names this task needs, as written.", fenced(part.api, "ts")),
     // tea: listed(pointers.map((p) => `${p.at}: ${p.why}`)) (program.ts:1377).
     pointers: pointersWords(lane.brief.pointers ?? []),
     // çırak's data differs: to tea's test files it adds its own exam paths and the repo's `[exam] paths` (exam.ts
     // EXAM_PATHS), which judge the work too, so a change to them waits on the owner's yes. The owner decided on
     // 2026-12-14 ("build and review form fields, and the exam slot") that this slot may go past tea this way.
+    // In a split plan, the paths held for a task come after it, each with why (issue #191).
     // tea: listed(carry.exam), the test writer's and mutants' files (program.ts:1378).
-    exam: listed([...new Set([...tests, ...EXAM_PATHS, ...config.exam])]),
+    exam: `${listed([...new Set([...tests, ...EXAM_PATHS, ...config.exam])])}${keptPaths(lane)}`,
     // tea: listed(settings.build.checks).
     checks: listed(config.checks.map((c) => `\`${c.run.join(" ")}\``)),
     // tea: the mutation step's test command. çırak's is `tests.run`.
@@ -198,7 +257,7 @@ If you cannot finish, instead: ${r([])}`,
         issue,
         info,
         config,
-        `${head}\n\nStep: FIX, round ${lane.round} of ${config.rounds}. Your copy is at the lane's head${lane.pr === null ? "" : ` (PR #${lane.pr})`}. Fix the problem under "What the last review left open" at its root, make the checks pass, and commit.${ownTests(lane)}`,
+        `${head}\n\nStep: FIX, round ${lane.round} of ${config.rounds}. Your copy is at the lane's head${lane.pr === null ? "" : ` (PR #${lane.pr})`}. Fix the problem under "What the last review left open" at its root, make the checks pass, and commit.${ownTests(lane)}${fixScope(lane)}`,
         `${fixedLine(repo, issue)}\n\nIf you cannot finish, instead: ${r([])}`,
         decisions,
         written,
@@ -266,7 +325,7 @@ export const followUpOf = (
 ): { readonly followUp?: { readonly chatOf: "Build"; readonly message: string } } => {
   if (lane._tag !== "Fix" || lane.problem.from === "owner" || config.agents.fix.model !== config.agents.build.model) return {};
   // tea tells build.md again each round (program.ts:1372), so the follow-up is the whole brief, in the build's chat.
-  const start = `Step: FIX, round ${lane.round} of ${config.rounds}${lane.pr === null ? "" : `, on PR #${lane.pr}`}, from your build. Go back to the folder you built in (\`cd\` into it). Fix the problem under "What the last review left open" at its root, make the checks pass, and commit.${ownTests(lane)}`;
+  const start = `Step: FIX, round ${lane.round} of ${config.rounds}${lane.pr === null ? "" : `, on PR #${lane.pr}`}, from your build. Go back to the folder you built in (\`cd\` into it). Fix the problem under "What the last review left open" at its root, make the checks pass, and commit.${ownTests(lane)}${fixScope(lane)}`;
   return {
     followUp: {
       chatOf: "Build",

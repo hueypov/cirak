@@ -2,6 +2,7 @@
  * What the commands do with a lane: move it by one event and tell GitHub, run the code steps, and say what is next.
  * `next` runs every code step (checks, merge) itself and stops only where an agent or a person must act.
  */
+import { dirname } from "node:path/posix";
 import { Cause, Effect, Fiber } from "effect";
 import { CODE_TTL, claimOf, holds, isOwn, lostWhy, WAIT_TTL } from "./lock.ts";
 import { type Guard, guarded, once } from "./writes.ts";
@@ -74,7 +75,7 @@ import { foundOf, type Found, mergedOf, modeOf, noiseOf, NONE, type RatingWord, 
 import { KINDS, rubricFor } from "./rubric.ts";
 import { accountOf, type AgentStep, type Config, ConfigError, type FixIn, rulesOf, type Target as T3Target, targetOf, userFile } from "./config.ts";
 import { Forge, ForgeError, type OpenIssue, type OpenPr, type Repo } from "./forge.ts";
-import { agentEvents, type Brief, buildsOf, type Covered, cutProblem, type Event, examCutProblem, judgedIds, type Lane, type LaneTask, type Left, moverOf, personEvents, smallProblems, type Step, unbuiltOf } from "./lane.ts";
+import { agentEvents, type Brief, buildsOf, type Covered, cutProblem, type Event, examCutProblem, heldPaths, judgedIds, type Lane, type LaneTask, type Left, moverOf, personEvents, smallProblems, type Step, unbuiltOf } from "./lane.ts";
 import { addedTo, highestOf, type Kept, Store, StoreError } from "./store.ts";
 
 export type Target = {
@@ -2570,13 +2571,36 @@ const saveFrom = (t: OnBranch, at: string, pr: number | null) =>
   });
 
 /**
- * The test writer's files, of any round, that the copy's HEAD changes since `from`, the lane's head before this round, as
- * the event's `touched`: the lane then waits on the owner. A deviation that names one changes nothing.
+ * The paths whose change stops the lane that the copy's HEAD changes since `from`, the lane's head before this round, as
+ * the event's `touched`: the lane then waits on the owner. They are the ones the brief names: the test writer's files on
+ * the lane, of any round, and the paths held for a task. A deviation that names one changes nothing.
  */
-const touchedIn = (at: string, from: string, events: ReadonlyArray<Event>) =>
+const touchedIn = (at: string, from: string, brief: Brief, events: ReadonlyArray<Event>) =>
   gitOr(() => {
-    const [first, ...rest] = changedSince(at, from, writtenFiles(events));
+    const [first, ...rest] = changedSince(at, from, [...writtenHere(events), ...heldPaths(brief.tasks).map((h) => h.path)]);
     return first === undefined ? {} : { touched: { files: [first, ...rest] as const, from } };
+  });
+
+/**
+ * Refuses to count a build as done while its task's own test is off the lane: another file was at the test's path
+ * (TestsGiven, `kept`), and commit `sha` has the writer's exact text in no file of the same folder that the test command
+ * covers. Read here and not in the lane's replay, so older lanes still replay. `cwd`: any folder of the project's git.
+ */
+const ownTestsOn = (t: Target, cwd: string, lane: Extract<Lane, { _tag: "Build" }>, sha: string) =>
+  Effect.gen(function* () {
+    const held = lane.brief.tasks[lane.task]?.held;
+    if (held === undefined) return;
+    const off = yield* gitOr(() => {
+      const tests = filesAt(cwd, sha).filter(includedBy(t.config.tests.includes));
+      return held.files.filter((path) => {
+        const text = textAt(cwd, held.from, path);
+        return text === null || !tests.some((file) => dirname(file) === dirname(path) && textAt(cwd, sha, file) === text);
+      });
+    });
+    if (off.length > 0)
+      return yield* refuse(
+        `task ${lane.task + 1} does not count as built: its own test is not in ${short(sha)}, because another file is at its path. For each of these, print the test, add that exact text in a new test file in the same folder, at a path the test command covers (${t.config.tests.includes.join(", ")}), and leave the other file as it is. Commit, then again:\n${off.map((path) => `- ${path}: \`git show ${held.from}:${path}\``).join("\n")}`,
+      );
   });
 
 const MERGE_MAIN = "the default branch is not merged in yet: run `git merge refs/cirak/base`, resolve, commit, then again";
@@ -2586,7 +2610,8 @@ const MERGE_MAIN = "the default branch is not merged in yet: run `git merge refs
  * plan built as one, it keeps Built with the report's summary, for the PR that Publish opens once checks and review
  * pass; after an earlier task it keeps TaskBuilt, and the next task's builder starts from the lane. `at` is the
  * builder's copy. With nothing new committed, the first task asks the owner (BuiltNothing); a later one counts as built
- * by the tasks before it, and its checks and review still judge it. The first task of a lane that continues existing work
+ * by the tasks before it, and its checks and review still judge it. Either way a task whose own test is still off the lane is
+ * refused (`ownTestsOn`). The first task of a lane that continues existing work
  * is refused until the default branch is merged in; that merge alone is nothing new, but it is saved.
  */
 export const built = (t: Target, at: string, report: Report) =>
@@ -2617,6 +2642,7 @@ export const built = (t: Target, at: string, report: Report) =>
         if (!(yield* gitOr(() => hasFetchedMain(at)))) return yield* refuse(MERGE_MAIN);
       }
       const head = yield* gitOr(() => headOf(at));
+      yield* ownTestsOn(t, at, lane, head);
       // Nothing new on top: what the task asks is already built.
       if (head === tip || (first && !(yield* gitOr(() => addsWork(at, tip))))) {
         if (head !== tip) yield* saveFrom(onBranch(t, kept.events), at, null);
@@ -2626,7 +2652,7 @@ export const built = (t: Target, at: string, report: Report) =>
         // Tea asks for every build. An earlier task can build a later one, so this one goes on (issue #171).
         return yield* keepBuilt({ ...report, notes: [`Task ${lane.task + 1}'s builder changed nothing: ${says}`, ...report.notes] });
       }
-      touched = yield* touchedIn(at, tip, kept.events);
+      touched = yield* touchedIn(at, tip, lane.brief, kept.events);
     }
     yield* saveFrom(onBranch(t, kept.events), at, null);
     return yield* keepBuilt(report, touched);
@@ -2656,7 +2682,7 @@ export const fixed = (t: Target, at: string, report: Report) =>
       );
     if (lane.problem.from === "main" && !(yield* gitOr(() => hasFetchedMain(at))))
       return yield* refuse(MERGE_MAIN);
-    const touched = yield* touchedIn(at, tip, kept.events);
+    const touched = yield* touchedIn(at, tip, lane.brief, kept.events);
     yield* saveFrom(onBranch(t, kept.events), at, lane.pr);
     return (yield* move(t, kept, { _tag: "Fixed", summary: report.summary, ...said(report), ...touched })).lane;
   });
@@ -2919,6 +2945,12 @@ export const say = (
     ];
     if (!allowed?.includes(event._tag))
       return yield* refuse(`the lane is at ${kept.lane._tag}; nothing waits on a person there`);
+    // Both count a parked build as done with no builder run, so its task's own test must be on the lane.
+    const asBuilt = event._tag === "WentOn" || (event._tag === "Resumed" && event.recheck === true);
+    if (asBuilt && kept.lane._tag === "Parked" && kept.lane.from._tag === "Build") {
+      const sha = yield* gitOr(() => tipOf(t.root, homeOf(onBranch(t, kept.events), null)));
+      yield* ownTestsOn(t, t.root, kept.lane.from, sha);
+    }
     return (yield* move(t, kept, event)).lane;
   });
 

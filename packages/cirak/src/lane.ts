@@ -74,9 +74,15 @@ export const Covered = Schema.Struct({
 });
 export type Covered = typeof Covered.Type;
 
-/** One part of a plan that a fresh builder builds and commits on its own: the criteria it meets, and its files. */
-export const Task = Schema.Struct({ title: Text, criteria: Schema.Array(CriterionId), files: Schema.Array(Text) });
+/**
+ * One part of a plan that a fresh builder builds and commits on its own: the criteria it meets, and its files. `api`: the
+ * public names it adds. Missing: none, or a plan from before issue #191, which has one `api` for all its tasks.
+ */
+export const Task = Schema.Struct({ title: Text, criteria: Schema.Array(CriterionId), files: Schema.Array(Text), api: Schema.optionalKey(Text) });
 export type Task = typeof Task.Type;
+
+/** The names of every task, in task order; null when no task has its own. Pure. */
+export const apiOf = (tasks: ReadonlyArray<Pick<Task, "api">>): string | null => tasks.flatMap((t) => t.api ?? []).join("\n\n") || null;
 
 /** A later task's tests, held back until it starts: the files, as they are at commit `from`. */
 export type Held = { readonly from: string; readonly files: ReadonlyArray<string> };
@@ -86,6 +92,13 @@ export type Held = { readonly from: string; readonly files: ReadonlyArray<string
  * tests, `held` is only those another file kept off the lane (`TestsGiven`). Missing: none are held.
  */
 export type LaneTask = Task & { readonly held?: Held };
+
+/**
+ * Every path held for a task, with the task's number from 1: a later task's tests, and those another file kept off the
+ * lane. A change at one stops the lane (work.ts, `touchedIn`), and the briefs name each. A cut task takes its own along. Pure.
+ */
+export const heldPaths = (tasks: ReadonlyArray<LaneTask>): ReadonlyArray<{ readonly path: string; readonly n: number; readonly title: string }> =>
+  tasks.flatMap((t, i) => (t.held?.files ?? []).map((path) => ({ path, n: i + 1, title: t.title })));
 
 /** Most tasks a plan may split into. */
 export const MAX_TASKS = 4;
@@ -138,7 +151,7 @@ export const Event = Schema.Union([
     size: Schema.optionalKey(Size),
     /** The claims a test checks, `p1`…; missing when the plan says why it needs none. */
     properties: Schema.optionalKey(Schema.NonEmptyArray(Property)),
-    /** The public names a `new` property's test compiles against, as a TypeScript block. */
+    /** The public names a `new` property's test compiles against, as a TypeScript block. In a split plan, every task's, in task order. */
     api: Schema.optionalKey(Text),
     /** Rule files the plan changes: they land first, in a PR of their own. */
     exam: Schema.optionalKey(Schema.NonEmptyArray(ExamChange)),
@@ -786,7 +799,7 @@ const stillTaken = (lane: LoopFrom & { readonly taken?: string; readonly asIs?: 
 };
 
 /** The done-when ids a review judges: one task's, or every line when `task` is null. Pure. */
-export const judgedIds = (brief: Brief, task: number | null): ReadonlyArray<string> =>
+export const judgedIds = (brief: Pick<Brief, "criteria" | "tasks">, task: number | null): ReadonlyArray<string> =>
   task === null ? brief.criteria.map((c) => c.id) : (brief.tasks[task]?.criteria ?? []);
 
 /** A stop on red checks or CI: one point, which breaks a normal run. */
@@ -855,8 +868,8 @@ export const cutProblem = (lane: Parked, drop: ReadonlyArray<string>): string | 
 };
 
 /**
- * The brief without the dropped lines. A task not built yet that loses all its lines goes too, with its held tests and
- * its Properties; the Properties of the tasks after it follow their task's new number. Pure.
+ * The brief without the dropped lines. A task not built yet that loses all its lines goes too, with its names, its held
+ * tests and its Properties; the Properties of the tasks after it follow their task's new number. Pure.
  */
 const withoutLines = (brief: Brief, drop: ReadonlyArray<string>, task: number | null): Brief => {
   const left = brief.tasks.flatMap((t, i) => {
@@ -864,10 +877,13 @@ const withoutLines = (brief: Brief, drop: ReadonlyArray<string>, task: number | 
     const unbuilt = task !== null && i > task;
     return unbuilt && t.criteria.length > 0 && criteria.length === 0 ? [] : [{ was: i + 1, task: { ...t, criteria } }];
   });
+  const tasks = left.map((l) => l.task);
   return {
     ...brief,
     criteria: brief.criteria.filter((c) => !drop.includes(c.id)),
-    tasks: left.map((l) => l.task),
+    tasks,
+    // One list for all tasks, from before issue #191, names no task, so it stays whole.
+    api: apiOf(brief.tasks) === null ? brief.api : apiOf(tasks),
     properties: brief.properties.flatMap((p) => {
       if (p.task === undefined) return [p];
       const now = left.findIndex((l) => l.was === p.task);

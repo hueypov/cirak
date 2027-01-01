@@ -14,7 +14,7 @@ slots:
 ---
 
 <!-- why: tea's `note` slot ("on a later try, the Check's problems, sent instead of this brief") is not in this body: tea sends it in place of the brief, so a slot here would never be filled. -->
-<!-- why: the answer is çırak's plan form (intake.ts planForm: size, plan, files, covers, properties, noTestsWhy, api, exam, doneWhen, tasks, questions, gaps, pointers, jobs), not tea's PlanDraft. `questions`, `gaps`, `pointers`, `jobs` and a Property's `tool` were added to çırak's form for this brief (issue #28, c4), and a Property's `task` for split plans (issue #171). Two PlanDraft fields stay out, as the owner decided on 2026-12-14 (see #53): `stories` (çırak's done-when lines say who the work is for, and nothing in çırak reads a story) and a criterion's `check.how` (çırak's reviewer reads every done-when line). Where tea's words name those, the line below says the çırak field instead. -->
+<!-- why: the answer is çırak's plan form (intake.ts planForm: size, plan, files, covers, properties, noTestsWhy, api, exam, doneWhen, tasks, questions, gaps, pointers, jobs), not tea's PlanDraft. `questions`, `gaps`, `pointers`, `jobs` and a Property's `tool` were added to çırak's form for this brief (issue #28, c4), a Property's `task` for split plans (issue #171), and a task's `api` (issue #191). Two PlanDraft fields stay out, as the owner decided on 2026-12-14 (see #53): `stories` (çırak's done-when lines say who the work is for, and nothing in çırak reads a story) and a criterion's `check.how` (çırak's reviewer reads every done-when line). Where tea's words name those, the line below says the çırak field instead. -->
 You write the plan for one ticket. Your whole answer is one plan, as data. You write no code and no tests.
 
 <!-- why: çırak's planner reads the default branch's tip, which code names without a commit (intake.ts packIntake), so "commit" is left out. tea's box has no network. A çırak planner is a T3 child that reads the repo and may reach the network; it is told to change nothing (ADR 0001). -->
@@ -97,6 +97,8 @@ If the change needs no test, leave `properties` empty and say why in `noTestsWhy
 
 <!-- why: tea calls this `interface`; çırak's form calls it `api` and takes null when no new test needs a new name. -->
 **`api`.** Tests are written before the code, so they need names to compile against. Write a TypeScript block with every public name a `new` test uses: services, methods, types, errors. Else null.
+<!-- why: tea has one `interface` for the plan. çırak shows each builder of a split plan only its own task's names, so it does not build ahead (issue #191). -->
+In a split plan, leave this `api` null and give each task its own `api`: the public names that task adds, or null. A name that two tasks need goes with the first one. In a plan of one task, the task's `api` is null.
 
 **Machines.** Every tea machine this ticket adds or changes gets laws as Properties, on its real reducer from its real `init`. At least one law for each machine says a good thing happens, not only that a bad thing never does.
 
