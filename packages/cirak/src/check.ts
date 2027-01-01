@@ -9,6 +9,9 @@
  * the PR did not break it: the answer is `MainRed`, and the lane stops for a person instead of spending a fix round on it.
  * A check that is red at the merge is tried there too (`firstRedOnMain`), and stops the lane in the same way. Before
  * either stop, work.ts looks whether the default branch still sets that check with the same command (`stopOnMainRed`).
+ * Only a command that ran to its own end there and failed is red there. With any other end (it could not start, was killed
+ * or timed out, its install failed, or there was no copy or no fetch) there is no answer: the red stays the PR's, and
+ * the result says why it was not compared. At the PR's head, a command that could not start or was killed is a failure.
  *
  * The lane's runs are clean (`checkAt`): the install and every check get an empty home and only a few variables, and a
  * command that moves its copy to another commit gives no result. The merge trusts such a pass at the same commit when it
@@ -42,8 +45,11 @@ export const retriedOf = (names: ReadonlyArray<string> = []): Retried => {
 
 export type CheckResult = (
   | { readonly _tag: "Green"; readonly ran: ReadonlyArray<string> }
-  /** A check failed at the PR's head and passes on the default branch: the PR's to fix. */
-  | { readonly _tag: "Red"; readonly name: string; readonly output: string }
+  /**
+   * A check failed at the PR's head and is not red on the default branch: the PR's to fix.
+   * `notCompared`: why the check gave no answer on the default branch. Left out when it was compared.
+   */
+  | { readonly _tag: "Red"; readonly name: string; readonly output: string; readonly notCompared?: string }
   /** A check fails on the default branch too: no fix to the PR can make it pass. */
   | { readonly _tag: "MainRed"; readonly name: string; readonly output: string }
   /** The checks could not run at all: no commit, no install, a timeout. */
@@ -166,16 +172,25 @@ const cleanEnv = (home: string): NodeJS.ProcessEnv => ({
   GIT_TERMINAL_PROMPT: "0",
 });
 
+/** Why a command did not run to its own end, or null when it did. A timeout is told apart by `timedOut`. */
+const cutShort = (ended: Ended): string | null => {
+  if (ended._tag === "NotStarted") return `could not start: ${ended.why}`;
+  if (ended._tag === "Killed") return `killed by ${ended.signal ?? "an unknown signal"}`;
+  return null;
+};
+
 export const run = async (cwd: string, command: ReadonlyArray<string>, seconds: number, stop?: AbortSignal, env = ownEnv()) => {
   const done = await execute(cwd, command, { env, seconds, most: 64 * 1024 * 1024 }, stop);
-  const output = tail(`${done.stdout}\n${done.stderr}`) || "(no output)";
-  if (done.ended._tag === "TimedOut") return { ok: false, timedOut: true, output: `stopped after ${seconds}s\n${output}` };
-  return { ok: done.ended._tag === "Exited" && done.ended.code === 0, timedOut: false, output };
+  const unfinished = cutShort(done.ended);
+  const output = tail(`${done.stdout}\n${done.stderr}`) || (done.ended._tag === "NotStarted" && unfinished) || "(no output)";
+  if (done.ended._tag === "TimedOut") return { ok: false, timedOut: true, unfinished, output: `stopped after ${seconds}s\n${output}` };
+  return { ok: done.ended._tag === "Exited" && done.ended.code === 0, timedOut: false, unfinished, output };
 };
 
 export type Run = (
   | { readonly _tag: "Passed" }
-  | { readonly _tag: "Failed"; readonly check: Check; readonly output: string }
+  /** `unfinished`: why the command did not run to its own end (it could not start, or was killed). Null when it did. */
+  | { readonly _tag: "Failed"; readonly check: Check; readonly output: string; readonly unfinished: string | null }
   | { readonly _tag: "Broken"; readonly why: string }
 ) & Retried;
 
@@ -241,7 +256,7 @@ const runIn = async (copy: Copy, commit: string, check: Check, config: Config, r
   if (result.timedOut) return { _tag: "Broken", why: `${check.name} ${result.output}` };
   const moved = room === "clean" ? movedBy(check.name, copy, commit) : null;
   if (moved) return moved;
-  if (!result.ok) return { _tag: "Failed", check, output: `${check.name} failed (${check.run.join(" ")}):\n${result.output}` };
+  if (!result.ok) return { _tag: "Failed", check, output: `${check.name} failed (${check.run.join(" ")}):\n${result.output}`, unfinished: result.unfinished };
   return { _tag: "Passed" };
 };
 
@@ -269,27 +284,44 @@ const runAt = (root: string, commit: string, checks: ReadonlyArray<Check>, confi
 /** Runs one check at `sha`, a commit in the project's git, with the repo's install first, in the clean environment: what `cirak share` asks of each commit. */
 export const runCheck = (root: string, sha: string, check: Check, config: Config, stop?: AbortSignal): Promise<Run> => runAt(root, sha, [check], config, "clean", stop);
 
-/** The first check that is red on the default branch, or null, and the ones that needed a second run there. */
-export type OnMain = { readonly red: { readonly name: string; readonly output: string } | null } & Retried;
+/** Checks that gave no answer on the default branch, and why. */
+export type NotCompared = { readonly names: ReadonlyArray<string>; readonly why: string };
+
+/** The first check that is red on the default branch, or null; the ones tried that gave no answer there; and the ones that needed a second run there. */
+export type OnMain = {
+  readonly red: { readonly name: string; readonly output: string } | null;
+  readonly notCompared: ReadonlyArray<NotCompared>;
+} & Retried;
+
+const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /**
- * Tries `checks`, which were red at the merge, on the default branch's tip, one at a time, in the clean environment and
- * under the rules of `checkAt`. Stops at the first that is red there. A check that could not finish there is no answer,
- * and neither is anything that goes wrong here: this never rejects.
+ * Tries `checks`, which were red at a PR's head, on the default branch's tip, one at a time, in `room`. Stops at the
+ * first that is red there: its last run that counts ran to its own end and failed. Anything else that is not a pass is
+ * no answer, and the next check is still tried. Rejects only when `stop` fires.
  */
-export const firstRedOnMain = async (root: string, checks: ReadonlyArray<Check>, config: Config, stop?: AbortSignal): Promise<OnMain> => {
-  const retried: Array<string> = [];
+export const firstRedOnMain = async (root: string, checks: ReadonlyArray<Check>, config: Config, room: Room, stop?: AbortSignal): Promise<OnMain> => {
+  let main: string;
   try {
-    const main = fetchBase(root);
-    for (const check of checks) {
-      const result = await runAt(root, main, [check], config, "clean", stop);
-      retried.push(...(result.retried ?? []));
-      if (result._tag === "Failed") return { red: { name: check.name, output: result.output }, ...retriedOf(retried) };
-    }
-  } catch {
-    // No answer from main: the red stays the PR's.
+    main = fetchBase(root);
+  } catch (e) {
+    return { red: null, notCompared: [{ names: checks.map((check) => check.name), why: `could not fetch the default branch: ${messageOf(e)}` }] };
   }
-  return { red: null, ...retriedOf(retried) };
+  const retried: Array<string> = [];
+  const notCompared: Array<NotCompared> = [];
+  for (const check of checks) {
+    const result = await runAt(root, main, [check], config, room, stop).catch((e: unknown): Run => {
+      if (stop?.aborted) throw e;
+      return { _tag: "Broken", why: messageOf(e) };
+    });
+    retried.push(...(result.retried ?? []));
+    if (result._tag === "Broken") notCompared.push({ names: [check.name], why: result.why });
+    if (result._tag === "Failed") {
+      if (result.unfinished === null) return { red: { name: check.name, output: result.output }, notCompared, ...retriedOf(retried) };
+      notCompared.push({ names: [check.name], why: result.unfinished });
+    }
+  }
+  return { red: null, notCompared, ...retriedOf(retried) };
 };
 
 /** For `cirak check` with no `[checks] github`: fetches PR `pr`'s head from `origin` and runs the checks there, in çırak's own environment. `sha` is the head the caller expects. */
@@ -318,17 +350,12 @@ const checksAt = async (root: string, sha: string, config: Config, room: Room, s
     case "Broken":
       return atHead;
     case "Failed": {
-      let main: string;
-      try {
-        main = fetchBase(root);
-      } catch (e) {
-        return { _tag: "Broken", why: `could not fetch the default branch: ${e instanceof Error ? e.message : String(e)}`, ...retriedOf(atHead.retried) };
-      }
-      const onMain = await runAt(root, main, [atHead.check], config, room, stop);
+      const { name } = atHead.check;
+      const { red, notCompared: [missed], ...onMain } = await firstRedOnMain(root, [atHead.check], config, room, stop);
       const retried = retriedOf([...(atHead.retried ?? []), ...(onMain.retried ?? [])]);
-      return onMain._tag === "Failed"
-        ? { _tag: "MainRed", name: atHead.check.name, output: onMain.output, ...retried }
-        : { _tag: "Red", name: atHead.check.name, output: atHead.output, ...retried };
+      return red
+        ? { _tag: "MainRed", ...red, ...retried }
+        : { _tag: "Red", name, output: atHead.output, ...(missed && { notCompared: missed.why }), ...retried };
     }
   }
 };

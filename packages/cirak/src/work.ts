@@ -7,7 +7,7 @@ import { CODE_TTL, claimOf, holds, isOwn, lostWhy, WAIT_TTL } from "./lock.ts";
 import { type Guard, guarded, once } from "./writes.ts";
 import { mustRead, namesOf, type NotOurs, type Reader, sameLogin, stillOurs, unlessTaken } from "./takeover.ts";
 import { type AgentLane, briefOf, followUpOf } from "./briefs.ts";
-import { checkAt, type Retried, retriedOf, testsAt, testsIn, waitFor, withCopy } from "./check.ts";
+import { checkAt, type CheckResult, type NotCompared, type Retried, retriedOf, testsAt, testsIn, waitFor, withCopy } from "./check.ts";
 import { writtenFiles } from "./tests.ts";
 import { mutantsForm, mutantsPrompt, mutateIn, readAnswered, spansOf } from "./mutation.ts";
 import { mutantText, placeIn } from "./mutant.ts";
@@ -121,6 +121,14 @@ const retriedWords = (names: ReadonlyArray<string>) => `Needed a second run: ${n
 
 /** Where no comment says how the checks ended, a warning names the ones that needed a second run. */
 const warnRetried = ({ retried }: Retried) => (retried ? Effect.logWarning(retriedWords(retried)) : Effect.void);
+
+/** One warning for each comparison with the default branch that gave no answer: the red checks it was for, and why. */
+const warnNotCompared = (missed: ReadonlyArray<NotCompared>) =>
+  Effect.forEach(missed, ({ names, why }) => Effect.logWarning(`Could not compare ${names.join(", ")} with the default branch: ${why}`), { discard: true });
+
+/** The same for the one red check of a run before review. */
+const warnRedNotCompared = ({ name, notCompared }: Extract<CheckResult, { _tag: "Red" }>) =>
+  warnNotCompared(notCompared === undefined ? [] : [{ names: [name], why: notCompared }]);
 
 const numbered = (lines: ReadonlyArray<string>, from = 0) => lines.map((line, i) => `${from + i + 1}. ${line}`).join("\n");
 /**
@@ -932,7 +940,8 @@ const guardedStatus = (forge: Forge["Service"], guard: Guard) =>
  * lane holds for `sha` is the local verdict when it covers the checks and install set now; without one the checks run
  * here, once per watch: only GitHub can make progress while we wait. A check or install that is red here is tried on
  * the default branch too: red there as well, the PR cannot fix it, and the watch ends stuck without waiting on GitHub,
- * or `Changed` when the default branch no longer sets it that way.
+ * or `Changed` when the default branch no longer sets it that way. One that gives no answer there stays the PR's red, with
+ * a warning that says why.
  * A red GitHub check is not compared with main. The checks can take long, so `guard` is asked again before their status
  * is posted, right after (a post it refuses is only a warning to `reportRun`, and here it refuses the command), and
  * after the runs on the default branch.
@@ -952,6 +961,7 @@ const watchCi = (t: Target, pr: number, sha: string, events: ReadonlyArray<Event
     if (run.statusWarning) yield* Effect.logWarning(run.statusWarning);
     if (run.why) yield* Effect.logWarning(run.why);
     yield* warnRetried(retriedOf([...(run.retried ?? []), ...(onMain?.retried ?? [])]));
+    if (onMain) yield* warnNotCompared(onMain.notCompared);
     if (onMain?.red) return (yield* stopOnMainRed(t, t.config, onMain.red)) ?? ({ _tag: "Changed" } satisfies Watched);
     const started = Date.now();
     for (;;) {
@@ -1078,6 +1088,7 @@ const runCode = (target: Target, kept: Kept, guard: Guard): Effect.Effect<CodeRa
         case "Green":
           return yield* move(t, kept, { _tag: "ChecksPassed", sha: head, clean: true, covered: coveredBy(config), ...retriedOf(result.retried) });
         case "Red":
+          yield* warnRedNotCompared(result);
           return yield* move(t, kept, { _tag: "ChecksFailed", sha: head, output: result.output, ...retriedOf(result.retried) });
         case "MainRed": {
           yield* warnRetried(result);
@@ -1369,7 +1380,10 @@ export const reviewExam = (t: Target, lane: Extract<Lane, { _tag: "ExamReview" }
     const { config } = read;
     const checked = yield* waitFor((stop) => checkAt(t.root, lane.sha, config, stop));
     yield* warnRetried(checked);
-    if (checked._tag === "Red") return { _tag: "ExamRedo", note: `the checks failed on the rule changes:\n${checked.output}` } satisfies Event;
+    if (checked._tag === "Red") {
+      yield* warnRedNotCompared(checked);
+      return { _tag: "ExamRedo", note: `the checks failed on the rule changes:\n${checked.output}` } satisfies Event;
+    }
     if (checked._tag === "MainRed") return mainRed(checked);
     if (checked._tag === "Broken") return { _tag: "Stuck", reason: checked.why } satisfies Event;
     yield* guarded(guard);

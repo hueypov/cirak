@@ -98,9 +98,9 @@ export const runLocal = async (root: string, pr: number, head: string, config: C
 export const redOnMain = (root: string, { results }: LocalRun, config: Config, stop?: AbortSignal): Promise<OnMain> => {
   const [first] = results;
   if (config.install.length && first?.name === "install" && first.state === "red")
-    return firstRedOnMain(root, [{ name: "install", run: config.install }], { ...config, install: [] }, stop);
+    return firstRedOnMain(root, [{ name: "install", run: config.install }], { ...config, install: [] }, "clean", stop);
   const red = new Set(results.filter((result) => result.state === "red").map((result) => result.name));
-  return firstRedOnMain(root, config.checks.filter((check) => red.has(check.name)), config, stop);
+  return firstRedOnMain(root, config.checks.filter((check) => red.has(check.name)), config, "clean", stop);
 };
 
 /** The run a clean pass before review stands for: every check in `config` green at `head`. Only for a pass known to cover them (`passedClean`). */

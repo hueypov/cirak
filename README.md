@@ -222,6 +222,10 @@ is on its way to the merge runs first. If a check fails on the default branch to
 says "main is already red". When that check or the install was changed or dropped there meanwhile, the lane goes on with
 the new settings.
 
+A check is red on the default branch only when its command ran to its own end there and failed. If it could not start, was
+killed or timed out there, or the install or the fetch of that branch failed, the check could not be compared. Then
+`cirak next` warns on stderr with the check's name and the reason, and the red stays with the PR.
+
 If the settings do not load at one of these steps, the lane stops without merging, and the reason says where the fix is:
 
 - **On the default branch**, when the repo's `.cirak.toml` has an error.
